@@ -6,6 +6,11 @@ description.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+default = ["netwatch"]
+# Watch the network through the APIs of the system. Without it, only the clock watch runs.
+netwatch = []
+
 [[bin]]
 name = "ssj"
 path = "src/main.rs"
@@ -38,11 +43,6 @@ netlink-sys.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation.workspace = true
 system-configuration.workspace = true
-
-[features]
-default = ["netwatch"]
-# Watch the network through the APIs of the system. Without it, only the clock watch runs.
-netwatch = []
 
 [lints]
 workspace = true
