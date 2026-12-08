@@ -7,8 +7,6 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
-[workspace]
-
 [[bin]]
 bench = false
 doc = false
@@ -61,3 +59,5 @@ test = false
 [dependencies]
 libfuzzer-sys = "0.4"
 ssj-proto = { path = ".." }
+
+[workspace]
