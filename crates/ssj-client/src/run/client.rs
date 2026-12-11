@@ -357,7 +357,7 @@ impl Client {
             return;
         };
         // without the message of the day of a login, nothing else says when the session begins.
-        // The terminal is raw by now, hence the carriage return.
+        // The terminal of the input is raw by now, hence the carriage return.
         let what = if *started || matches!(hello, Hello::Start { .. }) {
             "started session"
         } else {
@@ -370,8 +370,11 @@ impl Client {
         // no transport: the first connection is often the `ssh` channel, which hands over to QUIC
         // a moment later, and `-v` tells both.
         let line = format!("[{what} {session} on {destination}]\r\n");
-        let _ = self.io.output.write_all(line.as_bytes()).await;
+        // stderr, as `ssh` does for its own lines: the standard output carries only the output of
+        // the session, also into a pipe (`ssj connect host ls | xxd`). The flush keeps the order on
+        // a terminal that both go to.
         let _ = self.io.output.flush().await;
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
 
     /// Says that an attempt failed, in the debug output and in the status.

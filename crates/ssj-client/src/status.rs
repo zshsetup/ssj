@@ -43,13 +43,18 @@ impl Status for TitleStatus {
     }
 }
 
-/// Writes lines to stderr, for use without a terminal.
+/// Status as lines on stderr, for an output that is not a terminal.
 #[derive(Debug, Default)]
-pub struct LineStatus;
+pub struct LineStatus {
+    /// Whether the terminal of the input is in raw mode, where a line needs a carriage return.
+    pub raw: bool,
+}
 
 impl Status for LineStatus {
     fn show(&mut self, text: &str) -> Vec<u8> {
-        eprintln!("ssj: {text}");
+        let end = if self.raw { "\r\n" } else { "\n" };
+        // after a hangup the terminal is gone, and `eprint!` would panic on the error.
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("ssj: {text}{end}"));
         Vec::new()
     }
 
