@@ -350,6 +350,9 @@ impl Client {
             return Attempt::Fatal(message);
         }
         self.send_input_again(&link, welcome.input_offset);
+        if self.input_ended {
+            link.send(ClientFrame::InputEnd(self.input.end()));
+        }
         if self.params.agent.is_some() {
             link.send(ClientFrame::AgentOffer);
         }

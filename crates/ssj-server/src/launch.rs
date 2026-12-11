@@ -172,7 +172,10 @@ fn existing_session(args: &Args) -> Result<Existing, String> {
     let mut free: Vec<_> = sessions
         .into_iter()
         .filter(|f| {
-            f.info.protocol == ssj_proto::PROTOCOL && f.info.state != SessionState::Connected
+            // a session without a terminal belongs to its own client.
+            f.info.protocol == ssj_proto::PROTOCOL
+                && f.info.state != SessionState::Connected
+                && !f.info.raw
         })
         .collect();
     Ok(match free.len() {
@@ -381,6 +384,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
             env: base_env(),
             cwd: None,
         },
+        raw: args.raw,
         accept_env: settings.accept_env.clone(),
         replay_capacity: settings.replay_capacity,
         away_after: settings.away_after,
@@ -407,6 +411,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         state: std::sync::Mutex::new(SessionState::Disconnected),
         frontend: Mutex::new(frontend),
         commands: commands.clone(),
+        raw: args.raw,
     });
     tokio::spawn(serve_control(listener, context.clone()));
 

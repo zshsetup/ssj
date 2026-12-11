@@ -309,6 +309,81 @@ fn a_command_after_the_destination_runs_in_the_session_and_its_exit_code_is_retu
     }
 }
 
+/// Starts `ssj connect user@localhost <words>` without a terminal, with `input` on stdin.
+fn spawn_raw(ssh: &Path, words: &[&str], input: &[u8]) -> std::process::Child {
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ssj"))
+        .env("XDG_CONFIG_HOME", no_config())
+        .arg("connect")
+        .args(["--ssh-command", ssh.to_str().unwrap()])
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args(["--port-range", &port_range(port)])
+        .args(["--udp-host", "127.0.0.1"])
+        .args(LEAK_GUARD)
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .arg("user@localhost")
+        .args(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_locked()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    // the writer may wait for the session to take the input.
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    child
+}
+
+#[test]
+fn a_command_without_a_terminal_passes_every_byte_unchanged() {
+    let mut input: Vec<u8> = (0..=255u8).collect();
+    // line ends, the detach key, and Ctrl-C and Ctrl-D, which a terminal would act on.
+    input.extend_from_slice(b"\r\n\x1c\x03\x04");
+    input.extend((0..200_000u32).map(|i| (i % 251) as u8));
+    let output = spawn_raw(&fake_ssh(FAKE_SSH), &["cat"], &input)
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout == input, "stdout differs from the input");
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn a_command_without_a_terminal_keeps_stdout_and_stderr_apart() {
+    let output = spawn_raw(
+        &fake_ssh(FAKE_SSH),
+        &["echo out; echo err >&2; wc -c; exit 5"],
+        b"abcd",
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(text(&output.stdout).replace(' ', ""), "out\n4\n");
+    assert_eq!(text(&output.stderr), "err\n");
+}
+
+#[test]
+fn a_closed_output_ends_a_command_without_a_terminal() {
+    let mut child = spawn_raw(&fake_ssh(FAKE_SSH), &["yes"], b"");
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 4];
+    std::io::Read::read_exact(&mut stdout, &mut first).unwrap();
+    assert_eq!(&first, b"y\ny\n");
+    drop(stdout);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "ssj did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(141));
+}
+
 #[test]
 fn every_ssh_that_runs_a_command_gets_no_escape_character() {
     let log = fake_ssh("").with_file_name("args.log");
@@ -846,7 +921,7 @@ fn detach_from_another_terminal_lets_the_client_leave_and_the_shell_stays() {
     let first = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "user@localhost", "--", &script],
+        &["connect", "-t", "user@localhost", "--", &script],
         &[("one\n", "got:one:1")],
     );
     let detached = helper.join().unwrap();
@@ -2656,7 +2731,7 @@ fn a_host_behind_a_proxy_command_runs_on_the_one_login() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "hi\r\n",
+        "hi\n",
         "{stderr:?}"
     );
     assert_eq!(output.status.code(), Some(0), "{stderr:?}");

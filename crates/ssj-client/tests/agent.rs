@@ -87,6 +87,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
 
     let (conns, conns_rx) = mpsc::channel::<Connection>(4);
     let config = SessionConfig {
+        raw: false,
         id: SessionId::parse("abcdef012345").unwrap(),
         template: SpawnTemplate {
             program: "/bin/sh".into(),
@@ -140,6 +141,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
     let io = Io {
         input: Box::new(typed_rx),
         output: Box::new(shown_tx),
+        errors: Box::new(tokio::io::sink()),
         size: WindowSize::new(24, 80).unwrap(),
         resizes,
         status: Box::new(Quiet),
@@ -174,6 +176,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         agent: Some(local.clone()),
         announce: None,
         reconnect: true,
+        raw: false,
     };
     let client = tokio::spawn(run_session(params, io));
     // nobody reads the terminal here, so keep it from filling up.

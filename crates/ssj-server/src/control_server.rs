@@ -25,6 +25,8 @@ pub struct Context {
     pub state: std::sync::Mutex<SessionState>,
     pub frontend: Mutex<Frontend>,
     pub commands: mpsc::UnboundedSender<SessionCommand>,
+    /// The session has no terminal.
+    pub raw: bool,
 }
 
 impl Context {
@@ -40,6 +42,7 @@ impl Context {
                 state: *self.state.lock().expect("not poisoned"),
                 age_secs: self.started.elapsed().as_secs(),
                 protocol: PROTOCOL,
+                raw: self.raw,
             }),
             Request::Kill => {
                 let _ = self.commands.send(SessionCommand::Kill);

@@ -79,6 +79,8 @@ pub struct SessionInfo {
     pub state: SessionState,
     pub age_secs: u64,
     pub protocol: u16,
+    /// The session has no terminal: only its own client can resume it, and nobody can attach.
+    pub raw: bool,
 }
 
 /// Answer of the server on the control socket.
@@ -133,13 +135,16 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
 pub fn format_reply(reply: &Reply) -> String {
     match reply {
         Reply::Connect(connect) => format_connect(connect),
+        // the mark for no terminal comes last and only when it is set, so that the line of a
+        // session with a terminal is the one of protocol 3.
         Reply::Info(info) => format!(
-            "SSJ SESSION {} {} {} {} {}\n",
+            "SSJ SESSION {} {} {} {} {}{}\n",
             info.id.as_str(),
             info.state.word(),
             info.age_secs,
             info.protocol,
-            info.name.as_ref().map_or("-", SessionName::as_str)
+            info.name.as_ref().map_or("-", SessionName::as_str),
+            if info.raw { " raw" } else { "" }
         ),
         Reply::Ok => "OK\n".to_owned(),
         Reply::Error(text) => {
@@ -189,8 +194,10 @@ pub fn parse_reply(line: &[u8]) -> Result<Reply, ControlError> {
         .ok_or(ControlError::Malformed)?
         .split(' ')
         .collect();
-    let [id, state, age, protocol, name] = fields[..] else {
-        return Err(ControlError::Malformed);
+    let (id, state, age, protocol, name, raw) = match fields[..] {
+        [id, state, age, protocol, name] => (id, state, age, protocol, name, false),
+        [id, state, age, protocol, name, "raw"] => (id, state, age, protocol, name, true),
+        _ => return Err(ControlError::Malformed),
     };
     let plain_number = |s: &str| {
         !s.is_empty()
@@ -210,5 +217,6 @@ pub fn parse_reply(line: &[u8]) -> Result<Reply, ControlError> {
         state: SessionState::from_word(state).ok_or(ControlError::Malformed)?,
         age_secs: age.parse().map_err(|_| ControlError::Malformed)?,
         protocol: protocol.parse().map_err(|_| ControlError::Malformed)?,
+        raw,
     }))
 }

@@ -215,8 +215,18 @@ pub fn run(args: &Args) -> ExitCode {
                 Ok(pin) => pin,
                 Err(message) => return fail(&message),
             };
+            // a session without a terminal belongs to its own client, which resumes it with the
+            // pin of its start and never attaches.
+            let sessions = match selector {
+                Some(_) => sessions,
+                None => sessions.into_iter().filter(|f| !f.info.raw).collect(),
+            };
             match choose(sessions, selector.as_deref()) {
                 Err(message) => fail(&message),
+                Ok(found) if found.info.raw => fail(&format!(
+                    "session {} has no terminal, and only its own client can resume it",
+                    found.info.id.as_str()
+                )),
                 Ok(found) => attach_session(&found, pin, !args.no_hold),
             }
         }

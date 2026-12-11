@@ -273,6 +273,10 @@ pub struct Session {
 /// Container for the options of a new session.
 #[derive(Args, Debug)]
 pub struct Connection {
+    /// Give a command a terminal on the host even when the input is not one, as ssh -t does
+    #[arg(short = 't', long = "tty")]
+    pub tty: bool,
+
     /// Join the session of this name, or start it
     #[arg(long, value_name = "NAME", value_parser = parse_name)]
     pub name: Option<SessionName>,

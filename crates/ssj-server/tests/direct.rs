@@ -16,6 +16,7 @@ fn spec(script: &str, size: WindowSize) -> SpawnSpec {
         env: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
         cwd: None,
         size,
+        raw: false,
     }
 }
 

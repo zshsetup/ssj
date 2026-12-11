@@ -58,6 +58,9 @@ pub enum Finished {
     /// The connection was lost and no new one is made (`reconnect` is off). The session keeps
     /// running on the server.
     Lost,
+    /// The output of a session without a terminal could not be written (a closed pipe), and the
+    /// session was hung up.
+    OutputClosed,
 }
 
 /// Looks up the address of the server again.
@@ -152,6 +155,9 @@ pub struct Params {
     /// Whether a lost connection is made again. Off for a host behind a `ProxyCommand`, which a
     /// new `ssh` would run again: the client then ends, and the session keeps running.
     pub reconnect: bool,
+    /// The session has no terminal: the output is records of stdout and stderr (see
+    /// `ssj_proto::pipes`), and the end of the input is passed on.
+    pub raw: bool,
 }
 
 /// What the first line of a session names besides its id.
@@ -169,6 +175,8 @@ pub struct Announce {
 pub struct Io {
     pub input: Box<dyn AsyncRead + Send + Unpin>,
     pub output: Box<dyn AsyncWrite + Send + Unpin>,
+    /// The standard error of a program without a terminal.
+    pub errors: Box<dyn AsyncWrite + Send + Unpin>,
     pub size: WindowSize,
     /// New window sizes.
     pub resizes: mpsc::UnboundedReceiver<WindowSize>,
@@ -219,6 +227,16 @@ async fn session(mut args: Args) -> u8 {
         args.server_args
             .extend(["--compress".to_owned(), ssj_net::word(choice)]);
     }
+    // a command whose input is not a terminal has no terminal on the host either, as with `ssh`.
+    if args.remote_command.is_some()
+        && !args.tty
+        && !std::io::IsTerminal::is_terminal(&std::io::stdin())
+    {
+        args.raw = true;
+    }
+    if args.raw {
+        args.server_args.push("--raw".to_owned());
+    }
     if let Some(command) = &args.remote_command {
         // `ssh host command` runs `$SHELL -c command`, without `-l`, and so does this.
         for word in ["--shell-arg", "-c", "--shell-arg", command] {
@@ -243,7 +261,8 @@ async fn session(mut args: Args) -> u8 {
             let mut extra = Vec::new();
             if let Some(name) = &args.name {
                 extra.extend(["--name".to_owned(), name.as_str().to_owned()]);
-            } else if args.auto_attach {
+            } else if args.auto_attach && args.remote_command.is_none() {
+                // a command runs in a session of its own, which a running one would not do.
                 extra.push("--reuse".to_owned());
             }
             let attach = !extra.is_empty();
@@ -275,9 +294,15 @@ async fn session(mut args: Args) -> u8 {
 
 /// Reports SIGHUP (the terminal went away) and SIGTERM (`kill`): `ssj` then ends the session, as
 /// `ssh` would end its shell. Losing the connection is a different thing and keeps the session.
-fn hangup_signals() -> mpsc::UnboundedReceiver<()> {
+///
+/// With `interrupt` a Ctrl-C counts as well (see [`crate::terminal::hang_up_on_interrupt`]).
+fn hangup_signals(interrupt: bool) -> mpsc::UnboundedReceiver<()> {
     let (tx, rx) = mpsc::unbounded_channel();
-    for kind in [SignalKind::hangup(), SignalKind::terminate()] {
+    let interrupt = interrupt.then(SignalKind::interrupt);
+    for kind in [SignalKind::hangup(), SignalKind::terminate()]
+        .into_iter()
+        .chain(interrupt)
+    {
         if let Ok(mut signal) = signal(kind) {
             let tx = tx.clone();
             tokio::spawn(async move {

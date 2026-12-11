@@ -147,7 +147,7 @@ fn malformed_server_frames_are_rejected() {
         ("welcome too short", &[1, 3]),
         ("empty output", &[0, 0]),
         ("unknown exit kind", &[3, 2, 0]),
-        ("unknown error code", &[4, 6]),
+        ("unknown error code", &[4, 7]),
         ("unknown error code, high", &[4, 200]),
         ("empty gap", &[6, 0]),
     ];

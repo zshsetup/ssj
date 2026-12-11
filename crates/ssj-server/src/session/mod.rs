@@ -76,6 +76,9 @@ pub enum SlowClient {
 pub struct SessionConfig {
     pub id: SessionId,
     pub template: SpawnTemplate,
+    /// The program runs without a terminal, on pipes. Its output is never dropped: the program
+    /// waits while nobody takes it, and only the own client can resume the session.
+    pub raw: bool,
     /// Variables of the client that reach the shell.
     pub accept_env: EnvFilter,
     /// Output bytes kept until the client acknowledges them.
@@ -169,6 +172,7 @@ enum Control {
     AgentOffer,
     Agent(u32, Vec<u8>),
     AgentClose(u32),
+    InputEnd(u64),
     Lost,
     Violation(ErrorCode),
 }
@@ -237,6 +241,8 @@ struct Running<S: Shell> {
     status: Option<ExitStatus>,
     reader_eof: bool,
     exit_queued: bool,
+    /// The process group that a hangup reaches (see `Parts::group`).
+    group: Option<i32>,
 }
 
 impl<B: Backend> Session<B> {
@@ -297,12 +303,17 @@ async fn hang_up<S: Shell>(shell: Option<Running<S>>, client: Option<&Active>) {
         reader,
         writer,
         exit,
+        group,
         ..
     }) = shell
     {
-        // closing the terminal makes the kernel send SIGHUP to the shell.
+        // closing the terminal makes the kernel send SIGHUP to the shell. Pipes have no such
+        // signal, so the group of the program gets it.
         drop(reader);
         drop(writer);
+        if let Some(group) = group.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::HUP);
+        }
         if let Some(exit) = exit {
             let _ = tokio::time::timeout(Duration::from_secs(5), exit).await;
         }
@@ -335,6 +346,7 @@ async fn spawn_shell<B: Backend>(
         env,
         cwd: config.template.cwd.clone(),
         size,
+        raw: config.raw,
     };
     let parts = backend.spawn(&config.id, spec).await?.split();
     let running = Running {
@@ -344,6 +356,7 @@ async fn spawn_shell<B: Backend>(
         status: None,
         reader_eof: false,
         exit_queued: false,
+        group: parts.group,
     };
     Ok((running, dropped))
 }
@@ -351,7 +364,7 @@ async fn spawn_shell<B: Backend>(
 /// The line that tells the user which variables of the client the host did not take, or nothing
 /// when it took all of them. It goes into the output of the session, since that is the one way to
 /// reach a client of any version; the names are valid ones, so they hold no control characters.
-fn dropped_notice(dropped: &[String]) -> Vec<u8> {
+fn dropped_notice(dropped: &[String], raw: bool) -> Vec<u8> {
     const SHOWN: usize = 6;
     if dropped.is_empty() {
         return Vec::new();
@@ -365,6 +378,17 @@ fn dropped_notice(dropped: &[String]) -> Vec<u8> {
     if dropped.len() > SHOWN {
         names.push_str(&format!(", and {} more", dropped.len() - SHOWN));
     }
-    format!("ssj: the host does not accept {names} (accept_env in its server.toml)\r\n")
-        .into_bytes()
+    let line = format!("ssj: the host does not accept {names} (accept_env in its server.toml)");
+    if !raw {
+        return format!("{line}\r\n").into_bytes();
+    }
+    // without a terminal the line goes to the standard error, which ends lines without a return.
+    let mut record = Vec::new();
+    ssj_proto::pipes::encode(
+        ssj_proto::pipes::Channel::Stderr,
+        format!("{line}\n").as_bytes(),
+        &mut record,
+    )
+    .expect("a short line fits a record");
+    record
 }

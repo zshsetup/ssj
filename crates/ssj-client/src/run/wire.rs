@@ -182,6 +182,7 @@ pub(super) fn client_frame_name(frame: &ClientFrame) -> String {
         ClientFrame::AgentOffer => "agent offer".to_owned(),
         ClientFrame::Agent(id, data) => format!("agent {id} {} bytes", data.len()),
         ClientFrame::AgentClose(id) => format!("agent close {id}"),
+        ClientFrame::InputEnd(offset) => format!("input end at {offset}"),
     }
 }
 

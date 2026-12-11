@@ -11,6 +11,7 @@ fn info(id: &str, name: Option<&str>, state: SessionState, age_secs: u64) -> Ses
         state,
         age_secs,
         protocol: 1,
+        raw: false,
     }
 }
 

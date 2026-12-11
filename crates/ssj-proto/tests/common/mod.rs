@@ -47,6 +47,7 @@ pub fn client_frames() -> Vec<ClientFrame> {
         ClientFrame::Agent(7, b"\0\0\0\x01\x0b".to_vec()),
         ClientFrame::Agent(u32::MAX, vec![1; MAX_DATA_LEN]),
         ClientFrame::AgentClose(7),
+        ClientFrame::InputEnd(1 << 33),
     ]
 }
 
@@ -69,5 +70,6 @@ pub fn server_frames() -> Vec<ServerFrame> {
         ServerFrame::Agent(7, b"\0\0\0\x05\x0c\0\0\0\0".to_vec()),
         ServerFrame::AgentClose(u32::MAX),
         ServerFrame::Detached,
+        ServerFrame::Error(ErrorCode::NoTerminal),
     ]
 }

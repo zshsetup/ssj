@@ -47,6 +47,8 @@ pub enum ErrorCode {
     Internal,
     /// The client sent a frame at a wrong time or with a wrong value.
     Violation,
+    /// `Attach` was sent to a session without a terminal, which only its own client can resume.
+    NoTerminal,
 }
 
 /// How the shell ended.
@@ -111,6 +113,9 @@ pub enum ClientFrame {
     Agent(u32, #[serde(with = "serde_bytes")] Vec<u8>),
     /// The agent closed channel `id`, or the client refused it.
     AgentClose(u32),
+    /// The input of a session without a terminal ends after this many bytes: the server closes
+    /// the input of the program once it has written them. It is sent again on every connection.
+    InputEnd(u64),
 }
 
 /// Frame that the server sends.

@@ -137,7 +137,9 @@ protocol version, and two peers talk only if their versions are equal.
   protocol 1, which was written by hand with a type byte and fixed-width integers. Protocol 3
   added the size of the terminal in pixels to the window size (width and height as `u16`, 0 if the
   terminal does not tell). The server sets it on the terminal of the shell, so that programs find
-  the size of a cell as they do over `ssh`.
+  the size of a cell as they do over `ssh`. Protocol 4 added sessions without a terminal (see
+  Running a command): the frame `InputEnd`, the error `NoTerminal`, and the records of stdout and
+  stderr in the output stream (`ssj_proto::pipes`).
 
 ### Reconnect (client)
 
@@ -1282,9 +1284,10 @@ The session starts the command and not an interactive shell, and ends with its e
   does for `ssh host command`: not as a login shell, so `.zprofile` and `.bash_profile` are not
   read (an earlier version passed `-l`, which made a command differ from `ssh host command`). The words are joined with spaces and the shell of the host reads
   the result, so one quoted word is a whole shell command line.
-- The command has a terminal like every session (the output of `ssh -t host command`): the
-  session survives a lost connection, the command can be joined again with `ssj attach`, and the
-  exit status is that of the shell.
+- As with `ssh`, a command whose input is not a terminal gets none on the host either (a session
+  without a terminal, below), and `-t` gives it one anyway. With a terminal it is a session like
+  any other: it survives a lost connection, can be joined again with `ssj attach`, and ends with
+  the exit status of the shell.
 - Where the command starts, as with `ssh`: the destination of `connect` is its first word that is
   not an option (or the value of one), and every word after it, options included, belongs to the
   command: `ssj connect host ls -l`, and `ssj connect host --name x` runs `--name x` on the host.
@@ -1297,6 +1300,28 @@ The session starts the command and not an interactive shell, and ends with its e
   `client.toml`.
 - `--name` and `--auto-attach` are refused with a command, and the command is ignored by an
   `attach`, since the shell of a session that runs already is not started again.
+
+#### A session without a terminal
+
+The server starts the program with pipes for stdin, stdout, and stderr (`ssj-server --raw`), in a
+process group of its own. This is what `ssj host cmd | xxd` and `tar c dir | ssj host tar x` need:
+
+- Every byte passes unchanged in both directions: no line ends of a terminal, no detach key, no
+  local echo, no status in the title, and no line about the start or the end of the session.
+- Stdout and stderr stay apart. The output stream of the session carries records
+  `channel:u8 | length:u32 | data` (1 for stdout, 2 for stderr), so it resumes at byte offsets as
+  the output of a terminal does, and a record that a lost connection cuts continues on the next.
+- The end of the input reaches the program. `InputEnd(n)` says that the input ends after `n`
+  bytes: the server closes the stdin of the program once it has written them, and the client
+  sends the frame again on every connection.
+- No output is ever dropped, whatever `slow_client` says: the program waits while nobody takes
+  its output, also while the client is away. A resume therefore never has a gap.
+- Only the own client resumes the session. An `Attach` gets `NoTerminal`, `ssj attach` without a
+  session id skips such sessions, `--reuse` never picks one, and the line of the control socket
+  ends in `raw`.
+- A hangup (SIGHUP or SIGTERM of the client, or Ctrl-C, which is no byte of the input here) sends
+  SIGHUP to the process group. An output that cannot be written (`ssj host yes | head -1`) hangs
+  the session up as well, and the client ends with 141, as after `SIGPIPE`.
 
 ### Editing the config files (`ssj edit`)
 

@@ -5,6 +5,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ssj_proto::compress::inflate;
+use ssj_proto::pipes::Channel;
 use ssj_proto::{ClientFrame, ServerFrame, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::{JoinError, JoinSet};
@@ -201,9 +202,8 @@ impl Client {
                     .await?
                     .map(Pumped::Done))
             }
-            // end of input: the shell keeps running, like with `ssh`.
             _ => {
-                self.stdin_open = false;
+                self.end_input(Some(&link.out));
                 Ok(None)
             }
         }
@@ -243,6 +243,9 @@ impl Client {
             other => other,
         };
         match frame {
+            ServerFrame::Output(data) if self.params.raw => {
+                return self.write_records(data, link).await;
+            }
             ServerFrame::Output(data) => self.show_output(data, link).await?,
             ServerFrame::InputAck(offset) => {
                 self.input
@@ -265,6 +268,9 @@ impl Client {
                 if let Some(agent) = pump.agent.as_mut() {
                     agent.close(id);
                 }
+            }
+            ServerFrame::Gap(_) if self.params.raw => {
+                return Err("the server dropped output of a session without a terminal".to_owned());
             }
             ServerFrame::Gap(skipped) => self.on_gap(skipped, link).await?,
             ServerFrame::Detached => {
@@ -315,6 +321,55 @@ impl Client {
             self.ack_output(&link.out, false);
         }
         Ok(())
+    }
+
+    /// Writes the output of a session without a terminal to stdout and stderr, as its records say,
+    /// with the frames that are waiting behind it. A closed output (`ssj host cmd | head`) hangs
+    /// the session up, as `ssh` ends a command whose output nobody reads.
+    async fn write_records(
+        &mut self,
+        mut data: Vec<u8>,
+        link: &mut Link,
+    ) -> Result<Option<Pumped>, String> {
+        while data.len() < OUTPUT_BATCH && link.reader.take_ready_output(&mut data) {}
+        let mut pieces: Vec<(Channel, &[u8])> = Vec::new();
+        self.records
+            .feed(&data, |channel, bytes| pieces.push((channel, bytes)))
+            .map_err(|_| "the server sent output that is not records".to_owned())?;
+        let written = async {
+            let (mut out, mut err) = (false, false);
+            for (channel, bytes) in pieces {
+                match channel {
+                    Channel::Stdout => {
+                        self.io.output.write_all(bytes).await?;
+                        out = true;
+                    }
+                    Channel::Stderr => {
+                        // what went to stdout before comes first on a terminal that shows both.
+                        if out {
+                            self.io.output.flush().await?;
+                        }
+                        let _ = self.io.errors.write_all(bytes).await;
+                        err = true;
+                    }
+                }
+            }
+            if err {
+                let _ = self.io.errors.flush().await;
+            }
+            self.io.output.flush().await
+        };
+        if let Err(error) = written.await {
+            vlog!(1, "cannot write the output ({error}): ending the session");
+            link.send(ClientFrame::Hangup);
+            return Ok(Some(Pumped::Done(Finished::OutputClosed)));
+        }
+        self.output_offset += data.len() as u64;
+        let behind = self.output_offset.saturating_sub(self.acked_output);
+        if !link.reader.frame_ready() || behind >= ACK_BULK {
+            self.ack_output(&link.out, false);
+        }
+        Ok(None)
     }
 
     /// Takes the output that the server skipped because this client was too slow to take it.
