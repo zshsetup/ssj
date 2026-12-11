@@ -324,6 +324,25 @@ async fn build_tiers(
 
 /// Lets the first stream transport run over the `ssh` that started the server, if the server
 /// still holds it.
+/// Replaces the dial of each stream in `tiers` with an error.
+///
+/// A new `ssh` would run the `ProxyCommand` on the way again, so only the `ssh` of the login
+/// carries a stream (see [`with_first_stream_held`]).
+fn without_new_logins(tiers: Vec<Tier>) -> Vec<Tier> {
+    tiers
+        .into_iter()
+        .map(|tier| match tier {
+            Tier::Stream { name, .. } => Tier::Stream {
+                name,
+                dial: Box::new(|| {
+                    Box::pin(async { Err("a new ssh would run the ProxyCommand again".to_owned()) })
+                }),
+            },
+            tier => tier,
+        })
+        .collect()
+}
+
 fn with_first_stream_held(mut tiers: Vec<Tier>, held: Option<Held>) -> Vec<Tier> {
     let Some(held) = held else {
         return tiers;
@@ -434,6 +453,97 @@ async fn relay_plan(args: &Args, target: Option<&SshConfig>) -> Option<RelayPlan
         hop_config,
         secret,
     })
+}
+
+/// Variable that selects the [`ProxyPolicy`].
+const PROXY_COMMAND_VAR: &str = "SSJ_PROXY_COMMAND";
+
+/// Handling of a host that `ssh` reaches through a `ProxyCommand`.
+///
+/// The command may be the one of the host or of a jump host on the way. `ssj` cannot see what it
+/// does, and every new `ssh` runs it again: a login in the browser, a session of a cloud service,
+/// or a packet that wakes a machine. The login of the session has run it once, as `ssh` would.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxyPolicy {
+    /// The session runs on the `ssh` of the login, and a lost connection is not made again: the
+    /// client ends, the session keeps running, and `ssj attach` joins it (the default).
+    Once,
+    /// An error, and the login is ended.
+    Refuse,
+    /// The session reconnects through new `ssh`, each of which runs the command again (for tests,
+    /// such as the `sshd -i` of the tests of OpenSSH).
+    Allow,
+}
+
+impl ProxyPolicy {
+    fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, String> {
+        match value.map(|value| value.to_str()) {
+            None => Ok(Self::Once),
+            Some(Some("" | "once")) => Ok(Self::Once),
+            Some(Some("refuse")) => Ok(Self::Refuse),
+            Some(Some("allow")) => Ok(Self::Allow),
+            Some(_) => Err(format!(
+                "{PROXY_COMMAND_VAR} must be \"once\", \"refuse\", or \"allow\""
+            )),
+        }
+    }
+}
+
+/// Returns the host whose `ProxyCommand` `ssh` runs on the way to the destination.
+///
+/// That is the destination, or the first jump host and those it stands behind. The later jump
+/// hosts do not count, since `ssh` reaches them with `-J`, which overrides their `ProxyCommand`.
+/// Returns `None` also when a jump host cannot be looked up, and `ssh` then decides.
+async fn proxied_by(args: &Args, target: &SshConfig) -> Option<String> {
+    if target.proxy_command {
+        return Some(args.destination.clone());
+    }
+    let mut first = target.proxy_jump.first()?.clone();
+    for _ in 0..=MAX_CHAIN {
+        let hop = Hop::parse(&first)?;
+        let config = ssh_config_of(args, &hop.destination, &hop.port_args()).await?;
+        if config.proxy_command {
+            return Some(format!("the jump host {first} of {}", args.destination));
+        }
+        match config.proxy_jump.first() {
+            Some(next) if next != &first => first = next.clone(),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Applies [`ProxyPolicy`] beside the login, so that other hosts connect as fast as before.
+///
+/// Returns `Ok(true)` when a `ProxyCommand` is on the way and the session must not make a new
+/// connection.
+///
+/// # Errors
+///
+/// Returns `Err` for an unknown policy, and for a `ProxyCommand` with the policy `refuse`.
+async fn check_proxy_command(args: &Args, ssh: Option<&SshConfig>) -> Result<bool, String> {
+    let policy = ProxyPolicy::parse(std::env::var_os(PROXY_COMMAND_VAR).as_deref())?;
+    if policy == ProxyPolicy::Allow {
+        return Ok(false);
+    }
+    let Some(ssh) = ssh else {
+        return Ok(false);
+    };
+    let Some(host) = proxied_by(args, ssh).await else {
+        return Ok(false);
+    };
+    if policy == ProxyPolicy::Refuse {
+        return Err(format!(
+            "{host} is reached by a ProxyCommand, which every reconnect would run again; use \
+             ProxyJump in place of `ssh -W %h:%p jump`, or ssh ({PROXY_COMMAND_VAR}=once runs \
+             the session without reconnects, allow with them)"
+        ));
+    }
+    vlog!(
+        1,
+        "{host} is reached by a ProxyCommand: the session stays on this ssh and does not reconnect"
+    );
+    Ok(true)
 }
 
 /// The command `install`: puts the server on the destination, and on the first jump host as well
@@ -561,6 +671,15 @@ pub(super) async fn connect_session(
         // the login starts first and the input follows.
         let spawned = spawn_server(&args, &first_arguments(&args, extra).0).ok();
         let ssh = crate::tunnel::ssh_config(&args).await;
+        // beside the login, which has run a `ProxyCommand` on the way once, as `ssh` would. The
+        // session stays on it; with `refuse` it ends here.
+        let proxied = match check_proxy_command(&args, ssh.as_ref()).await {
+            Ok(proxied) => proxied,
+            Err(message) => {
+                drop(spawned);
+                return Err(message);
+            }
+        };
         vlog!(
             2,
             "ssh -G: HostName {:?}, jump host or proxy: {}",
@@ -613,7 +732,10 @@ pub(super) async fn connect_session(
             connect.id.as_str(),
             connect.udp
         );
-        let tiers = build_tiers(&args, &connect, ssh.as_ref(), address, relayed).await?;
+        let mut tiers = build_tiers(&args, &connect, ssh.as_ref(), address, relayed).await?;
+        if proxied {
+            tiers = without_new_logins(tiers);
+        }
         let held_stream = held.is_some() && tiers.iter().any(|t| matches!(t, Tier::Stream { .. }));
         let tiers = with_first_stream_held(tiers, held);
         vlog!(
@@ -621,20 +743,25 @@ pub(super) async fn connect_session(
             "transports in order: {}",
             tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
         );
-        Ok::<_, String>((connect, new, env, tiers, held_stream, agent, relay_ready))
+        Ok::<_, String>((connect, new, env, tiers, held_stream, agent, relay_ready, proxied))
     }
     .await;
-    let (connect, new_session, env, tiers, held_stream, agent, relay_ready) = match prepared {
-        Ok(prepared) => prepared,
-        Err(message) => {
-            eprintln!("ssj: {message}");
-            return 1;
-        }
-    };
+    let (connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied) =
+        match prepared {
+            Ok(prepared) => prepared,
+            Err(message) => {
+                eprintln!("ssj: {message}");
+                return 1;
+            }
+        };
 
     // the server says the name: it is not only the one the user typed (`ssj attach host` joins a
     // session whose name the user may not remember).
     let session_name = connect.name.as_ref().map(|name| name.as_str().to_owned());
+    // what `ssj attach` needs to join this session again after a connection that is not made again.
+    let rejoin = session_name
+        .clone()
+        .unwrap_or_else(|| connect.id.as_str().to_owned());
     let raw = match RawMode::enable() {
         Ok(raw) => raw,
         Err(err) => {
@@ -695,6 +822,7 @@ pub(super) async fn connect_session(
                 started: new_session,
                 name: session_name,
             }),
+            reconnect: !proxied,
         },
         io,
     )
@@ -718,6 +846,19 @@ pub(super) async fn connect_session(
             );
             0
         }
+        Ok(Finished::Lost) => {
+            // as `ssh` ends when its connection is gone, but the session is still there.
+            let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();
+            say(
+                &args,
+                &format!(
+                    "[connection lost; the session keeps running, and the ProxyCommand runs again \
+                     with: ssj attach {}{port} {rejoin}]",
+                    args.destination
+                ),
+            );
+            255
+        }
         Err(message) => {
             eprintln!("ssj: {message}");
             1
@@ -728,6 +869,18 @@ pub(super) async fn connect_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_command_variable_takes_three_words_and_defaults_to_once() {
+        let parse = |value: Option<&str>| ProxyPolicy::parse(value.map(std::ffi::OsStr::new));
+        assert_eq!(parse(None), Ok(ProxyPolicy::Once));
+        assert_eq!(parse(Some("")), Ok(ProxyPolicy::Once));
+        assert_eq!(parse(Some("once")), Ok(ProxyPolicy::Once));
+        assert_eq!(parse(Some("refuse")), Ok(ProxyPolicy::Refuse));
+        assert_eq!(parse(Some("allow")), Ok(ProxyPolicy::Allow));
+        assert!(parse(Some("ssh")).is_err());
+        assert!(parse(Some("Allow")).is_err());
+    }
 
     fn socket(path: &str) -> Option<OsString> {
         Some(OsString::from(path))

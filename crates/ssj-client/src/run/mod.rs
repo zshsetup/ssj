@@ -55,6 +55,9 @@ pub enum Finished {
     /// The terminal was closed or `ssj` was told to end, and the server was asked to end the
     /// session (it could not be, if the connection was down).
     HungUp,
+    /// The connection was lost and no new one is made (`reconnect` is off). The session keeps
+    /// running on the server.
+    Lost,
 }
 
 /// Looks up the address of the server again.
@@ -146,6 +149,9 @@ pub struct Params {
     /// What the line that says the session began (`[started session ...]`) names, or `None` for no
     /// line (`-q`, or no terminal).
     pub announce: Option<Announce>,
+    /// Whether a lost connection is made again. Off for a host behind a `ProxyCommand`, which a
+    /// new `ssh` would run again: the client then ends, and the session keeps running.
+    pub reconnect: bool,
 }
 
 /// What the first line of a session names besides its id.

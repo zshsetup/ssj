@@ -2581,3 +2581,202 @@ fn without_the_relay_setting_a_jump_host_leaves_the_ssh_channel() {
     assert!(stdout.contains("plain"), "{stdout:?} {stderr:?}");
     assert!(stderr.contains("transports in order: stdio"), "{stderr}");
 }
+
+/// Stand-in for `ssh` that reports a `ProxyCommand` for `me@proxied` and the jump host `hop`.
+///
+/// `me@behind` stands behind `hop`. Everything else runs the command here, like [`FAKE_SSH`], and
+/// first writes its process id to the file `$SSJ_TEST_LOGINS`: one line per login.
+const PROXY_SSH: &str = r#"#!/bin/sh
+for word in "$@"; do [ "$word" = -G ] && config=1; done
+while [ "$1" != "--" ]; do shift; done
+shift
+destination=$1
+shift
+if [ -n "$config" ]; then
+  echo "hostname $destination"
+  case "$destination" in
+    *proxied | hop) echo "proxycommand nc %h %p" ;;
+    *behind) echo "proxyjump hop" ;;
+  esac
+  exit 0
+fi
+echo $$ >> "$SSJ_TEST_LOGINS"
+exec sh -c "$*"
+"#;
+
+/// Builds `ssj connect DESTINATION COMMAND` through [`PROXY_SSH`].
+///
+/// `SSJ_PROXY_COMMAND` is set to `policy`, or unset. Returns the command and the file of the
+/// logins.
+fn proxied_command(destination: &str, policy: Option<&str>, command: &str) -> (Command, PathBuf) {
+    let ssh = fake_ssh(PROXY_SSH);
+    let logins = ssh.with_file_name("logins");
+    let port = free_port();
+    let mut client = Command::new(env!("CARGO_BIN_EXE_ssj"));
+    client
+        .env("XDG_CONFIG_HOME", no_config())
+        .env("SSJ_TEST_LOGINS", &logins);
+    match policy {
+        Some(policy) => client.env("SSJ_PROXY_COMMAND", policy),
+        None => client.env_remove("SSJ_PROXY_COMMAND"),
+    };
+    client
+        .arg("connect")
+        .args(["--ssh-command", ssh.to_str().unwrap()])
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args(["--port-range", &port_range(port)])
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .args(["--detached-timeout", "10"])
+        .args([destination, command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    (client, logins)
+}
+
+/// Returns the process ids of the logins so far.
+fn logins(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Runs `echo hi` through [`proxied_command`] and returns the output and the number of logins.
+fn proxied_echo(destination: &str, policy: Option<&str>) -> (Output, usize) {
+    let (mut client, file) = proxied_command(destination, policy, "echo hi");
+    let output = client.spawn_locked().unwrap().wait_with_output().unwrap();
+    (output, logins(&file).len())
+}
+
+#[test]
+fn a_host_behind_a_proxy_command_runs_on_the_one_login() {
+    let (output, logins) = proxied_echo("me@proxied", None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hi\r\n",
+        "{stderr:?}"
+    );
+    assert_eq!(output.status.code(), Some(0), "{stderr:?}");
+    assert_eq!(logins, 1, "{stderr:?}");
+}
+
+#[test]
+fn a_lost_connection_through_a_proxy_command_ends_the_client_and_not_the_session() {
+    use std::io::Read;
+    let (mut client, file) = proxied_command("me@proxied", None, "echo hi; sleep 30");
+    let mut child = client.spawn_locked().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&seen).contains("hi") {
+        let n = stdout.read(&mut buf).unwrap();
+        assert!(n > 0, "the client ended early");
+        seen.extend_from_slice(&buf[..n]);
+    }
+    // the network goes: the `ssh` of the login ends.
+    let pid = logins(&file).pop().unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the client keeps waiting"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.code(), Some(255), "{stderr:?}");
+    assert!(
+        stderr.contains("[connection lost; the session keeps running"),
+        "{stderr:?}"
+    );
+    assert!(stderr.contains("ssj attach me@proxied "), "{stderr:?}");
+    // no second login, which would have run the command again.
+    assert_eq!(logins(&file).len(), 1, "{stderr:?}");
+}
+
+#[test]
+fn a_jump_host_behind_a_proxy_command_counts_as_well() {
+    let (mut client, file) = proxied_command("me@behind", Some("refuse"), "echo hi");
+    let output = client.spawn_locked().unwrap().wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(
+        stderr.contains("the jump host hop of me@behind"),
+        "{stderr:?}"
+    );
+    // the login began beside the check, and nothing else was started.
+    assert!(logins(&file).len() <= 1, "{stderr:?}");
+}
+
+#[test]
+fn refuse_makes_a_proxy_command_an_error() {
+    let (output, _) = proxied_echo("me@proxied", Some("refuse"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(output.stdout.is_empty(), "{stderr:?}");
+    assert!(stderr.contains("use ProxyJump"), "{stderr:?}");
+}
+
+#[test]
+fn allow_reconnects_through_the_proxy_command() {
+    use std::io::Read;
+    let (mut client, file) =
+        proxied_command("me@proxied", Some("allow"), "echo hi; sleep 2; echo bye");
+    let mut child = client.spawn_locked().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&seen).contains("hi") {
+        let n = stdout.read(&mut buf).unwrap();
+        assert!(n > 0, "the client ended early");
+        seen.extend_from_slice(&buf[..n]);
+    }
+    let pid = logins(&file).pop().unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    stdout.read_to_end(&mut seen).unwrap();
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(String::from_utf8_lossy(&seen).contains("bye"), "{stderr:?}");
+    assert_eq!(status.code(), Some(0), "{stderr:?}");
+    assert!(logins(&file).len() >= 2, "{stderr:?}");
+}
+
+#[test]
+fn an_unknown_proxy_command_policy_is_an_error() {
+    let (output, _) = proxied_echo("me@proxied", Some("maybe"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(stderr.contains("SSJ_PROXY_COMMAND must be"), "{stderr:?}");
+}

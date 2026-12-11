@@ -522,6 +522,11 @@ impl Client {
         } else {
             self.params.stream_dead_after * 3
         };
+        // without reconnects (a `ProxyCommand` on the way) neither: no new connection could take
+        // over, so the stream lasts as long as its `ssh`, as plain `ssh` would.
+        if !self.params.reconnect {
+            return None;
+        }
         if lag > patience {
             vlog!(1, "no answer for {lag:?} on a stream: giving it up");
             return Some(Pumped::Lost);

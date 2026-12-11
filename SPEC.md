@@ -255,7 +255,7 @@ QUIC beside it, so a network where UDP works again is found without a delay and 
 does not costs nothing. A change of the network while the session is on a stream also tries QUIC
 (1.5 seconds) on the new path, without touching the working connection; if it opens, the client
 resumes over it and drops the stream (`Pumped::Switch`). Auto leaves out UDP when `ssh -G` shows a
-`proxyjump` or `proxycommand` for the host, unless a relay is used (below). After a connection was made, its transport is kept
+`proxyjump` (or, with `SSJ_PROXY_COMMAND=allow`, a `proxycommand`) for the host, unless a relay is used (below). After a connection was made, its transport is kept
 for three failed attempts before the next partner is tried, since the network is the likelier
 culprit. The server offers what it is told to
 (`--no-udp`); the `ssh` channel is always there.
@@ -269,7 +269,7 @@ the packets to the server over `ssh`. The QUIC connection stays between the clie
 server, with the pinned certificates of the direct case, so the jump host sees ciphertext only
 and can drop packets, not read or change them. Hosts after the first jump host stay on `ssh`
 (`ssh -J rest host`); a first jump host behind a jump host of its own gets no relay, and a
-`proxycommand` cannot be followed.
+`proxycommand` cannot be followed (see below).
 
 1. **The relay on the jump host.** Beside the connection to the destination, the client runs
    `ssj-server --relay` on the first jump host through `ssh` (`BatchMode`, so it never asks), and
@@ -377,6 +377,43 @@ packet that nobody answers stand in front of the next one:
 
 UDP never showed the effect. `bench/wprobe.py` shows it without `ssj`.
 
+### A `ProxyCommand` on the way
+
+`ssj` cannot see what a `ProxyCommand` does, and every new `ssh` runs it again: a login in the
+browser (Cloudflare, Teleport), a session of a cloud service that takes seconds (AWS SSM, Google
+IAP), or a packet that wakes a machine. Running it once per connection is what `ssh` does too; running
+it on every reconnect and for every spare goes against the premise that a reconnect is cheap and
+has no side effects. So for such a host the session runs on the `ssh` of the login, and no other
+`ssh` is started. No form of the command is parsed, not even `ssh -W %h:%p jump` (which is
+`ProxyJump jump`, and gets the relay that way).
+
+- It counts when `ssh -G` shows a `proxycommand` for the destination, or for the first jump host
+  of its `proxyjump` (and the jump hosts that one stands behind, as `ssh` would follow them). The
+  jump hosts after the first do not count: `ssh` reaches them with `-J`, which overrides their
+  `ProxyCommand`. A jump host whose configuration cannot be read does not count either; `ssh`
+  decides then.
+- The check runs beside the login, so it does not slow down other hosts.
+- The environment variable `SSJ_PROXY_COMMAND` says what happens:
+  - unset or `once` (the default): the session runs on the `ssh` of the login, which has run the
+    command once. Nothing else starts an `ssh`: no reconnect, no spare, and no new login when the
+    first connection cannot carry the stream. A silent stream is not given up either; it lasts
+    as long as its `ssh`, as plain `ssh` would. When that `ssh` ends, the client ends with exit
+    status 255 (as `ssh` does) and the line
+    `[connection lost; the session keeps running, and the ProxyCommand runs again with: ssj attach HOST ID]`;
+    the session keeps running on the server, and `ssj attach` joins it with one more run of the
+    command, by the choice of the user. UDP is left out as for every jump host (`auto`); a
+    `--transport udp` that asks for it is kept, and it never runs the command.
+  - `refuse`: an error (exit status 1) that names the host and suggests `ProxyJump`; the login
+    that began beside the check is ended. Killed with `SIGKILL`, `ssh` cannot end the command
+    itself: it ends when it reads the end of its input, as such commands do.
+  - `allow`: the session reconnects through new `ssh`, with spares, as earlier versions did, and
+    every one of them runs the command again. For tests, such as those of OpenSSH, which reach
+    `sshd -i` through a `ProxyCommand`.
+  - Any other value is an error.
+- An installation (`auto_install`) runs a few more `ssh` before the session, each with the command,
+  as `ssj install` does. `ssj list`, `kill`, `detach`, `install` and `edit` run one `ssh` each, as
+  `ssh` itself would, and are not affected.
+
 ### Destination, address, and names
 
 The destination is `[user@]host[:port]` or `ssh://[user@]host[:port]`, with IPv6 addresses in
@@ -388,7 +425,8 @@ host, and the port as `-p`.
 The address of the server for UDP is, in this order: `--udp-host`; the `HostName` that `ssh -G`
 reports for the destination (the destination may be an alias from the `ssh` configuration);
 the host part of the destination. DNS is asked again during reconnects, see above. `ssh -G` also
-shows a jump host or proxy command, which makes `auto` leave out UDP.
+shows a jump host (or a proxy command, with `SSJ_PROXY_COMMAND=allow`), which makes `auto` leave
+out UDP.
 
 A session may have a name (`ssj connect --name work user@host`): 1 to 32 characters of letters, digits,
 `.`, `_`, `-`, not starting with `.` or `-`. The server keeps it and `ssj list` shows it. Names are
@@ -1536,6 +1574,12 @@ UDP phase:
 
 ## Considered and not planned
 
+- Following a `ProxyCommand`: reading the old jump form (`ssh -W %h:%p jump`, `ssh jump nc %h %p`)
+  as a jump host for the relay, trying UDP beside the command, or retrying more slowly through it.
+  Each needs rules for commands that `ssj` cannot see into, and the reconnects would still run
+  them. The session stays on the one `ssh` of the login instead (see "A `ProxyCommand` on the
+  way"). Handing such a host to plain `ssh` was built and replaced by that: the shell then survived
+  no outage at all.
 - Skipping the QUIC retry for new clients: it costs one round trip, and skipping it would let a spoofed address amplify traffic up to three times.
 - Larger UDP socket buffers: at 180 MB/s on a clean link the default buffer drops 0.9 percent of the datagrams, and throughput is on par with `ssh`. A request above `net.core.rmem_max` is clamped, and that equals the default (212992) on a stock Linux.
 - Zeroing the private keys after the handshake: each side needs its key for every reconnect, and the key copy inside the TLS library cannot be reached from safe code.
