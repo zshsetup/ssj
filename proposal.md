@@ -1,16 +1,21 @@
-# Proposal: UDP on the flaky leg of a ProxyJump, and ssh as a drop-in
+# Proposal: UDP on the flaky leg of a ProxyJump, ssh as a drop-in, and forwarding
 
 Status: the relay (part 1) is implemented in 0.2.1 and described in the README and the specification; raw
-sessions and `ssj ssh` (part 2) are not implemented. Written against 0.2.0 (protocol 2).
+sessions and `ssj ssh` (part 2) and forwarding (part 3) are not implemented. Parts 1 and 2 were
+written against 0.2.0 (protocol 2), part 3 against 0.3.1 (protocol 3). Protocol 3 went to the size
+of the terminal in pixels (0.3.0), so the raw sessions now take protocol 4.
 
-Two independent ideas:
+Three ideas; the third builds on the second:
 
 1. **Relay through the first jump host** (release 0.2.1, protocol 2): the session
    speaks UDP (QUIC) across the flaky network to the first jump host, and ssh's stdio
    from there to the backend.
-1. **`ssj ssh`, a drop-in for `ssh`** (release 0.3.0, protocol 3 that is not tied to
+1. **`ssj ssh`, a drop-in for `ssh`** (release 0.4.0, protocol 4 that is not tied to
    a pty): raw (pty-less) sessions so that tools such as Zed, rsync and git get
    resumable connections.
+1. **Forwarding** (`-L`, `-R`, `-D`, `-W`, and UDP, which `ssh` cannot forward at all):
+   forwarded connections that freeze through an outage instead of dying, over QUIC
+   when UDP gets through and over the ssh channel when it does not.
 
 ## 1. Use case and problem
 
@@ -191,9 +196,10 @@ full bootstrap. The session itself lives on the backend and is not lost.
   failing, jump restart mid-session, relay idle timeout.
 - Fuzz the envelope parser.
 
-## 5. Shared groundwork: protocol 3
+## 5. Shared groundwork: protocol 4 (no terminal)
 
-Both ideas need the session layer to stop assuming a terminal.
+The raw sessions and the TCP forwards (section 7) need the session layer to stop assuming a
+terminal.
 
 - Channel ids on the output stream (stdout / stderr), EOF half-close and an
   exit-status frame.
@@ -201,8 +207,8 @@ Both ideas need the session layer to stop assuming a terminal.
   (redraw on resume, escape tracking, local echo, status text, `slow_client = drop`).
   With `pty = false` there is none of that: bounded backpressure instead of
   dropping, and a resume that fails if the replay buffer can't cover the gap.
-- Going from protocol 2 to 3 makes this 0.3.0. The existing outage and latency
-  benchmarks must show no change on the pty path.
+- This is a new protocol version, 4 (protocol 3 went to the size in pixels in 0.3.0), and makes
+  0.4.0. The existing outage and latency benchmarks must show no change on the pty path.
 
 ## 6. `ssj ssh`: drop-in for ssh
 
@@ -222,8 +228,10 @@ Both ideas need the session layer to stop assuming a terminal.
 |---|---|
 | no command, stdin is a tty, or `-t` | existing pty session |
 | command, no tty | raw session (`pty = false`) |
-| `-L -R -D -W -N -M -O -f -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
+| `-L -R -D -W` | `exec` real ssh until forwarding (section 7) lands, then ssj |
+| `-N -M -O -f -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
 | remote has no `ssj-server` | real ssh (see below) |
+| a `ProxyCommand` on the way (`SSJ_PROXY_COMMAND`, see the spec) | session on the one ssh of the login, no reconnect |
 
 The bootstrap command is `command -v ssj-server && exec ssj-server ... || exec "$SHELL" -c '<cmd>'`,
 with a random nonce on the hello line so the client can tell the two outcomes
@@ -244,7 +252,185 @@ nothing is lost. Installing the server stays explicit (`ssj install HOST`).
   change. Check which ssh invocations Zed actually makes (ControlMaster, `-N`,
   `-O`) before promising anything.
 
-## 7. Phases
+## 7. Forwarding: `-L`, `-R`, `-D`, `-W`, and UDP
+
+### Use case
+
+`ssh -L 8080:db:5432 host` dies with the network, and every connection through it
+with it. Only the ssj link is flaky: the TCP connections on either side of it (the
+app to the ssj client, `ssj-server` to the target) stay on one machine or a clean
+network and never notice an outage. So a `psql` through an ssj forward would freeze
+in a train tunnel and go on afterwards, which neither ssh nor mosh (no forwarding)
+can do. `ssh` forwards no UDP at all (`-w` is a tun-device VPN that needs root and
+`PermitTunnel`), so UDP forwards would be new rather than a faster copy.
+
+### Shape
+
+- `-L`, `-R`, `-D` and `-W` keep exactly the meaning and syntax of `ssh`, in
+  `ssj ssh` and in `ssj connect`.
+- The forwards of the configuration count too: `ssh -G` prints them as
+  `localforward`, `remoteforward` and `dynamicforward`, together with those of `-L`,
+  `-R`, `-D` and `-o`. `clearallforwardings yes` empties the list, `gatewayports` and
+  `exitonforwardfailure` apply as in `ssh`.
+- UDP gets options that only ssj knows, never a free short letter such as `-U`: the
+  drop-in hands unknown letters to the real ssh, and a later OpenSSH could take one.
+  Names to settle: `--udp-forward [bind:]port:host:port` (local) and
+  `--udp-remote-forward` (remote), and `udp_forward = [...]` in `client.toml`.
+- A forward belongs to the client process, as in `ssh`: set up on connect or
+  attach, frozen while the connection is lost, closed at the give-up time, on exit,
+  and on detach. `ssj attach` with the same options sets it up again. A port that is
+  taken (a second client attached) is a warning, or the end with
+  `ExitOnForwardFailure`.
+
+### Reading `ssh -G`
+
+No crate: `ssh -G` has already resolved `Include`, `Match`, tokens and the command
+line, and every line is a lowercase key and a value. `parse_ssh_config` in
+`tunnel.rs` gets three more keys:
+
+```rust
+pub enum Endpoint {
+    Tcp { host: Option<String>, port: u16 }, // None: the default bind address
+    Unix(PathBuf),
+}
+
+pub enum Forward {
+    Local { listen: Endpoint, target: Endpoint },          // localforward
+    Remote { listen: Endpoint, target: Option<Endpoint> }, // remoteforward; None: SOCKS
+    Dynamic { listen: Endpoint },                          // dynamicforward
+}
+```
+
+What OpenSSH 10.5 prints, and the quirks:
+
+```
+localforward 8080 [db]:5432
+localforward [127.0.0.1]:9000 /tmp/s
+localforward 7000 [::1]:70
+remoteforward 2222 [localhost]:22
+remoteforward 1080 [socks]:0         -R with a port only: SOCKS on the remote side
+dynamicforward 1081
+dynamicforward [127.0.0.1]:9000      not a -D: the -L to a socket again
+```
+
+- Hosts come in brackets, the default bind address is left out, a socket is a bare
+  path.
+- A `-L` to a Unix socket shows up a second time as `dynamicforward` (OpenSSH takes
+  a forward without a target host for a dynamic one). It is dropped when its listen
+  address is also a `localforward` to a socket.
+- The parser is fuzzed like the relay envelope, and tested against the real output.
+
+To verify first (no protocol change, a patch release): ssj passes no
+`ClearAllForwardings`, so every `ssh` it starts for a host with forwards in its
+configuration (the bootstrap, the parallel relay bootstrap, the held channel)
+probably sets them up too: `bind: Address already in use` from all but one, and a
+forward that ends without a word when the held channel hands over to QUIC. If so,
+`-o ClearAllForwardings=yes` on the internal calls, until ssj carries the forwards
+itself.
+
+### TCP forwards
+
+A forwarded connection is a byte stream with the needs of a raw session (section 5):
+byte-exact, EOF half-close, backpressure, and a resume that replays exactly what is
+missing or fails. Beyond a raw session it needs:
+
+- **Many streams per session.** Frames to open (with the target), carry data, send
+  EOF, and close a stream with a reason, each with a stream id. The multiplexing is
+  in ssj's frames, since the ssh stdio transport carries everything in one byte
+  stream; one QUIC stream per forwarded connection (no head-of-line blocking between
+  them) is a later step for the QUIC transport.
+- **Replay buffers in both directions per stream.** Today the client keeps only typed
+  input; a forward sends bulk data both ways. Each stream gets a bounded buffer with
+  backpressure on each side, and the session a cap on all of them together.
+- **On the server, a backend that connects** to `host:port` (or a socket) instead of
+  spawning a process with pipes (`Backend` in `ssj-server`).
+- **`-W host:port`:** one stream to a TCP target on stdin and stdout, no
+  multiplexing. As `ProxyCommand ssj ssh -W %h:%p jump` it gives any `ssh` (and what
+  runs on it) a resumable first leg.
+- **`-D`:** SOCKS 4 and 5 on the client, then the same as `-L` with the target from
+  the request.
+- **`-R`:** the server listens and, per connection it accepts, asks the client to
+  open the stream to the local target: the first streams that start on the server.
+
+### UDP forwards
+
+```
+app --UDP--> ssj client == QUIC datagrams, or frames in the ssh stream ==> ssj-server --UDP--> target
+```
+
+Only the middle leg is not UDP, and only when it must not be: QUIC datagrams
+(RFC 9221, off today: `datagram_receive_buffer_size(None)` in `ssj-net`) when UDP gets
+through, length-framed datagrams in the session stream only when it does not. The
+relay already frames datagrams in a byte stream (`push_frame`, `write_frame` in
+`ssj-net/src/relay.rs`, `u16` length), which fits UDP's 65,507 bytes once an
+association id is added.
+
+The rule is to lose datagrams and never queue them. Carried naively, TCP makes UDP
+reliable and late: one lost segment holds up every datagram behind it, a voice or
+DNS datagram two seconds late is worse than none, and a protocol with its own
+congestion control inside (QUIC, WireGuard) sees delay instead of loss and fights
+the outer one, as TCP over TCP does.
+
+- A small queue per direction, bounded by age (100 to 200 ms) and not by bytes. A
+  datagram that would exceed it, or is too old when its turn comes, is dropped.
+- The UDP socket is never blocked; a backed-up stream drops.
+- Datagrams are not part of the acknowledged stream: nothing is replayed after a
+  reconnect, the forward just goes on. This is the opposite of the TCP forwards.
+- Associations: each source address on the listening side gets an id and, on the
+  other side, a UDP socket of its own (connected to the target, so replies find
+  their way back and nothing else is accepted). Idle ones end after 60 to 180 s,
+  like a NAT entry. The ids survive the hand-over from the ssh channel to QUIC,
+  which is a moment of loss and no more.
+- A datagram larger than a QUIC datagram (about 1,200 to 1,400 bytes) is dropped, as
+  a path with a smaller MTU would do; DNS, WireGuard and QUIC stay below it.
+- The forward code sees one interface, "send this datagram, best effort", and the
+  transport below picks the QUIC datagram or the stream frame.
+
+The UDP forwards need no raw sessions, so they can come before the TCP ones.
+
+### Outages and the timeouts of the apps
+
+- The local sockets are frozen during an outage, never closed, until the give-up
+  time. At the TCP level nothing dies: the kernel answers keepalives and the
+  zero-window probes of a connection that ssj does not read.
+- While there is no connection, ssj reads what the app writes into a larger buffer,
+  so typical outages do not even block a write.
+- What does kill connections is an app waiting for its peer: heartbeats that need an
+  answer (Zed, WebSocket, gRPC, MQTT) and read timeouts (`rsync --timeout`, database
+  and HTTP clients). Reading their bytes slowly does not satisfy them, and ssj cannot
+  make up bytes in a stream: TLS or ssh inside rejects them, plaintext loses sync,
+  and the real bytes would follow out of place. Only a responder that knows the
+  protocol could answer, which is fragile and defeats the check the app makes on
+  purpose. So ssj hides outages shorter than the shortest such timeout, and no
+  longer.
+
+### Security
+
+- Listeners bind to loopback unless `GatewayPorts` (or `-g`) says otherwise, on both
+  sides. `-D` has no authentication of its own, which is why it stays on loopback.
+- `ssj-server` runs as the user, who could forward with `socat` from a shell anyway.
+  But `sshd`'s `AllowTcpForwarding no` (and `PermitOpen`, `PermitListen`) is a policy
+  of the admin that ssj would go around, and `sshd -T` needs root to read it. A
+  setting in `server.toml` (`forwarding = true | false`, targets allowed) is the
+  minimum.
+- A UDP association answers only its target (connected socket), so the server is no
+  open relay and amplifies nothing.
+- Caps on streams, associations, and buffer memory per session, so one client
+  cannot exhaust the server.
+- Unix sockets that ssj creates get the permissions `ssh` gives them (`StreamLocalBindMask`).
+
+### Testing
+
+- The forward parser: fuzzed, and checked against `ssh -G` of a set of `-L`, `-R`,
+  `-D` and `-o` forms (the output above).
+- A TCP forward: a 1 GB byte-exact copy through outages in both directions, with
+  half-close.
+- A UDP forward on the train link, over QUIC and over the ssh channel: the loss and
+  the delay of the datagrams (the delay must stay near the age bound, not grow with
+  the outage), and DNS through it.
+- The bench in `bench/` with `ssh -L` as the reference.
+
+## 8. Phases
 
 **Release 0.2.1 (protocol stays 2): the relay.** It is a transport change plus a new
 bootstrap line, so it needs no new protocol version.
@@ -259,7 +445,8 @@ bootstrap line, so it needs no new protocol version.
 0.2.1 ships when the relay beats ssj stdio through the jump on the flaky link and
 matches a direct UDP session on the first leg. The default stays `none` until then.
 
-**Release 0.3.0 (protocol 3): raw sessions and `ssj ssh`.**
+**Release 0.4.0 (protocol 4): raw sessions and `ssj ssh`.** (Planned as 0.3.0 with
+protocol 3, which went to the size in pixels.)
 
 1. Protocol 3 and a pty-less backend (`Pipes` implementing `Backend`), raw client
    front end, exit codes, tests (1 GB byte-exact `cat` through outages).
@@ -268,7 +455,20 @@ matches a direct UDP session on the first leg. The default stays `none` until th
 
 The two releases are independent.
 
-## 8. Open questions
+**Forwarding (section 7).** Every step that adds frames is a new protocol version.
+
+1. Patch release, no protocol change: check the forwards of the configuration in
+   ssj's own `ssh` calls and add `ClearAllForwardings=yes` if they show up; parse the
+   forwards of `ssh -G`.
+1. UDP forwards: QUIC datagrams, the stream frames with the age-bounded queue,
+   associations, `--udp-forward`. Needs no raw sessions.
+1. `-W`: one byte-exact stream to a TCP target, on top of the raw sessions.
+1. `-L` and `-D`: streams per session, replay buffers in both directions, the
+   connecting backend, SOCKS.
+1. `-R`: streams that start on the server, `--udp-remote-forward`.
+1. Benchmarks against `ssh -L`; README, SPEC, and "Out of scope for v1" updated.
+
+## 9. Open questions
 
 - How should the jump authenticate to the backend: its own keys, agent forwarding, or
   a reverse leg?
@@ -276,3 +476,10 @@ The two releases are independent.
 - Give-up default of about 60 s for non-interactive sessions?
 - Does the jump host run `ssj-server` already (it must, for the relay)?
 - Is `none` the right default for 0.2.1, and `auto` after the benchmarks?
+- Do forwards end on detach, or may `-R` listeners stay with the session on the
+  server?
+- Is `forwarding = true` in `server.toml` the right default, or should it follow a
+  readable `AllowTcpForwarding` of `sshd`?
+- The names of the UDP options, and whether one QUIC stream per TCP forward is worth
+  it on the QUIC transport.
+- Age bound of the UDP queue: one value, or one per forward?
