@@ -1039,9 +1039,11 @@ Leaving (the shell keeps running):
   channel, which hands over to QUIC a second later (see Transports), and `-v` logs both. The name and the brackets around the id are left out when the
   session has no name the user gave. The first word is `started` for a session that the server made for this client (its `CONNECT`
   line says `new`) and `attached to` for one that ran. The line goes in front of the output of the session,
-  and `[disconnected from <DESTINATION>]` after the shell has ended. The first goes to the
-  terminal in raw mode, ahead of the output of the session, and the second to the standard error
-  output. These two appear only when the standard input is a terminal (the detach line appears
+  and `[disconnected from <DESTINATION>]` after the shell has ended. Both go to the standard
+  error output, as the lines of `ssh` do, so the standard output carries only the output of the
+  session, also into a pipe (`ssj connect host ls | xxd`); the first ends in `\r\n`, since the
+  terminal is in raw mode by then. When the standard output is not a terminal, the status goes to
+  the standard error output as a line instead of into the title, and there is no local echo. These two appear only when the standard input is a terminal (the detach line appears
   always), and `-q` (`--quiet`) turns all three off. Errors are not affected, and a hangup prints
   nothing, since the terminal is gone.
 - `ssj detach DESTINATION [ID...]` detaches the connected client from another terminal. It runs

@@ -642,10 +642,13 @@ pub(super) async fn connect_session(
             return 1;
         }
     };
-    let status: Box<dyn Status> = if raw.is_some() {
+    // with the output in a pipe or a file (`ssj connect host ls | xxd`), only the output of the
+    // session goes there: the status goes to stderr as a line, and there is no local echo.
+    let terminal_out = raw.is_some() && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let status: Box<dyn Status> = if terminal_out {
         Box::new(TitleStatus::default())
     } else {
-        Box::new(LineStatus)
+        Box::new(LineStatus { raw: raw.is_some() })
     };
     let (size_tx, resizes) = mpsc::unbounded_channel();
     if let Ok(mut winch) = signal(SignalKind::window_change()) {
@@ -684,7 +687,7 @@ pub(super) async fn connect_session(
             detach_key: args.detach_key,
             hangup_detaches: std::env::var_os("SSH_TTY").is_some(),
             attach,
-            local_echo: raw.is_some() && args.local_echo == LocalEcho::Auto,
+            local_echo: terminal_out && args.local_echo == LocalEcho::Auto,
             compress: args.compress == Some(ssj_net::Compress::Auto),
             agent,
             announce: (raw.is_some() && !args.quiet).then(|| Announce {

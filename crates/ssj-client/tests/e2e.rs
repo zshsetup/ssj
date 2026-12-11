@@ -483,6 +483,55 @@ fn quiet_leaves_out_the_lines_about_connecting_and_disconnecting() {
     assert!(!seen.contains("[disconnected"), "{seen:?}");
 }
 
+#[test]
+fn a_pipe_gets_only_the_output_of_the_command() {
+    // `ssj connect host ls | xxd`: the line about the start goes to the terminal through stderr.
+    use std::io::Read;
+    use std::sync::mpsc;
+
+    let ssh = fake_ssh(FAKE_SSH);
+    let port = free_port();
+    let (pty, pts) = pty_process::blocking::open().unwrap();
+    let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
+        .env("XDG_CONFIG_HOME", no_config())
+        .stdout(Stdio::piped())
+        .arg("connect")
+        .args(["--ssh-command", ssh.to_str().unwrap()])
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args(["--udp-host", "127.0.0.1", "--port-range", &port_range(port)])
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .args(["me@localhost", "echo", "hi"])
+        .spawn(pts)
+        .unwrap();
+
+    let fd: std::os::fd::OwnedFd = pty.into();
+    let mut reader = std::fs::File::from(fd);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    let status = child.wait().unwrap();
+    let mut terminal = String::new();
+    while let Ok(bytes) = rx.recv_timeout(Duration::from_millis(500)) {
+        terminal.push_str(&String::from_utf8_lossy(&bytes));
+    }
+
+    assert_eq!(status.code(), Some(0), "terminal: {terminal:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "hi\r\n",
+        "terminal: {terminal:?}"
+    );
+    assert!(terminal.contains("[started session "), "{terminal:?}");
+}
+
 /// A new directory with a short path (a socket path is short). The process ids come round on a
 /// machine that runs the tests often, and a directory of an earlier run with the same name has the
 /// state of that run in it, so the directory is created exclusively and the next name is tried if
