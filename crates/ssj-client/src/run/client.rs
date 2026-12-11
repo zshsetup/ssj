@@ -278,6 +278,11 @@ impl Client {
                             self.clear_status_at_end().await;
                             return Ok(finished);
                         }
+                        Pumped::Lost if !self.params.reconnect => {
+                            vlog!(1, "connection lost, and it is not made again");
+                            self.clear_status_at_end().await;
+                            return Ok(Finished::Lost);
+                        }
                         Pumped::Lost => vlog!(1, "connection lost, reconnecting"),
                         Pumped::Switch(better, tier) => {
                             vlog!(1, "switching to {}", self.params.tiers[tier].name());
@@ -293,6 +298,15 @@ impl Client {
                 Attempt::Retry => {
                     if self.try_next_tier() {
                         continue;
+                    }
+                    if !self.params.reconnect {
+                        vlog!(1, "the attempt failed, and no other is made");
+                        self.clear_status_at_end().await;
+                        return if self.started {
+                            Ok(Finished::Lost)
+                        } else {
+                            Err("the first connection failed, and no other is made".to_owned())
+                        };
                     }
                 }
             }

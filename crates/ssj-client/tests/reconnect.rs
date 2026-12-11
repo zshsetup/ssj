@@ -489,6 +489,7 @@ fn start_client_inner(
         compress: false,
         agent: None,
         announce: None,
+        reconnect: true,
         attach,
     };
     let client = tokio::spawn(run_session(params, io));
