@@ -82,6 +82,7 @@ fn start_server_full(
     let endpoint = Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = endpoint.local_addr().unwrap();
     let session_config = SessionConfig {
+        raw: false,
         id: SessionId::parse("abcdef012345").unwrap(),
         template: SpawnTemplate {
             program: "/bin/sh".into(),
@@ -460,6 +461,7 @@ fn start_client_inner(
     let io = Io {
         input: Box::new(typed_rx),
         output: Box::new(shown_tx),
+        errors: Box::new(tokio::io::sink()),
         size: WindowSize::new(24, 80).unwrap(),
         resizes,
         status: Box::new(Recorded(status.clone())),
@@ -490,6 +492,7 @@ fn start_client_inner(
         agent: None,
         announce: None,
         reconnect: true,
+        raw: false,
         attach,
     };
     let client = tokio::spawn(run_session(params, io));

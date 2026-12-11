@@ -63,6 +63,8 @@ pub struct Args {
     pub choose: bool,
     /// Arguments of the shell. The default is `-l`.
     pub shell_args: Vec<OsString>,
+    /// A new session runs its program without a terminal, on pipes (see `ssj_proto::pipes`).
+    pub raw: bool,
     /// Whether UDP (QUIC) is offered.
     pub udp: bool,
     /// Whether the process that `ssh` runs ends after the connect line, and not waits there for a
@@ -173,6 +175,9 @@ struct Options {
     /// Argument of the shell (repeatable)
     #[arg(long, value_name = "ARG", allow_hyphen_values = true)]
     shell_arg: Vec<OsString>,
+    /// Run a new session without a terminal: stdin, stdout, and stderr are pipes
+    #[arg(long, conflicts_with_all = ["name", "reuse"])]
+    raw: bool,
     #[arg(long, hide = true)]
     daemon_child: bool,
     #[arg(long, hide = true, value_parser = parse_session_id)]
@@ -237,6 +242,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         reuse: options.reuse,
         choose: options.choose,
         shell_args: options.shell_arg,
+        raw: options.raw,
         udp: !options.no_udp,
         no_hold: options.no_hold,
         daemon_child: options.daemon_child,

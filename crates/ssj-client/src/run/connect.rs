@@ -762,7 +762,12 @@ pub(super) async fn connect_session(
     let rejoin = session_name
         .clone()
         .unwrap_or_else(|| connect.id.as_str().to_owned());
+    // without a terminal on the host the local one stays as it is, and a Ctrl-C ends the program.
     let raw = match RawMode::enable() {
+        _ if args.raw => {
+            crate::terminal::hang_up_on_interrupt();
+            None
+        }
         Ok(raw) => raw,
         Err(err) => {
             eprintln!("ssj: cannot set up the terminal: {err}");
@@ -790,10 +795,11 @@ pub(super) async fn connect_session(
     let io = Io {
         input: Box::new(tokio::io::stdin()),
         output: Box::new(tokio::io::stdout()),
+        errors: Box::new(tokio::io::stderr()),
         size: window_size(),
         resizes,
         status,
-        hangups: hangup_signals(),
+        hangups: hangup_signals(args.raw),
         net: {
             let watch = crate::netwatch::start();
             vlog!(2, "network change sources: {:?}", watch.active);
@@ -811,8 +817,9 @@ pub(super) async fn connect_session(
             first_attempt_timeout: FIRST_ATTEMPT_TIMEOUT,
             stream_dead_after: STREAM_DEAD_AFTER,
             env,
-            detach_key: args.detach_key,
-            hangup_detaches: std::env::var_os("SSH_TTY").is_some(),
+            // the input of a program without a terminal is data, in which any byte may stand.
+            detach_key: args.detach_key.filter(|_| !args.raw),
+            hangup_detaches: !args.raw && std::env::var_os("SSH_TTY").is_some(),
             attach,
             local_echo: terminal_out && args.local_echo == LocalEcho::Auto,
             compress: args.compress == Some(ssj_net::Compress::Auto),
@@ -823,6 +830,7 @@ pub(super) async fn connect_session(
                 name: session_name,
             }),
             reconnect: !proxied,
+            raw: args.raw,
         },
         io,
     )
@@ -831,10 +839,14 @@ pub(super) async fn connect_session(
 
     match result {
         Ok(Finished::Exited(code)) => {
-            notice(&args, &format!("[disconnected from {}]", args.destination));
+            if !args.raw {
+                notice(&args, &format!("[disconnected from {}]", args.destination));
+            }
             code
         }
         Ok(Finished::HungUp) => 129,
+        // as a program that writes to a closed pipe ends with `SIGPIPE`.
+        Ok(Finished::OutputClosed) => 141,
         Ok(Finished::Detached) => {
             let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();
             say(

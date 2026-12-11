@@ -82,6 +82,8 @@ pub(super) struct Actor<B: Backend> {
     next_channel: u32,
     /// Whether a client ever completed its handshake.
     ever_connected: bool,
+    /// Where the input of a program without a terminal ends, once the client has said so.
+    input_end: Option<u64>,
 }
 
 /// The chunk of input that is being written to the shell.
@@ -182,6 +184,7 @@ impl<B: Backend> Actor<B> {
             agent_listener: None,
             next_channel: 0,
             ever_connected: false,
+            input_end: None,
         };
         if let Some(start) = actor.config.prestart.clone() {
             actor
@@ -210,12 +213,13 @@ impl<B: Backend> Actor<B> {
     /// Works out what this turn waits for, after skipping the output that nobody waits for.
     fn turn(&mut self) -> Turn {
         let config = &self.config;
+        // output of a program without a terminal is data, of which nothing may go missing: it
+        // waits for its client as `ssh` does, also while the client is away.
+        let drops = config.slow_client == SlowClient::Drop && !config.raw;
         // backpressure holds only while somebody is there to acknowledge the output. With nobody
         // there (no connection, or one that stays silent while the buffer is full) the job must
         // go on, so the oldest output is forgotten, as a `tmux` session does.
-        if config.slow_client == SlowClient::Drop
-            && let Some(a) = self.active.as_mut().filter(|a| a.hello_done)
-        {
+        if drops && let Some(a) = self.active.as_mut().filter(|a| a.hello_done) {
             a.gap += skip_ahead(
                 &mut a.output_sent,
                 a.replay_end,
@@ -231,11 +235,12 @@ impl<B: Backend> Actor<B> {
         }
         // with `Drop` the job never waits, so it always counts as away: the oldest output is
         // forgotten instead.
-        let away = config.slow_client == SlowClient::Drop
-            || active.is_none()
-            || self
-                .full_since
-                .is_some_and(|t| t.elapsed() >= config.away_after);
+        let away = !config.raw
+            && (drops
+                || active.is_none()
+                || self
+                    .full_since
+                    .is_some_and(|t| t.elapsed() >= config.away_after));
         // a shell that was started for a client that has yet to come waits when the buffer is
         // full: the first `Start` joins it only if nothing was forgotten
         let away = away && !(self.config.prestart.is_some() && !self.ever_connected);
@@ -496,9 +501,29 @@ impl<B: Backend> Actor<B> {
                 self.active = None;
                 self.detached();
             }
+            Control::InputEnd(offset) => {
+                // input that was taken already cannot come after the end.
+                if offset < self.input_received || self.input_end.is_some_and(|end| end != offset) {
+                    self.violation(ErrorCode::Violation);
+                } else {
+                    self.input_end = Some(offset);
+                    self.close_input_at_end();
+                }
+            }
             Control::Violation(code) => self.violation(code),
         }
         None
+    }
+
+    /// Closes the input of the program once it has taken all of it up to the end that the client
+    /// announced.
+    fn close_input_at_end(&mut self) {
+        if self.input_end == Some(self.input_received)
+            && self.pending_input.done()
+            && let Some(s) = self.shell.as_mut()
+        {
+            s.writer.close_input();
+        }
     }
 
     /// Answers the hello of the client, and starts, resizes, or redraws the shell for it.
@@ -510,6 +535,9 @@ impl<B: Backend> Actor<B> {
             && self.input_received == 0
             && self.output.start() == 0;
         let negotiated = match hello {
+            // without a terminal and the history of the client, the output would be a stream of
+            // records that starts anywhere.
+            Hello::Attach { .. } if self.config.raw => Err(ErrorCode::NoTerminal),
             Hello::Start { size, .. } if joins => Ok((
                 Welcome {
                     input_offset: 0,
@@ -589,7 +617,8 @@ impl<B: Backend> Actor<B> {
             spawn_shell(&self.backend, &self.config, size, env, socket).await?;
         self.shell = Some(running);
         // it comes before the output of the shell, which is not read yet.
-        self.output.push_evicting(&dropped_notice(&dropped));
+        self.output
+            .push_evicting(&dropped_notice(&dropped, self.config.raw));
         Ok(())
     }
 
@@ -658,6 +687,7 @@ impl<B: Backend> Actor<B> {
                 self.ack_since.get_or_insert_with(Instant::now);
                 if self.pending_input.done() {
                     self.pending_input.release();
+                    self.close_input_at_end();
                 }
             }
         }

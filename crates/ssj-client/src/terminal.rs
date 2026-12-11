@@ -1,6 +1,7 @@
 //! Raw mode and window size of the local terminal.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::stdio::stdin;
 use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
@@ -56,10 +57,22 @@ pub fn exit_on_interrupt() {
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
     {
         tokio::spawn(async move {
-            interrupt.recv().await;
-            interrupted()
+            while interrupt.recv().await.is_some() {
+                if !INTERRUPT_HANGS_UP.load(Ordering::Relaxed) {
+                    interrupted()
+                }
+            }
         });
     }
+}
+
+/// Whether a Ctrl-C is left to the session, which hangs up (see [`hang_up_on_interrupt`]).
+static INTERRUPT_HANGS_UP: AtomicBool = AtomicBool::new(false);
+
+/// Makes a Ctrl-C no longer end the process at once: a session without a terminal takes it as a
+/// hangup, which ends the program on the host, as `ssh` ends a command when it is interrupted.
+pub fn hang_up_on_interrupt() {
+    INTERRUPT_HANGS_UP.store(true, Ordering::Relaxed);
 }
 
 /// Reads the answer of a `dialoguer` prompt: `None` for a cancel (Esc or `q`) and for no terminal.

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use quinn::Endpoint;
 use ssj_proto::compress::Compressor;
+use ssj_proto::pipes::Parser;
 use ssj_proto::{ClientFrame, ExitStatus, Hello, ReplayBuffer, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -190,6 +191,11 @@ struct Client {
     compress: bool,
     compressor: Compressor,
     stdin_open: bool,
+    /// The input of a session without a terminal has ended, and the server is told on every
+    /// connection.
+    input_ended: bool,
+    /// Reads the records of a session without a terminal, across connections.
+    records: Parser,
     chunk: Vec<u8>,
     size: WindowSize,
     /// Whether a `Start` may have reached the server already.
@@ -237,6 +243,8 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         compress,
         compressor: Compressor::new(),
         stdin_open: true,
+        input_ended: false,
+        records: Parser::new(),
         chunk: vec![0u8; 16 * 1024],
         size,
         started: false,
@@ -488,7 +496,7 @@ impl Client {
                                 return Ok(Some(finished));
                             }
                         }
-                        _ => self.stdin_open = false,
+                        _ => self.end_input(None),
                     }
                 }
                 Some(size) = self.io.resizes.recv() => self.size = size,
@@ -522,6 +530,21 @@ impl Client {
         if unacked > 0 && (force || unacked >= ACK_BYTES) {
             let _ = out.send(ClientFrame::OutputAck(self.output_offset));
             self.acked_output = self.output_offset;
+        }
+    }
+
+    /// Notes the end of the input. A session without a terminal passes it on to the program, now
+    /// over `link` and on every later connection; a shell on a terminal keeps running, as with
+    /// `ssh`.
+    fn end_input(&mut self, link: Option<&mpsc::UnboundedSender<ClientFrame>>) {
+        self.stdin_open = false;
+        if !self.params.raw {
+            return;
+        }
+        self.input_ended = true;
+        if let Some(link) = link {
+            vlog!(2, "the input ended after {} bytes", self.input.end());
+            let _ = link.send(ClientFrame::InputEnd(self.input.end()));
         }
     }
 

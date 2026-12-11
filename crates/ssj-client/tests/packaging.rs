@@ -28,6 +28,7 @@ fn sessions_are_listed_as_json() {
         state: SessionState::Detached,
         age_secs: 7,
         protocol: 1,
+        raw: false,
     };
     let unnamed = SessionInfo {
         name: None,

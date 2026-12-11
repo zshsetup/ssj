@@ -28,6 +28,9 @@ pub struct SpawnSpec {
     pub env: Vec<(OsString, OsString)>,
     pub cwd: Option<PathBuf>,
     pub size: WindowSize,
+    /// Run the program on pipes instead of a terminal, with its output as records (see
+    /// `ssj_proto::pipes`).
+    pub raw: bool,
 }
 
 /// Future that resolves when the shell has exited. Dropping it ends the shell.
@@ -37,6 +40,10 @@ pub type ExitFuture = Pin<Box<dyn Future<Output = io::Result<ExitStatus>> + Send
 pub trait ShellWriter: AsyncWrite + Send + Unpin + 'static {
     /// Changes the terminal size seen by the shell.
     fn resize(&self, size: WindowSize) -> io::Result<()>;
+
+    /// Closes the input of a program without a terminal, which then reads its end. A terminal has
+    /// no end of input, and keeps it open.
+    fn close_input(&mut self) {}
 }
 
 /// Independent parts of a running shell, so that output and input never wait for each other.
@@ -46,6 +53,9 @@ pub struct Parts<R, W> {
     pub reader: R,
     pub writer: W,
     pub exit: ExitFuture,
+    /// The process group that gets `SIGHUP` when the session is hung up. A terminal does that by
+    /// itself when it closes, and needs none.
+    pub group: Option<i32>,
 }
 
 /// Running shell that can be taken apart into its [`Parts`].

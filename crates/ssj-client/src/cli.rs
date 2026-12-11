@@ -98,6 +98,11 @@ pub struct Args {
     pub server_args: Vec<String>,
     /// A command to run in the session instead of the shell, as `ssh host command` does.
     pub remote_command: Option<String>,
+    /// The session runs without a terminal: its input, output, and errors are pipes, as with
+    /// `ssh host command` and no `-t`.
+    pub raw: bool,
+    /// A command gets a terminal although the input is not one (`-t`).
+    pub tty: bool,
     /// Host name or address for the UDP connection when it differs from the destination.
     pub udp_host: Option<String>,
     /// The patterns of the config file. They come on top of the `SendEnv` of `ssh`.
@@ -164,6 +169,8 @@ impl Args {
             server_path: ServerPath::Default,
             server_args: Vec::new(),
             remote_command: None,
+            raw: false,
+            tty: false,
             udp_host: None,
             send_env: EnvFilter::none(),
             send_env_add: Vec::new(),
@@ -460,6 +467,7 @@ impl Session {
 impl Connection {
     fn apply(self, args: &mut Args) -> Result<(), String> {
         args.name = self.name;
+        args.tty = self.tty;
         if self.auto_attach || self.no_auto_attach {
             (args.auto_attach, args.explicit.auto_attach) = (self.auto_attach, true);
         }

@@ -28,6 +28,7 @@ fn config(script: &str) -> SessionConfig {
             env: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
             cwd: None,
         },
+        raw: false,
         accept_env: EnvFilter::default_patterns(),
         replay_capacity: 64 * 1024,
         away_after: Duration::from_secs(30),
@@ -1762,4 +1763,146 @@ async fn a_hangup_ends_the_session_and_hangs_up_the_shell() {
     // the end of the session waited for the shell, which has run its trap.
     assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "hup");
     let _ = std::fs::remove_file(&marker);
+}
+
+fn raw_config(script: &str) -> SessionConfig {
+    let mut cfg = config(script);
+    cfg.raw = true;
+    // output that nobody takes is never dropped, whatever the setting says.
+    cfg.slow_client = ssj_server::session::SlowClient::Drop;
+    cfg.live_backlog = 1024;
+    cfg
+}
+
+/// Reads output until the exit, acknowledging every frame as a client does, and returns the
+/// stream with the exit status. `stop_after` ends the reading early once that much has arrived.
+async fn read_acking(
+    client: &mut Client,
+    offset: &mut u64,
+    stream: &mut Vec<u8>,
+    stop_after: Option<usize>,
+) -> Option<ExitStatus> {
+    loop {
+        if stop_after.is_some_and(|n| stream.len() >= n) {
+            return None;
+        }
+        match client.next().await.expect("the connection stays") {
+            ServerFrame::Output(data) => {
+                *offset += data.len() as u64;
+                stream.extend_from_slice(&data);
+                client.send(ClientFrame::OutputAck(*offset)).await;
+            }
+            ServerFrame::Exit(status) => return Some(status),
+            ServerFrame::Gap(_) => panic!("a session without a terminal skipped output"),
+            _ => {}
+        }
+    }
+}
+
+fn split_records(stream: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use ssj_proto::pipes::{Channel, Parser};
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut parser = Parser::new();
+    parser
+        .feed(stream, |channel, data| match channel {
+            Channel::Stdout => out.extend_from_slice(data),
+            Channel::Stderr => err.extend_from_slice(data),
+        })
+        .expect("valid records");
+    assert!(parser.at_boundary());
+    (out, err)
+}
+
+#[tokio::test]
+async fn a_session_without_a_terminal_passes_bytes_unchanged_and_ends_its_input() {
+    let harness = start(raw_config("cat; echo done >&2; exit 3"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    client
+        .send(ClientFrame::Input(b"a\nb\r\n\0".to_vec()))
+        .await;
+    client.send(ClientFrame::InputEnd(6)).await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    let status = read_acking(&mut client, &mut offset, &mut stream, None).await;
+    assert_eq!(status, Some(ExitStatus::Code(3)));
+    let (out, err) = split_records(&stream);
+    assert_eq!(out, b"a\nb\r\n\0");
+    assert_eq!(err, b"done\n");
+    client.send(ClientFrame::Close).await;
+    assert!(matches!(harness.end().await, SessionEnd::ShellExited(_)));
+}
+
+#[tokio::test]
+async fn the_end_of_the_input_waits_for_the_input_before_it() {
+    let harness = start(raw_config("wc -c"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    // the end comes first and names the offset after the input that follows.
+    client.send(ClientFrame::InputEnd(4)).await;
+    client.send(ClientFrame::Input(b"abcd".to_vec())).await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    read_acking(&mut client, &mut offset, &mut stream, None).await;
+    let (out, _) = split_records(&stream);
+    assert_eq!(String::from_utf8_lossy(&out).trim(), "4");
+}
+
+#[tokio::test]
+async fn output_without_a_terminal_waits_for_a_client_that_is_away_and_loses_nothing() {
+    // far more than the replay buffer of 64 KiB.
+    let script = "awk 'BEGIN { for (i = 1; i <= 60000; i++) print i }'";
+    let harness = start(raw_config(script));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    read_acking(&mut client, &mut offset, &mut stream, Some(20_000)).await;
+    drop(client);
+    // the program fills the buffer meanwhile and waits.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut client = harness.connect().await;
+    client
+        .send(ClientFrame::Hello(Hello::Resume {
+            size: size(),
+            output_offset: offset,
+        }))
+        .await;
+    let welcome = client
+        .read_until(|s| s.welcome.is_some())
+        .await
+        .welcome
+        .unwrap();
+    assert_eq!(welcome.output_offset, offset);
+    let status = read_acking(&mut client, &mut offset, &mut stream, None).await;
+    assert_eq!(status, Some(ExitStatus::Code(0)));
+    let (out, _) = split_records(&stream);
+    let expected: String = (1..=60000).map(|i| format!("{i}\n")).collect();
+    assert!(
+        out == expected.as_bytes(),
+        "the output has a hole or a repeat"
+    );
+}
+
+#[tokio::test]
+async fn nobody_attaches_to_a_session_without_a_terminal() {
+    let harness = start(raw_config("sleep 5"));
+    let mut first = harness.connect().await;
+    first.start().await;
+    let mut other = harness.connect().await;
+    other
+        .send(ClientFrame::Hello(Hello::Attach { size: size() }))
+        .await;
+    let seen = other.read_until(|s| s.error.is_some() || s.closed).await;
+    assert_eq!(seen.error, Some(ErrorCode::NoTerminal));
+}
+
+#[tokio::test]
+async fn a_hangup_reaches_a_program_without_a_terminal() {
+    let harness = start(raw_config(
+        "trap 'echo hup >&2; exit 7' HUP; echo up; while :; do sleep 0.05; done",
+    ));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    read_acking(&mut client, &mut offset, &mut stream, Some(8)).await;
+    client.send(ClientFrame::Hangup).await;
+    assert!(matches!(harness.end().await, SessionEnd::Killed));
 }

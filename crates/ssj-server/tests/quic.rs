@@ -38,6 +38,7 @@ fn start(script: &str, client_pin: ssj_net::Fingerprint) -> Server {
             env: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
             cwd: None,
         },
+        raw: false,
         accept_env: EnvFilter::default_patterns(),
         replay_capacity: 64 * 1024,
         away_after: Duration::from_secs(30),
