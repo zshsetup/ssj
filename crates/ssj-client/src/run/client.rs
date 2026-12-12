@@ -213,6 +213,9 @@ struct Client {
     hub: Hub,
     /// Remote forwards that the server has answered for, so that each is reported once.
     answered: Vec<bool>,
+    /// The exit code of a command that ended before the server answered for every remote
+    /// forward, under `ExitOnForwardFailure`.
+    held_exit: Option<u8>,
     /// The sockets to the local targets of the streams that the server opens, as their
     /// connects end.
     connects: mpsc::UnboundedSender<(StreamId, Connected)>,
@@ -265,6 +268,7 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         started: false,
         hub: Hub::new(Side::Client),
         answered,
+        held_exit: None,
         connects,
         connects_rx,
     }

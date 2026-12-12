@@ -3271,3 +3271,28 @@ fn a_local_forward_that_cannot_listen_ends_ssj_as_ssh_with_exit_on_forward_failu
     assert_eq!(text(&output.stdout), "ran\n", "{output:?}");
     assert!(text(&output.stderr).contains("ssj: warning: cannot listen on port"));
 }
+
+#[test]
+fn a_remote_forward_that_cannot_listen_ends_ssj_as_ssh_after_a_command_that_ended_at_once() {
+    // the server starts the command before the client connects, so it has ended before the
+    // server answers for the forwards: the second asks for the port of the first.
+    let ssh = fake_ssh(FORWARD_SSH);
+    let forward = format!("{}:127.0.0.1:1", free_port());
+    let words = [
+        "-R",
+        &forward,
+        "-R",
+        &forward,
+        "-oExitOnForwardFailure=yes",
+        "true",
+    ];
+    let output = raw_command(&ssh, &words)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert!(
+        text(&output.stderr).contains("remote port forwarding failed"),
+        "{output:?}"
+    );
+}

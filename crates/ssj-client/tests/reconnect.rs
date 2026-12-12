@@ -1913,3 +1913,28 @@ async fn a_remote_forward_that_cannot_listen_ends_the_client_with_exit_on_forwar
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_remote_forward_on_a_taken_port_ends_the_session_only_with_exit_on_forward_failure() {
+    // the second forward asks for the port of the first, which the server cannot listen on twice.
+    let port = unused_port();
+    for (exit_on_failure, expected) in [(true, None), (false, Some(Finished::Exited(3)))] {
+        let client_id = Identity::generate();
+        let server = start_server("exit 3", client_id.fingerprint());
+        let mut remote = remote_forward(port, 1);
+        remote.forwards.push(remote.forwards[0].clone());
+        remote.exit_on_failure = exit_on_failure;
+        let terminal = start_client_remote(&server, client_id, server.tcp_addr, remote);
+        let finished = timeout(Duration::from_secs(20), terminal.client)
+            .await
+            .expect("the client goes on")
+            .unwrap()
+            .unwrap();
+        match (finished, expected) {
+            (Finished::ForwardFailed(message), None) => {
+                assert!(message.contains(&format!("port {port}")), "{message}");
+            }
+            (finished, expected) => assert_eq!(Some(finished), expected),
+        }
+    }
+}
