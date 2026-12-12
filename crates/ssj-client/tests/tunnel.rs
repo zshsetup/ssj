@@ -146,7 +146,8 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         ("controlmaster ask\n", Some("ControlMaster")),
         ("controlmaster auto\ncontrolmaster false\n", None),
         ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
-        ("sessiontype subsystem\n", Some("SessionType")),
+        // a subsystem runs in ssj as well (see `ssj_client::launch`).
+        ("sessiontype subsystem\n", None),
         // `-N` and `-W` make it, and the config alone is decided with the command line.
         ("sessiontype none\n", None),
         // ssj runs the command of the config itself (see `ssj_client::launch`).
@@ -204,5 +205,9 @@ fn the_logins_of_ssj_turn_off_what_the_config_would_run_in_their_place() {
     assert_eq!(
         overrides("remotecommand tmux\nsessiontype none\n"),
         ["-o", "RemoteCommand=none", "-o", "SessionType=default"]
+    );
+    assert_eq!(
+        overrides("sessiontype subsystem\n"),
+        ["-o", "SessionType=default"]
     );
 }

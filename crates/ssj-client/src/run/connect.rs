@@ -172,6 +172,7 @@ async fn start_or_install(
     match start_server(args, fingerprint, extra, prestart, spawned).await {
         Ok(connect) => Ok(connect),
         Err(StartError::Failed(message)) => Err(message),
+        Err(StartError::NoSubsystem) => Err(ask_sshd(args)),
         Err(StartError::Choose(sessions)) => {
             choose_and_start(args, fingerprint, prestart, sessions, reuse).await
         }
@@ -197,6 +198,7 @@ async fn start_or_install(
                             Err("the server is still missing after the installation".to_owned())
                         }
                         Err(StartError::Failed(message)) => Err(message),
+                        Err(StartError::NoSubsystem) => Err(ask_sshd(args)),
                         Err(StartError::Choose(_)) => {
                             Err("the host has no session to choose from".to_owned())
                         }
@@ -240,10 +242,21 @@ async fn choose_and_start(
     match start_server(args, fingerprint, &extra, prestart, None).await {
         Ok(connect) => Ok(connect),
         Err(StartError::Failed(message)) => Err(message),
+        Err(StartError::NoSubsystem) => Err(ask_sshd(args)),
         Err(StartError::Missing | StartError::Choose(_)) => {
             Err("the session is gone; run the command again".to_owned())
         }
     }
+}
+
+/// Runs the real `ssh` with the line, for a subsystem that `ssj-server` does not find and sshd
+/// may know. Returns only on an error, with its message.
+fn ask_sshd(args: &Args) -> String {
+    vlog!(
+        1,
+        "the server has no such subsystem: running ssh, which asks sshd"
+    );
+    crate::real_ssh::exec(&args.ssh_command, &args.ssh_words)
 }
 
 /// Runs `--kill` or `--detach` on the host. Without an id, and with a person at the terminal,

@@ -159,6 +159,9 @@ pub struct SshOptions {
     /// Go to the background once the session runs, after any password (implies -n)
     #[arg(short = 'f')]
     pub fork: bool,
+    /// Run the subsystem that the command names, such as sftp
+    #[arg(short = 's')]
+    pub subsystem: bool,
     /// The process of `-f` that waits in the foreground for this one
     #[arg(long, hide = true, value_name = "PID")]
     pub foreground_pid: Option<u32>,

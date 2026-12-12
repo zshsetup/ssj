@@ -78,7 +78,13 @@ pub fn decide(
         ),
         RequestTty::Auto => (command.is_none() && input_terminal, None),
     };
-    let program = command.map_or(Program::Shell, Program::Command);
+    let subsystem = args.subsystem || config.is_some_and(|c| c.subsystem);
+    let program = match command {
+        Some(name) if subsystem => Program::Subsystem(name),
+        Some(command) => Program::Command(command),
+        None if subsystem => return Err("-s needs the name of a subsystem".to_owned()),
+        None => Program::Shell,
+    };
     if program != Program::Shell && (args.name.is_some() || args.auto_attach) {
         return Err(
             "a command cannot be combined with --name or --auto-attach, since a session that runs \

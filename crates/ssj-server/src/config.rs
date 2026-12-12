@@ -56,6 +56,10 @@ pub struct Config {
     /// Absolute path of the shell, such as "/bin/zsh". Default: $SHELL.
     #[config(deserialize_with = shell)]
     pub shell: Option<PathBuf>,
+    /// Absolute path of the config of sshd, where the subsystems of -s are found. Default:
+    /// "/etc/ssh/sshd_config".
+    #[config(deserialize_with = shell)]
+    pub sshd_config: Option<PathBuf>,
     /// Variables of the client that the shell gets, as patterns. Only the file sets it.
     #[config(default = ["TERM", "LANG", "LC_*"], deserialize_with = accept_env)]
     pub accept_env: EnvFilter,
@@ -117,6 +121,13 @@ impl Config {
         ssj_config::parse(text)
     }
 
+    /// Returns the path of the config of sshd.
+    pub fn sshd_config(&self) -> &std::path::Path {
+        self.sshd_config
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(crate::subsystem::SSHD_CONFIG))
+    }
+
     /// Reads `$XDG_CONFIG_HOME/ssj/server.toml` if it exists.
     pub fn load() -> Result<Self, String> {
         match ssj_config::read_file("server.toml")? {
@@ -145,6 +156,7 @@ impl Config {
         self.compress = flags.compress.unwrap_or(self.compress);
         self.congestion = flags.congestion.unwrap_or(self.congestion);
         self.shell = flags.shell.or(self.shell);
+        self.sshd_config = flags.sshd_config.or(self.sshd_config);
         self
     }
 }

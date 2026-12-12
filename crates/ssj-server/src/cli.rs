@@ -115,6 +115,9 @@ pub struct Settings {
     /// Absolute path of the shell
     #[arg(long, value_name = "PATH")]
     pub shell: Option<PathBuf>,
+    /// Absolute path of the config of sshd, for the subsystems of -s
+    #[arg(long, value_name = "PATH")]
+    pub sshd_config: Option<PathBuf>,
 }
 
 /// Seconds, with `None` for no limit.

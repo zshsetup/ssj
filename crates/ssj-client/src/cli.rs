@@ -123,6 +123,8 @@ pub struct Args {
     pub no_command: bool,
     /// `-f`: `ssj` goes to the background once the session runs (see [`crate::background`]).
     pub fork: bool,
+    /// `-s`: the command names a subsystem, which the server runs as sshd would.
+    pub subsystem: bool,
     /// The process of `-f` that waits in the foreground, when this is the one that goes to the
     /// background.
     pub foreground_pid: Option<u32>,
@@ -210,6 +212,7 @@ impl Args {
             stdio_forward: None,
             fork: false,
             foreground_pid: None,
+            subsystem: false,
             tty: 0,
             no_tty: false,
             null_input: false,
@@ -318,10 +321,9 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 9] = [
+pub const PASSED_ON: [(char, &str, bool); 8] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
-    ('s', "subsystems such as sftp", false),
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
     ('Y', "X11 forwarding", false),
@@ -693,6 +695,7 @@ impl SshOptions {
         args.null_input = self.null_input || self.fork;
         args.no_command = self.no_command;
         (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
+        args.subsystem = self.subsystem;
         if self.stdio_forward.len() > 1 {
             return Err("stdio forward already specified".to_owned());
         }

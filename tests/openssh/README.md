@@ -77,8 +77,7 @@ The tests that pass include `connect`, `exit-status`, `exit-status-signal`, `std
 `stderr-after-eof`, `broken-pipe`, `yes-head`, `transfer`, `rekey`, `try-ciphers`, `kextype`,
 `keytype`, `cert-hostkey`, `integrity`, `envpass`, `agent`, `percent`, `scp3`, `proxyjump`,
 `forwarding`, and `dynamic-forward`. Some of them, such as `forwarding` and `multiplex`, make
-calls with `-fN` or `-M` as well, which `ssj` passes on to the real `ssh`. The two that are
-`passed-on`, `sftp-uri` and `match-subsystem`, only run subsystems.
+calls with `-M` as well, which `ssj` passes on to the real `ssh`.
 
 ### Known limits
 

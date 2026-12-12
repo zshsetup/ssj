@@ -660,11 +660,6 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
         (vec!["-4X", "host"], vec!["-4X", "host"]),
         (vec!["-O", "check", "host"], vec!["-O", "check", "host"]),
         (vec!["-vG", "host", "ls"], vec!["-vG", "host", "ls"]),
-        // the line of sftp: the subsystem is the business of sshd on the host.
-        (
-            vec!["-oForwardX11 no", "-l", "me", "-s", "--", "host", "sftp"],
-            vec!["-oForwardX11 no", "-l", "me", "-s", "--", "host", "sftp"],
-        ),
     ] {
         let parsed = args(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
         assert_eq!(parsed.command, Command::Ssh(words(&passed)), "{line:?}");
@@ -738,6 +733,24 @@ fn no_command_makes_a_session_that_only_carries_the_forwards() {
     assert_eq!(parsed.forward_options, ["-L", "8080:db:5432"]);
     // a session without a terminal cannot be joined, so it has no name to join it by.
     assert!(args(&["-N", "--name", "work", "host"]).is_err());
+}
+
+#[test]
+fn the_line_of_sftp_names_a_subsystem_for_the_session() {
+    let line = [
+        "-oForwardX11 no",
+        "-oRequestTTY no",
+        "-l",
+        "me",
+        "-s",
+        "--",
+        "host",
+        "sftp",
+    ];
+    let parsed = args(&line).unwrap();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+    assert!(parsed.subsystem);
+    assert_eq!(parsed.remote_command.as_deref(), Some("sftp"));
 }
 
 #[test]

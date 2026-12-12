@@ -1,11 +1,10 @@
 mod common;
 
-use ssj_proto::bootstrap::Program;
 use std::time::Duration;
 
 use common::*;
 use ssj_net::Identity;
-use ssj_proto::bootstrap::format_pin;
+use ssj_proto::bootstrap::{Program, format_pin};
 use ssj_proto::{ClientFrame, Env, ExitStatus, Hello, WindowSize};
 use tokio::time::timeout;
 

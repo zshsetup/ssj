@@ -48,6 +48,10 @@ pub const HOLD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20)
 /// `SSJ SESSION` lines instead of picking one or starting another, and the client asks the user.
 pub const CHOICE_EXIT_CODE: u8 = 67;
 
+/// Exit code of `ssj-server` when the start line asks for a subsystem that it does not find: the
+/// client then runs the real `ssh -s`, which asks sshd.
+pub const NO_SUBSYSTEM_EXIT_CODE: u8 = 68;
+
 /// The client stops reading the output of `ssh` after this many bytes.
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
@@ -369,13 +373,18 @@ pub enum Program {
     Command(String),
     /// Nothing: the session only carries the forwards (`-N` and `-W` of `ssh`).
     Nothing,
+    /// The subsystem of this name (`-s` of `ssh`), which the server runs as sshd would. A server
+    /// that has none of the name ends with [`NO_SUBSYSTEM_EXIT_CODE`].
+    Subsystem(String),
 }
 
 impl Launch {
     /// Whether the line may carry it.
     pub fn valid(&self) -> bool {
         match &self.program {
-            Program::Command(command) => (1..=MAX_COMMAND_LEN).contains(&command.len()),
+            Program::Command(command) | Program::Subsystem(command) => {
+                (1..=MAX_COMMAND_LEN).contains(&command.len())
+            }
             Program::Nothing => !self.terminal,
             Program::Shell => true,
         }

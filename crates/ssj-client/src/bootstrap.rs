@@ -4,8 +4,8 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use ssj_proto::bootstrap::{
-    CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, PREFIX, Prestart, format_pin,
-    format_start, parse_connect, sanitize,
+    CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, NO_SUBSYSTEM_EXIT_CODE, PREFIX, Prestart,
+    format_pin, format_start, parse_connect, sanitize,
 };
 use ssj_proto::control::{Reply, parse_reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -234,6 +234,8 @@ pub enum StartError {
     Missing,
     /// Several sessions have no client and the caller asked to choose among them.
     Choose(Vec<ssj_proto::control::SessionInfo>),
+    /// The server does not find the subsystem of `-s`, which sshd may know.
+    NoSubsystem,
     Failed(String),
 }
 
@@ -241,6 +243,9 @@ pub enum StartError {
 fn interpret(remote: Remote) -> Result<Connect, StartError> {
     if remote.server_missing() {
         return Err(StartError::Missing);
+    }
+    if remote.status.code() == Some(i32::from(NO_SUBSYSTEM_EXIT_CODE)) {
+        return Err(StartError::NoSubsystem);
     }
     if remote.status.code() == Some(i32::from(CHOICE_EXIT_CODE)) {
         let sessions: Vec<_> = remote

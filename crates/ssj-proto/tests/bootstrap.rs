@@ -255,6 +255,7 @@ mod start_line {
             (Program::Command("tmux new -A -s 'a b'".to_owned()), true),
             (Program::Command("x".repeat(MAX_COMMAND_LEN)), false),
             (Program::Nothing, false),
+            (Program::Subsystem("sftp".to_owned()), false),
         ] {
             let mut wanted = start(vec![]);
             wanted.launch = Launch { program, terminal };
@@ -266,6 +267,7 @@ mod start_line {
         for (program, terminal) in [
             (Program::Nothing, true),
             (Program::Command(String::new()), false),
+            (Program::Subsystem(String::new()), false),
             (Program::Command("x".repeat(MAX_COMMAND_LEN + 1)), false),
         ] {
             let mut wanted = start(vec![]);

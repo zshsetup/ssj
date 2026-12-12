@@ -247,8 +247,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
 |---|---|
 | no command, stdin is a tty, or `-t` | existing pty session |
 | command, no tty | raw session (`pty = false`) |
-| `-L -R -D -W -N -f` | ssj (section 7; `-f` restarts `ssj` for the background) |
-| `-M -O -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
+| `-L -R -D -W -N -f -s` | ssj (section 7; `-f` restarts `ssj` for the background) |
+| `-M -O -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
 | remote has no `ssj-server` | real ssh (see below) |
 | a `ProxyCommand` on the way (`SSJ_PROXY_COMMAND`, see the spec) | session on the one ssh of the login, no reconnect |
 
@@ -273,8 +273,9 @@ nothing is lost. Installing the server stays explicit (`ssj install HOST`).
 
 ### Subsystems: `-s`
 
-`-s` goes to the real `ssh` for now (`cli::PASSED_ON`), so `sftp`, `scp` (which speaks SFTP
-since OpenSSH 9.0), and sshfs work through `ssj` as `ssh`, but a transfer does not survive a
+Done with option B, and `Program::Subsystem` in the start line (see Subsystems in the spec).
+Before, `-s` went to the real `ssh` (`cli::PASSED_ON`), so `sftp`, `scp` (which speaks SFTP
+since OpenSSH 9.0), and sshfs worked through `ssj` as `ssh`, but a transfer did not survive a
 lost connection. A subsystem in a session would give these transfers the resume that `ssj`
 exists for. sshd chooses what a subsystem runs (`Subsystem NAME COMMAND` in `sshd_config`),
 and `ssj-server` has to find the same.

@@ -69,6 +69,19 @@ fn the_config_adds_a_command_a_session_without_one_and_the_wish_for_a_terminal()
 }
 
 #[test]
+fn a_subsystem_is_named_by_the_command_of_the_line_or_of_the_config() {
+    let subsystem = |name: &str| Program::Subsystem(name.to_owned());
+    let decided = decide(&args(&["-s", "host", "sftp"]), None, true)
+        .unwrap()
+        .0;
+    assert_eq!(decided, launch(subsystem("sftp"), false));
+    let config = parse_ssh_config("sessiontype subsystem\nremotecommand backup\n");
+    let decided = decide(&args(&["host"]), Some(&config), true).unwrap().0;
+    assert_eq!(decided, launch(subsystem("backup"), false));
+    assert!(decide(&args(&["-s", "host"]), None, true).is_err());
+}
+
+#[test]
 fn a_command_on_the_line_and_one_in_the_config_are_refused_as_by_ssh() {
     let config = parse_ssh_config("remotecommand uptime\n");
     let refused = decide(&args(&["host", "ls"]), Some(&config), true).unwrap_err();

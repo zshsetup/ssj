@@ -143,6 +143,7 @@ fn program_of(
     args: &Args,
     launch: Option<&Launch>,
     shell: PathBuf,
+    subsystem: impl Fn(&str) -> Option<String>,
 ) -> (PathBuf, Vec<OsString>, bool) {
     let shell_args = if args.shell_args.is_empty() {
         vec!["-l".into()]
@@ -159,6 +160,11 @@ fn program_of(
         Program::Shell => (shell, shell_args, raw),
         // as `ssh host command` runs `$SHELL -c command`, without `-l`.
         Program::Command(command) => (shell, vec!["-c".into(), command.into()], raw),
+        // as sshd runs a subsystem. The process that `ssh` started has found it already.
+        Program::Subsystem(name) => match subsystem(&name) {
+            Some(command) => (shell, vec!["-c".into(), command.into()], raw),
+            None => ("/bin/sh".into(), vec!["-c".into(), "exit 127".into()], raw),
+        },
         // without a command the session waits for its end with a program that does nothing, so
         // that it ends as any other: when the client hangs up, or the session is killed. No shell
         // of the user runs, as with `ssh -N`, so nothing of its startup files reaches the client.
@@ -228,9 +234,10 @@ fn existing_session(args: &Args) -> Result<Existing, String> {
 pub fn run_parent(args: &Args) -> ExitCode {
     daemon::close_inherited_descriptors();
     // the daemon reads the file again; a broken one is reported here, where the client sees it.
-    if let Err(message) = Config::load() {
-        return fail(&message, 2);
-    }
+    let settings = match Config::load() {
+        Ok(settings) => settings.with(&args.settings),
+        Err(message) => return fail(&message, 2),
+    };
     if daemon::is_root() {
         eprintln!("ssj-server: warning: running as root, the session shell will be a root shell");
     }
@@ -253,6 +260,13 @@ pub fn run_parent(args: &Args) -> ExitCode {
             return ExitCode::from(ssj_proto::bootstrap::CHOICE_EXIT_CODE);
         }
         Ok(Existing::None) => {}
+    }
+    // a subsystem that is not there ends here, before a session, and without a word: the client
+    // asks sshd, whose answer is the one to show.
+    if let Some(Program::Subsystem(name)) = input.start.as_ref().map(|s| &s.launch.program)
+        && crate::subsystem::find(name, settings.sshd_config()).is_none()
+    {
+        return ExitCode::from(ssj_proto::bootstrap::NO_SUBSYSTEM_EXIT_CODE);
     }
 
     let exe = match std::env::current_exe() {
@@ -418,7 +432,8 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         .or_else(|| std::env::var_os("SHELL").map(Into::into))
         .unwrap_or_else(|| "/bin/sh".into());
     let launch = input.start.as_ref().map(|start| &start.launch);
-    let (program, shell_args, raw) = program_of(&args, launch, shell);
+    let subsystem = |name: &str| crate::subsystem::find(name, settings.sshd_config());
+    let (program, shell_args, raw) = program_of(&args, launch, shell, subsystem);
     let config = SessionConfig {
         id: id.clone(),
         template: SpawnTemplate {

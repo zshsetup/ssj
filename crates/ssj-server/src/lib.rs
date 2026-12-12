@@ -13,4 +13,5 @@ pub mod listen;
 pub mod relay;
 pub mod session;
 pub mod stream;
+pub mod subsystem;
 pub mod transport;

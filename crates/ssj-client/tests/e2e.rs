@@ -3549,3 +3549,138 @@ fn a_forward_of_fork_works_after_the_foreground_is_gone() {
         .unwrap();
     assert!(found.success(), "no ssj in the background");
 }
+
+/// The words for a server that finds the subsystems in an `sshd_config` with these lines.
+fn sshd_config_with(lines: &str) -> Vec<String> {
+    let config = fake_ssh("").with_file_name("sshd_config");
+    std::fs::write(&config, lines).unwrap();
+    ["--server-arg", "--sshd-config", "--server-arg"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([config.display().to_string()])
+        .collect()
+}
+
+#[test]
+fn a_subsystem_runs_what_the_config_of_sshd_names_and_passes_every_byte() {
+    let ssh = fake_ssh(FORWARD_SSH);
+    let server = sshd_config_with("Subsystem copy /bin/cat\n");
+    let mut words: Vec<&str> = server.iter().map(String::as_str).collect();
+    words.extend(["-s", "copy"]);
+    let mut client = raw_command(&ssh, &words).spawn_locked().unwrap();
+    let sent: Vec<u8> = (0..100_000u32).map(|i| (i % 256) as u8).collect();
+    let mut stdin = client.stdin.take().unwrap();
+    let writer = {
+        let sent = sent.clone();
+        std::thread::spawn(move || stdin.write_all(&sent))
+    };
+    let output = client.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        output.stdout == sent,
+        "{} bytes came back",
+        output.stdout.len()
+    );
+}
+
+#[test]
+fn a_subsystem_that_the_server_does_not_find_goes_to_the_real_ssh() {
+    let inner = fake_ssh(FORWARD_SSH);
+    // the real `ssh` gets the line without the options of `ssj`, and asks sshd.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\n\
+case \" $* \" in *' -G '*|*ssj-server*) exec {} \"$@\" ;; esac\n\
+echo \"sshd asked: $*\"\n\
+exit 7\n",
+        inner.display()
+    ));
+    let server = sshd_config_with("Subsystem copy /bin/cat\n");
+    let mut words: Vec<&str> = server.iter().map(String::as_str).collect();
+    words.extend(["-s", "nosuch"]);
+    let output = raw_command(&ssh, &words)
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(
+        text(&output.stdout),
+        "sshd asked: user@localhost -s nosuch\n"
+    );
+    // what the real `ssh` says is all that shows.
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn sftp_puts_and_gets_a_file_through_ssj() {
+    let known = [
+        "/usr/lib/openssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/libexec/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+    ];
+    let Some(server) = known.iter().find(|path| Path::new(path).exists()) else {
+        eprintln!("no sftp-server on this machine: skipped");
+        return;
+    };
+    let ssh = fake_ssh(FORWARD_SSH);
+    let dir = ssh.with_file_name("");
+    let config = sshd_config_with(&format!("Subsystem sftp {server}\n"));
+    // `sftp -S` runs `ssj` as its `ssh`, with the words of `raw_command` and then its own.
+    let command = raw_command(&ssh, &[]);
+    let quote =
+        |word: &std::ffi::OsStr| format!("'{}'", word.to_string_lossy().replace('\'', "'\\''"));
+    let mut words: Vec<String> = command.get_args().map(quote).collect();
+    words.pop();
+    words.extend(config.iter().map(|word| quote(word.as_ref())));
+    let env: Vec<String> = command
+        .get_envs()
+        .filter_map(|(key, value)| Some(format!("{}={}", key.to_string_lossy(), quote(value?))))
+        .collect();
+    let wrapper = dir.join("ssj-for-sftp");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexport {}\nexec {} {} \"$@\"\n",
+            env.join(" "),
+            quote(command.get_program()),
+            words.join(" ")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &wrapper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 256) as u8).collect();
+    let (local, remote, back) = (dir.join("local"), dir.join("remote"), dir.join("back"));
+    std::fs::write(&local, &data).unwrap();
+    let batch = dir.join("batch");
+    std::fs::write(
+        &batch,
+        format!(
+            "put {} {}\nget {} {}\n",
+            local.display(),
+            remote.display(),
+            remote.display(),
+            back.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new("sftp")
+        .arg("-S")
+        .arg(&wrapper)
+        .arg("-b")
+        .arg(&batch)
+        .arg("user@localhost")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        std::fs::read(&back).unwrap() == data,
+        "the file changed on the way"
+    );
+}

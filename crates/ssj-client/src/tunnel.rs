@@ -36,7 +36,7 @@ pub fn login_overrides(config: &SshConfig) -> Vec<String> {
     if config.remote_command.is_some() {
         options.extend(["-o", "RemoteCommand=none"].map(str::to_owned));
     }
-    if config.no_session {
+    if config.no_session || config.subsystem {
         options.extend(["-o", "SessionType=default"].map(str::to_owned));
     }
     options
@@ -145,6 +145,8 @@ pub struct SshConfig {
     pub fork: bool,
     /// `SessionType none`: no command runs, as with `-N`.
     pub no_session: bool,
+    /// `SessionType subsystem`: the command names a subsystem, as with `-s`.
+    pub subsystem: bool,
     /// `RemoteCommand`: the command that runs when the line has none.
     pub remote_command: Option<String>,
     /// `RequestTTY`, which `-t` and `-T` override.
@@ -201,7 +203,9 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 }
             }
             "exitonforwardfailure" => out.exit_on_forward_failure = value == "yes",
-            "sessiontype" if value == "none" => out.no_session = true,
+            "sessiontype" => {
+                (out.no_session, out.subsystem) = (value == "none", value == "subsystem")
+            }
             "forkafterauthentication" => out.fork = value == "yes",
             "remotecommand" if value != "none" => out.remote_command = Some(value.to_owned()),
             "requesttty" => {
@@ -213,7 +217,6 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                     // `-M` as a setting: the `ssh` of the line is to be the master, which a
                     // client of `-O` asks. `auto` only shares a master where there is one.
                     ("controlmaster", "true" | "ask") => Some("ControlMaster"),
-                    ("sessiontype", "subsystem") => Some("SessionType"),
                     ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
                     _ => None,
                 };

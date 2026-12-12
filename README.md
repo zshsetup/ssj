@@ -163,13 +163,14 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-L`, `-R`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding"),
   `-N` a session that only carries them, and `-W` one forward on stdin and stdout.
 - `-f` goes to the background once the session runs, after any password, as `ssh -f` does.
+- `-s` runs a subsystem, so that `sftp`, `scp`, and sshfs through `ssj` survive a lost network (see
+  "Subsystems").
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
 
 - `-Q` (what this `ssh` supports) and `-G` (the configuration of a host), which make no
   connection
-- `-s`: a subsystem such as `sftp`, which `sftp`, `scp`, and sshfs use
 - tunnels: `-w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
@@ -177,7 +178,7 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: a `RemoteForward`
 without a target, `ForwardX11 yes`, `ControlMaster yes` or `ask` (as `-M`; `auto` stays with
-`ssj`), `SessionType subsystem`, `ForkAfterAuthentication` without `-f` on the line, and `Tunnel`.
+`ssj`), `ForkAfterAuthentication` without `-f` on the line, and `Tunnel`.
 `ssjs attach` ignores them.
 
 | Option | What it does |
@@ -466,6 +467,18 @@ network and a change of it, as the shell does: it waits, and no byte is lost or 
   `server.toml` of the host refuses every forward.
 - `-R PORT` without a target (SOCKS on the host) still runs the real `ssh`.
 
+### Subsystems
+
+`sftp`, `scp`, and sshfs ask `ssh` for the subsystem `sftp` (`ssh -s host sftp`). With `ssj` as
+`ssh` (see "Using ssj as ssh"), or with `sftp -S ssj`, the subsystem runs in a session, and a
+transfer survives a lost network as a command does.
+
+- `ssj-server` runs what sshd would run: the `Subsystem` line of `/etc/ssh/sshd_config` and the
+  files that it includes, or `sftp-server` for `internal-sftp` and where the file cannot be read.
+  `sshd_config` in `server.toml` names another file.
+- `Match` blocks of `sshd_config` are not evaluated, since only root can ask sshd about them.
+- A subsystem that `ssj-server` does not find goes to the real `ssh`, which asks sshd.
+
 ### Agent forwarding
 
 `ssj -A host` (or `forward_agent = true` in `client.toml`) lets programs on the host, such as
@@ -571,6 +584,7 @@ congestion = "auto"                   # "auto", "bbr", or "cubic"
 live_backlog = 1048576                # bytes that may wait for a connected client (drop)
 away_after = 10                       # seconds a silent client may block the output (wait)
 shell = "/bin/zsh"                    # default: $SHELL
+sshd_config = "/etc/ssh/sshd_config"  # where the subsystems of -s are found
 accept_env = ["TERM", "LANG", "LC_*"] # variables of the client the shell gets
 forwarding = true                     # whether clients may forward connections through the host
 ```

@@ -55,10 +55,10 @@ The shell of a fresh session starts during the bootstrap:
 - After the pin line the client writes a second line, `SSJ START <hex> <hex>`. The first hex is
   a `Hello::Start` frame (window size, selected environment, agent flag), the frame that the client
   sends later anyway, decoded by the same code and under the same limits. The second is a
-  `Launch` in `postcard`: the program (the shell, a command of at most 32 KiB, or nothing) and
-  whether it gets a terminal. A server that does not find the line, or finds a broken one, ignores
-  it, and the shell starts with the `Hello` as before. Only a plain connect sends it, not
-  `ssjs attach` and not a join of a running session.
+  `Launch` in `postcard`: the program (the shell, a command of at most 32 KiB, a subsystem, or
+  nothing) and whether it gets a terminal. A server that does not find the line, or finds a
+  broken one, ignores it, and the shell starts with the `Hello` as before. Only a plain connect
+  sends it, not `ssjs attach` and not a join of a running session.
 - The client writes the line once `ssh -G` has answered, while the login runs. The launch is
   decided from the line and the config (`launch::decide`), as `ssh` decides it: `-N`, `-W`, or
   `SessionType none` run nothing; a command of the line or `RemoteCommand` runs with
@@ -67,7 +67,8 @@ The shell of a fresh session starts during the bootstrap:
   (`--raw`, `--no-command`, and the command in `--shell-arg`), which the login was started with
   before the config was known. Without a start line those arguments stand.
 - The logins of `ssj` read the same config. Where `ssh -G` shows `RemoteCommand` or
-  `SessionType none`, every login gets `-o RemoteCommand=none` or `-o SessionType=default` before
+  `SessionType none` or `subsystem`, every login gets `-o RemoteCommand=none` or
+  `-o SessionType=default` before
   the options of the user, and the login that started without them starts again
   (`tunnel::login_overrides`; the relay gets those of the jump host). Without the setting the
   options stay off, since an `ssh` older than it refuses them. `RequestTTY` needs nothing: the
@@ -537,9 +538,8 @@ redraw.
   `real_ssh::exec`): `ssj` replaces itself with it, passes the words without its own long
   options, and so gets the output and the exit code of `ssh`. These are the queries `-Q` and
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
-  connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
-  whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-w -X -Y -M -O -Z`. Such a connection does not
+  connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), and
+  the options that are not in `ssj` yet: `-w -X -Y -M -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
   owes its callers. The value of `-w -O` is no destination. The proposal has how `ssj`
   could take them over.
@@ -548,7 +548,7 @@ redraw.
   target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
   `ClearAllForwardings yes`), `ForwardX11 yes`, `ControlMaster yes` or `ask` (which is `-M`:
   the `ssh` of the line is to be the master that `ssh -O` asks; `auto` only uses one),
-  `SessionType subsystem`, `ForkAfterAuthentication yes` without `-f` on the line, and `Tunnel`.
+  `ForkAfterAuthentication yes` without `-f` on the line, and `Tunnel`.
   `ssh -G` answers while the login of `ssj` already runs, which is killed then. `ssjs attach` has
   no line of `ssh` to pass on, and ignores these settings.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
@@ -1505,6 +1505,30 @@ process group of its own. This is what `ssj host cmd | xxd` and `tar c dir | ssj
 - A hangup (SIGHUP or SIGTERM of the client, or Ctrl-C, which is no byte of the input here) sends
   SIGHUP to the process group. An output that cannot be written (`ssj host yes | head -1`) hangs
   the session up as well, and the client ends with 141, as after `SIGPIPE`.
+
+#### Subsystems (`-s`)
+
+`ssj -s host NAME` (and `SessionType subsystem` with the command of the line or `RemoteCommand`)
+runs the subsystem `NAME` in a session without a terminal: `sftp`, `scp` (SFTP since OpenSSH
+9.0), and sshfs then survive a lost network. The start line carries `Program::Subsystem(NAME)`,
+and the server runs what sshd would run (`subsystem::find`), with the shell of the user and
+`-c`, as sshd does:
+
+- The first `Subsystem NAME COMMAND` of `sshd_config` (`/etc/ssh/sshd_config`, or `sshd_config`
+  of `server.toml` and `--sshd-config`) and the files of its `Include` lines, in their order,
+  with `*` and `?` in the name of a file sorted as sshd sorts them. The lines of a `Match` block
+  are skipped: only `sshd -T` with root knows which apply.
+- `internal-sftp`, and `sftp` where a file cannot be read (600 on RHEL and Fedora), run
+  `sftp-server` with the same arguments from the known places: `/usr/lib/openssh` (Debian,
+  Ubuntu), `/usr/libexec/openssh` (RHEL, Fedora), `/usr/libexec` (macOS), and `/usr/lib/ssh`
+  (Arch).
+- Whoever runs `ssj-server` has a shell and could run the program by hand, so this passes no
+  rule of sshd by. A user whom sshd allows only SFTP (`ForceCommand internal-sftp`) cannot start
+  `ssj-server`.
+- A subsystem that is not found ends the process that `ssh` started with
+  `NO_SUBSYSTEM_EXIT_CODE` (68), before a session and without a word, and the client runs the
+  real `ssh` with the line (`StartError::NoSubsystem`), which asks sshd. A second login can ask
+  for a password again.
 
 #### Going to the background (`-f`)
 
