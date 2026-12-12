@@ -148,6 +148,7 @@ Options may stand before or after the host, up to the first word of the command,
 | `ssjs install user@host` | Puts the server file on the host, and on the first jump host when the relay would run there (downloads it, or uploads `--server-binary`; `--relay none` skips the jump host). |
 | `ssjs edit` | Edits `client.toml` in `$EDITOR`. |
 | `ssjs edit user@host` | Edits `server.toml` on the host in `$EDITOR`. |
+| `ssjs dropin enable\|disable` | Makes `~/.local/bin/ssh` a link to `ssj`, or removes it (see "In place of `ssh`"). |
 
 A command takes its options before or after the host (`ssjs list host --json`), and only those
 that it reads (`ssjs kill --help`).
@@ -193,14 +194,17 @@ A link named `ssh` in front of the real one in your `PATH` makes every `ssh` com
 that survives jumps, including the ones that `git` and `rsync` run:
 
 ```shell
-ln -s "$(command -v ssj)" ~/.local/bin/ssh
+ssjs dropin enable    # ~/.local/bin/ssh -> ssj; --dir DIR for another directory
+ssjs dropin disable   # removes the link again
 ```
 
+- `enable` refuses when there is no other `ssh` in the `PATH`, and says so when the directory
+  is not in the `PATH` or comes after the real `ssh`.
+- Neither touches a file that is not a link to `ssj`.
 - `ssj` runs the real `ssh` for its own connection: the next `ssh` in the `PATH` after itself.
 - An option of `ssh` that `ssj` does not take is an error, never a silent change of meaning.
 - `ssh host` and `ssh -tt host cmd` get a terminal; `ssh host cmd` and `git` get none, so every
   byte passes unchanged (see "Running a command").
-- Remove the link to go back to plain `ssh`.
 
 ## Sessions
 

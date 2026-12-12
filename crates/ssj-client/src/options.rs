@@ -263,6 +263,28 @@ pub enum CommandLine {
         #[arg(value_name = "DESTINATION", value_hint = ValueHint::Hostname)]
         destination: Option<String>,
     },
+    /// Make ssh this program, or plain ssh again
+    ///
+    /// enable makes a link named ssh to ssj in DIR (default ~/.local/bin), which must come
+    /// before the real ssh in PATH; ssj then runs the real one for its connections. disable
+    /// removes the link. A file that is not a link to ssj is never touched.
+    Dropin {
+        /// Whether to make the link or to remove it
+        #[arg(value_name = "ACTION")]
+        action: DropinAction,
+        /// The directory of the link
+        #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+    },
+}
+
+/// What `ssjs dropin` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum DropinAction {
+    /// Make the link named ssh
+    Enable,
+    /// Remove the link
+    Disable,
 }
 
 /// Container for the destination of a command.

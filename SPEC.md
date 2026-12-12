@@ -512,6 +512,11 @@ redraw.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
   `PATH` that is not itself (`real_ssh::find`, which compares the files by device and inode), so a
   link `~/.local/bin/ssh` to `ssj` in front of the real one does not call itself.
+- `ssjs dropin enable [--dir DIR]` makes that link (`DIR` is `~/.local/bin` by default), and
+  `disable` removes it (`dropin.rs`). Both touch only a link to `ssj` (this program, or another
+  file named `ssj`, such as the build before an upgrade); any other file named `ssh` there is an
+  error and stays. `enable` refuses without another `ssh` in the `PATH`, and adds a note when
+  `DIR` is not in the `PATH` or comes after the real `ssh`.
 - `ssj-server` parses its command line with `clap` (derive) as well. Each setting that
   `server.toml` has is an `Option` there, and `Config::with` puts the given ones over the file. The
   bootstrap process starts the daemon with its own arguments and `--daemon-child --session-id ID`,

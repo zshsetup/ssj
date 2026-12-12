@@ -6,6 +6,7 @@ pub mod cli;
 pub mod config;
 pub mod debounce;
 pub mod download;
+pub mod dropin;
 pub mod echo;
 pub mod edit;
 pub mod install;

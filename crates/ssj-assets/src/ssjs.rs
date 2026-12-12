@@ -275,6 +275,12 @@ _ssjs_sessions() {
         _ssjs "$1" "$current" "$previous"
         return
     fi
+    # `dropin` takes what it does, and no host
+    if [[ $first == dropin ]]; then
+        [[ ${#pos[@]} -eq 1 ]] && COMPREPLY=($(compgen -W "enable disable" -- "$current"))
+        [[ ${#COMPREPLY[@]} -gt 0 ]] || compopt +o default 2>/dev/null
+        return
+    fi
     if [[ ${#pos[@]} -eq 1 ]]; then
         # the aliases of the ssh config are known to `_known_hosts_real` of bash-completion, as
         # for ssh.
@@ -316,9 +322,14 @@ fn fish(text: &str, value_options: &str, free_options: &[String]) -> String {
             }
         })
         .collect::<String>();
+    // `dropin` takes no host
+    let with_host: Vec<String> = words()
+        .into_iter()
+        .filter(|word| word != "dropin")
+        .collect();
     let rules = FISH_RULES
         .replace("__VALUE_OPTIONS__", value_options)
-        .replace("__COMMANDS__", &words().join(" "));
+        .replace("__COMMANDS__", &with_host.join(" "));
     format!("{text}{rules}")
 }
 
@@ -390,5 +401,6 @@ end
 complete -c ssjs -n '__ssjs_no_files' -f
 complete -c ssjs -n '__ssjs_wants_sessions' -f -a '(__ssjs_sessions_of_host)'
 complete -c ssjs -n '__ssjs_wants_host' -f -a '(__fish_print_hostnames)'
+complete -c ssjs -n '__fish_ssjs_using_subcommand dropin; and test (count (__ssjs_words)) -eq 1; and not __ssjs_value_pending' -f -a 'enable disable'
 complete -c ssj-sessions --wraps ssjs
 "#;

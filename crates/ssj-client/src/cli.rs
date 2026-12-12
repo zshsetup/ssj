@@ -75,6 +75,8 @@ pub enum Command {
     Detach(Vec<String>),
     /// Edit `client.toml` here, or `server.toml` on the host if there is a destination.
     Edit,
+    /// Make `ssh` a link to this program, or remove the link.
+    Dropin { enable: bool, dir: Option<PathBuf> },
     /// Print the cached session names of a host, or of all hosts, for tab completion.
     Complete {
         host: Option<String>,
@@ -546,6 +548,11 @@ pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, St
             server.apply(&mut args);
             args.command = Command::Edit;
             destination
+        }
+        CommandLine::Dropin { action, dir } => {
+            let enable = action == crate::options::DropinAction::Enable;
+            args.command = Command::Dropin { enable, dir };
+            None
         }
     };
     // `ssjs edit` alone is the editor for the local file.

@@ -220,7 +220,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - An option of `ssh` that `ssj` does not take is an error that names what it is for, never an
   `exec` of the real `ssh`. A host without the server is installed as before (`auto_install`).
-- The link `~/.local/bin/ssh` is made by hand (`ln -s`); there is no `dropin` command yet.
+- `ssjs dropin enable|disable` makes and removes the link, without `SSJ_REAL_SSH`: the real
+  `ssh` is the next one in the `PATH`.
 
 ### Shape
 
