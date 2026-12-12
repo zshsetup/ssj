@@ -416,7 +416,11 @@ missing or fails. Beyond a raw session it needs:
 - **`-R`:** the server listens and, per connection it accepts, asks the client to
   open the stream to the local target: the first streams that start on the server.
 
-#### Frames (draft)
+#### Frames
+
+Implemented in `ssj_proto::stream` (see Streams in the spec), with these changes to the draft:
+`Data` carries its offset, so that a resend may overlap, `Ack` says whether the end came,
+`StreamEof` is `End` with the length of the stream, and the listen frames come with the forwards.
 
 The same frames go both ways, in `ClientFrame` and `ServerFrame`, since `-L` and `-D`
 streams start on the client and `-R` streams on the server:

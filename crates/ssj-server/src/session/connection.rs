@@ -142,6 +142,10 @@ async fn read_connection(
                 (ClientFrame::Agent(id, data), true) => send(Control::Agent(id, data)).await,
                 (ClientFrame::AgentClose(id), true) => send(Control::AgentClose(id)).await,
                 (ClientFrame::InputEnd(offset), true) => send(Control::InputEnd(offset)).await,
+                // no forward runs yet, so no stream may exist.
+                (ClientFrame::Stream(_), true) => {
+                    return send(Control::Violation(ErrorCode::Violation)).await;
+                }
                 // inflated above, and refused before the hello.
                 (ClientFrame::Compressed(_), _) => {
                     return send(Control::Violation(ErrorCode::BadHello)).await;

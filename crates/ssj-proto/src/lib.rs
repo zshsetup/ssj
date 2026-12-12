@@ -13,6 +13,7 @@ pub mod frame;
 pub mod pipes;
 pub mod replay;
 pub mod resume;
+pub mod stream;
 pub mod types;
 
 pub use env::{Env, EnvError};

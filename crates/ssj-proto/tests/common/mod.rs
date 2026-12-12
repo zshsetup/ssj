@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use ssj_proto::frame::MAX_DATA_LEN;
+use ssj_proto::stream::{StreamFrame, Target};
 use ssj_proto::{ClientFrame, Env, ErrorCode, ExitStatus, Hello, ServerFrame, Welcome, WindowSize};
 
 pub fn size() -> WindowSize {
@@ -48,6 +49,24 @@ pub fn client_frames() -> Vec<ClientFrame> {
         ClientFrame::Agent(u32::MAX, vec![1; MAX_DATA_LEN]),
         ClientFrame::AgentClose(7),
         ClientFrame::InputEnd(1 << 33),
+        ClientFrame::Stream(StreamFrame::Open {
+            id: 0,
+            target: Target::Tcp {
+                host: "db.internal".to_owned(),
+                port: 5432,
+            },
+        }),
+        ClientFrame::Stream(StreamFrame::Open {
+            id: 2,
+            target: Target::Unix("/run/app.sock".to_owned()),
+        }),
+        ClientFrame::Stream(StreamFrame::Data {
+            id: 0,
+            offset: 1 << 35,
+            data: vec![4; MAX_DATA_LEN],
+        }),
+        ClientFrame::Stream(StreamFrame::End { id: 0, at: 1 << 35 }),
+        ClientFrame::Stream(StreamFrame::Opened(1)),
     ]
 }
 
@@ -71,5 +90,20 @@ pub fn server_frames() -> Vec<ServerFrame> {
         ServerFrame::AgentClose(u32::MAX),
         ServerFrame::Detached,
         ServerFrame::Error(ErrorCode::NoTerminal),
+        ServerFrame::Stream(StreamFrame::Open {
+            id: 1,
+            target: Target::Forward(3),
+        }),
+        ServerFrame::Stream(StreamFrame::Opened(0)),
+        ServerFrame::Stream(StreamFrame::Refused {
+            id: 2,
+            reason: "connection refused".to_owned(),
+        }),
+        ServerFrame::Stream(StreamFrame::Ack {
+            id: 0,
+            received: 300_000,
+            end: true,
+        }),
+        ServerFrame::Stream(StreamFrame::Close(u32::MAX)),
     ]
 }

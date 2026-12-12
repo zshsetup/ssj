@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::env::Env;
+use crate::stream::StreamFrame;
 use crate::types::WindowSize;
 
 /// Largest value of the length field.
@@ -116,6 +117,8 @@ pub enum ClientFrame {
     /// The input of a session without a terminal ends after this many bytes: the server closes
     /// the input of the program once it has written them. It is sent again on every connection.
     InputEnd(u64),
+    /// A frame of a forwarded connection (see [`crate::stream`]).
+    Stream(StreamFrame),
 }
 
 /// Frame that the server sends.
@@ -146,6 +149,8 @@ pub enum ServerFrame {
     Agent(u32, #[serde(with = "serde_bytes")] Vec<u8>),
     /// The program closed channel `id`.
     AgentClose(u32),
+    /// A frame of a forwarded connection (see [`crate::stream`]).
+    Stream(StreamFrame),
 }
 
 /// The index of [`ServerFrame::Output`], which is also the first byte of its body.
@@ -165,6 +170,7 @@ impl Frame for ClientFrame {
     fn valid(&self) -> bool {
         match self {
             Self::Input(data) | Self::Compressed(data) | Self::Agent(_, data) => chunk(data),
+            Self::Stream(frame) => frame.valid(),
             _ => true,
         }
     }
@@ -176,6 +182,7 @@ impl Frame for ServerFrame {
             Self::Output(data) | Self::Compressed(data) | Self::Agent(_, data) => chunk(data),
             // a gap of nothing would be a frame that does nothing.
             Self::Gap(skipped) => *skipped > 0,
+            Self::Stream(frame) => frame.valid(),
             _ => true,
         }
     }
