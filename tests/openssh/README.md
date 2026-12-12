@@ -26,6 +26,15 @@ tests/openssh/run.sh connect exit-status  # some of them
 The results go to `target/openssh-regress`: `results.tsv`, `summary.md`, and for each test its
 log, the calls of `ssh`, and what `ssj` wrote on stderr.
 
+The workflow `OpenSSH regress` runs every test on Linux arm64 for each pull request and push to
+`main`, adds the summary to the run, and keeps the results as an artifact. It fails when a test
+fails or does not end in time and is not in `known-failures`, whose comments give the causes:
+
+```shell
+python3 tests/openssh/check_failures.py \
+    target/openssh-regress/results.tsv tests/openssh/known-failures
+```
+
 How a run works:
 
 - `regress.sh` replaces the `ssh` of the build with a script that counts its calls and runs
@@ -80,5 +89,6 @@ The failures, by cause:
 | The shell does not get `SSH_USER_AUTH`: sshd removes its file when the login that started the session ends | `authinfo` |
 | A forced command, or `restrict`, in `authorized_keys` or `ForceCommand` in `sshd_config` runs in place of the server, which then cannot start | `key-options`, `cert-userkey`, `agent-restrict`, `forcecommand` |
 | A command keeps running when its connection ends, so the `ChannelTimeout` of sshd does not end it | `channel-timeout` |
+| `ssj-server` makes the forwards, so the `PermitOpen` and `PermitListen` of sshd do not limit them | `cfgmatch`, `cfgmatchlisten` |
 
 `ssh-tty` skips itself here: it takes the `t` in `/home/tester` for a tab.
