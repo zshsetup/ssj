@@ -492,6 +492,7 @@ fn start_client_inner(
         hangups,
         forwards,
         stdio,
+        background: None,
     };
     let params = Params {
         identity,

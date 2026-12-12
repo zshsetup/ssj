@@ -201,10 +201,17 @@ pub struct Io {
     pub forwards: mpsc::Receiver<crate::forward::Accepted>,
     /// The stream of `-W`, whose end ends the session.
     pub stdio: Option<crate::forward::Stdio>,
+    /// The `ssj` of `-f` that waits in the foreground until the session runs.
+    pub background: Option<crate::background::Background>,
 }
 
 /// Runs the client for a parsed command line and returns the exit code.
 pub fn run(args: Args) -> ExitCode {
+    // before any thread runs, and before the log is opened: the `ssj` that goes to the
+    // background does both.
+    if args.fork && args.command == Command::Connect && args.foreground_pid.is_none() {
+        return crate::background::wait_in_foreground();
+    }
     if let Err(err) = crate::log::init(args.verbose, args.log_file.as_deref()) {
         eprintln!("ssj: cannot open the log file: {err}");
         return ExitCode::from(1);

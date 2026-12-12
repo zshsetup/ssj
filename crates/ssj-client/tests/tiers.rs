@@ -101,6 +101,7 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         hangups: mpsc::unbounded_channel().1,
         forwards: mpsc::channel(1).1,
         stdio: None,
+        background: None,
     };
     let params = Params {
         connect: Connect {

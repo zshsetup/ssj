@@ -655,10 +655,7 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
             vec!["-w", "0:1", "--transport=udp", "host", "top"],
             vec!["-w", "0:1", "host", "top"],
         ),
-        (
-            vec!["-NfR", "9000:x:1", "host"],
-            vec!["-NfR", "9000:x:1", "host"],
-        ),
+        (vec!["-fNM", "host"], vec!["-fNM", "host"]),
         (vec!["host", "-w", "any"], vec!["host", "-w", "any"]),
         (vec!["-4X", "host"], vec!["-4X", "host"]),
         (vec!["-O", "check", "host"], vec!["-O", "check", "host"]),
@@ -741,9 +738,21 @@ fn no_command_makes_a_session_that_only_carries_the_forwards() {
     assert_eq!(parsed.forward_options, ["-L", "8080:db:5432"]);
     // a session without a terminal cannot be joined, so it has no name to join it by.
     assert!(args(&["-N", "--name", "work", "host"]).is_err());
-    // going to the background is not in ssj yet, and the real ssh runs.
-    let parsed = args(&["-fN", "host"]).unwrap();
-    let words = vec!["-fN".to_owned(), "host".to_owned()];
+}
+
+#[test]
+fn fork_goes_to_the_background_and_reads_nothing() {
+    let parsed = args(&["-fN", "-L", "8080:db:5432", "host"]).unwrap();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+    assert!(parsed.fork && parsed.no_command && parsed.null_input);
+    assert_eq!(parsed.foreground_pid, None);
+    // the `ssj` that goes to the background is told the one that waits in the foreground.
+    let parsed = args(&["--foreground-pid", "42", "-f", "host", "sleep 9"]).unwrap();
+    assert_eq!(parsed.foreground_pid, Some(42));
+    assert_eq!(parsed.remote_command.as_deref(), Some("sleep 9"));
+    // with an option that the real ssh takes, its line goes on without that of ssj.
+    let parsed = args(&["--foreground-pid", "42", "-fM", "host"]).unwrap();
+    let words = vec!["-fM".to_owned(), "host".to_owned()];
     assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));
 }
 

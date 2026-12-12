@@ -776,7 +776,10 @@ pub(super) async fn connect_session(
         };
         // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
         // real `ssh`, which makes a login of its own.
-        if let Some(setting) = ssh.as_ref().and_then(|c| c.for_real_ssh)
+        let fork = |c: &SshConfig| (c.fork && !args.fork).then_some("ForkAfterAuthentication");
+        if let Some(setting) = ssh
+            .as_ref()
+            .and_then(|c| c.for_real_ssh.or_else(|| fork(c)))
             && fresh
         {
             drop(spawned);
@@ -789,6 +792,11 @@ pub(super) async fn connect_session(
             let input_terminal =
                 !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
             match crate::launch::decide(args, ssh.as_ref(), input_terminal) {
+                Ok((launch, _)) if args.fork && launch.program == Program::Shell => {
+                    drop(spawned);
+                    exit_code.set(255);
+                    return Err("Cannot fork into background without a command to execute.".into());
+                }
                 Ok((launch, warning)) => {
                     if let Some(warning) = warning {
                         say(args, warning);
@@ -977,6 +985,7 @@ pub(super) async fn connect_session(
         },
         forwards,
         stdio: args.stdio_forward.clone().map(crate::forward::stdio),
+        background: args.foreground_pid.map(crate::background::Background::new),
     };
     let result = run_session(
         Params {

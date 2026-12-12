@@ -21,7 +21,7 @@ confique.workspace = true
 dialoguer.workspace = true
 hex.workspace = true
 quinn.workspace = true
-rustix = { workspace = true, features = ["fs", "stdio", "termios"] }
+rustix = { workspace = true, features = ["fs", "process", "stdio", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

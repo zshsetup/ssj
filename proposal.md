@@ -220,7 +220,7 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
-  `-w -X -Y -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  `-w -X -Y -M -O -Z`. So does a setting of the ssh config that `ssj` does
   not take yet (a `RemoteForward` without a target, `ForwardX11`, `SessionType subsystem`,
   `ForkAfterAuthentication`, and `Tunnel`). `RemoteCommand`, `SessionType none`, and
   `RequestTTY` are in `ssj`: the start line carries what the session runs. Nothing is
@@ -246,8 +246,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
 |---|---|
 | no command, stdin is a tty, or `-t` | existing pty session |
 | command, no tty | raw session (`pty = false`) |
-| `-L -R -D -W -N` | ssj (section 7) |
-| `-M -O -f -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
+| `-L -R -D -W -N -f` | ssj (section 7; `-f` restarts `ssj` for the background) |
+| `-M -O -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
 | remote has no `ssj-server` | real ssh (see below) |
 | a `ProxyCommand` on the way (`SSJ_PROXY_COMMAND`, see the spec) | session on the one ssh of the login, no reconnect |
 

@@ -162,6 +162,7 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
 - `-L`, `-R`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding"),
   `-N` a session that only carries them, and `-W` one forward on stdin and stdout.
+- `-f` goes to the background once the session runs, after any password, as `ssh -f` does.
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
@@ -172,11 +173,11 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - tunnels: `-w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
-- and `-f -Z`
+- and `-Z`
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: a `RemoteForward`
-without a target, `ForwardX11 yes`, `SessionType subsystem`, `ForkAfterAuthentication`, and
-`Tunnel`. `ssjs attach` ignores them.
+without a target, `ForwardX11 yes`, `SessionType subsystem`, `ForkAfterAuthentication` without
+`-f` on the line, and `Tunnel`. `ssjs attach` ignores them.
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
@@ -185,6 +186,7 @@ without a target, `ForwardX11 yes`, `SessionType subsystem`, `ForkAfterAuthentic
 | `-n` | Reads nothing from stdin. |
 | `-N` | Runs no command, for a session that only carries the forwards. |
 | `-W host:port` | Forwards stdin and stdout to a target that the host reaches, and runs no command. |
+| `-f` | Goes to the background once the session runs, as `ssj -f host cmd` or `ssj -fN -L ...`. |
 | `-A`, `-a` | Agent forwarding, or none. |
 | `-v`, `-vv`, `-vvv`, `--log-file FILE` | Debug output. |
 | `-q`, `--quiet` | No lines about connecting, disconnecting, and detaching. |

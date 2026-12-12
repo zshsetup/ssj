@@ -156,6 +156,12 @@ pub struct SshOptions {
     /// Run no command: the session only carries the forwards
     #[arg(short = 'N')]
     pub no_command: bool,
+    /// Go to the background once the session runs, after any password (implies -n)
+    #[arg(short = 'f')]
+    pub fork: bool,
+    /// The process of `-f` that waits in the foreground for this one
+    #[arg(long, hide = true, value_name = "PID")]
+    pub foreground_pid: Option<u32>,
     /// Forward stdin and stdout to a host and port, or a socket, that the host reaches
     #[arg(short = 'W', value_name = "HOST:PORT")]
     pub stdio_forward: Vec<String>,

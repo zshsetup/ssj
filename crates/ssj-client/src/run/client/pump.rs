@@ -141,6 +141,7 @@ impl Client {
             if let Some(done) = self.stdio_ended(link).await {
                 return Ok(done);
             }
+            self.go_to_background();
             let room = self.input.free().min(self.chunk.len());
             if crate::log::take_terminal_lines() {
                 pump.redraw_at = Some(tokio::time::Instant::now() + REDRAW_AFTER_LOG);
@@ -221,6 +222,19 @@ impl Client {
             if let Some(done) = done {
                 return Ok(done);
             }
+        }
+    }
+
+    /// Goes to the background for `-f` once the session runs, and under `ExitOnForwardFailure`
+    /// once the server has answered for every remote forward, as `ssh -f` does.
+    fn go_to_background(&mut self) {
+        let waiting = self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a);
+        if self.background.is_none() || waiting {
+            return;
+        }
+        vlog!(1, "the session runs: going to the background");
+        if let Some(background) = self.background.take() {
+            background.detach();
         }
     }
 

@@ -137,8 +137,12 @@ pub struct SshConfig {
     /// reported.
     pub exit_on_forward_failure: bool,
     /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
-    /// a subsystem, going to the background, or a tunnel.
+    /// a subsystem, or a tunnel.
     pub for_real_ssh: Option<&'static str>,
+    /// `ForkAfterAuthentication yes`. `ssj` goes to the background only for `-f`, which it knows
+    /// before its threads run (see [`crate::background`]). From the config alone the real `ssh`
+    /// runs.
+    pub fork: bool,
     /// `SessionType none`: no command runs, as with `-N`.
     pub no_session: bool,
     /// `RemoteCommand`: the command that runs when the line has none.
@@ -198,6 +202,7 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
             }
             "exitonforwardfailure" => out.exit_on_forward_failure = value == "yes",
             "sessiontype" if value == "none" => out.no_session = true,
+            "forkafterauthentication" => out.fork = value == "yes",
             "remotecommand" if value != "none" => out.remote_command = Some(value.to_owned()),
             "requesttty" => {
                 out.request_tty = crate::launch::RequestTty::parse(value).unwrap_or_default();
@@ -206,7 +211,6 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 let setting = match (key, value) {
                     ("forwardx11", "yes") => Some("ForwardX11"),
                     ("sessiontype", "subsystem") => Some("SessionType"),
-                    ("forkafterauthentication", "yes") => Some("ForkAfterAuthentication"),
                     ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
                     _ => None,
                 };

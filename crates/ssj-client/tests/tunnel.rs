@@ -148,6 +148,8 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         // ssj runs the command of the config itself (see `ssj_client::launch`).
         ("remotecommand tmux attach\n", None),
         ("remotecommand none\nforkafterauthentication no\n", None),
+        // `-f` on the line is in ssj, and so the config alone is decided where the line is known.
+        ("forkafterauthentication yes\n", None),
     ] {
         assert_eq!(parse_ssh_config(lines).for_real_ssh, setting, "{lines:?}");
     }
@@ -156,6 +158,7 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
 #[test]
 fn a_session_without_a_command_is_known_apart_from_the_settings_for_the_real_ssh() {
     assert!(parse_ssh_config("sessiontype none\n").no_session);
+    assert!(parse_ssh_config("forkafterauthentication yes\n").fork);
     assert!(!parse_ssh_config("sessiontype default\n").no_session);
 }
 

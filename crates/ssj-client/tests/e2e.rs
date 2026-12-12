@@ -3476,3 +3476,76 @@ fn session_type_none_of_the_config_makes_a_session_that_runs_nothing() {
     assert_eq!(output.status.code(), Some(129), "{output:?}");
     assert_eq!(text(&output.stdout), "", "{output:?}");
 }
+
+/// Runs `ssj -f` with `words` through [`FORWARD_SSH`] until the `ssj` in the foreground ends, and
+/// returns its exit code with the directory of the run, which has the error output in `stderr`.
+/// The `ssj` in the background keeps stdout and stderr, so the test does not wait for them.
+fn in_the_background(words: &[&str]) -> (Option<i32>, PathBuf) {
+    let ssh = fake_ssh(FORWARD_SSH);
+    let dir = ssh.with_file_name("");
+    let stderr = std::fs::File::create(dir.join("stderr")).unwrap();
+    let mut client = raw_command(&ssh, words)
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = client.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "ssj stays in the foreground");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    (status.code(), dir)
+}
+
+#[test]
+fn fork_leaves_the_foreground_once_the_command_runs_and_the_command_goes_on() {
+    let marker = fake_ssh("").with_file_name("done");
+    let command = format!("sleep 2; echo done > {}", marker.display());
+    let started = Instant::now();
+    let (code, dir) = in_the_background(&["-f", &command]);
+    let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!marker.exists(), "the foreground waited for the command");
+    let deadline = started + Duration::from_secs(20);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the command did not end: {stderr}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn fork_without_a_command_ends_ssj_as_ssh() {
+    let (code, dir) = in_the_background(&["-f"]);
+    let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap();
+    assert_eq!(code, Some(255), "{stderr}");
+    assert_eq!(
+        stderr,
+        "ssj: Cannot fork into background without a command to execute.\n"
+    );
+}
+
+#[test]
+fn a_forward_of_fork_works_after_the_foreground_is_gone() {
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    let (code, dir) = in_the_background(&["-fN", "-L", &forward]);
+    let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    echoes(&mut socket);
+    // the `ssj` in the background has its own session now, and ends as any other.
+    let found = Command::new("pkill")
+        .args(["-f", &format!("foreground-pid .* -L {forward}")])
+        .status()
+        .unwrap();
+    assert!(found.success(), "no ssj in the background");
+}

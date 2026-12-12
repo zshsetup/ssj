@@ -222,6 +222,8 @@ struct Client {
     connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
     /// The stream of `-W`, and the task that writes it to stdout.
     stdio: Option<(StreamId, tokio::task::JoinHandle<()>)>,
+    /// The `ssj` of `-f` that waits in the foreground, until the session runs.
+    background: Option<crate::background::Background>,
 }
 
 /// The socket to the target of a stream, or why it was not reached.
@@ -241,6 +243,7 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
     let (connects, connects_rx) = mpsc::unbounded_channel();
     // the stream of `-W` opens once, and goes on over every link.
     let mut hub = Hub::new(Side::Client);
+    let background = io.background.take();
     let stdio = io.stdio.take().and_then(|stdio| {
         let id = hub.open(stdio.target, stdio.socket)?;
         Some((id, stdio.written))
@@ -280,6 +283,7 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         connects,
         connects_rx,
         stdio,
+        background,
     }
     .run()
     .await

@@ -121,6 +121,11 @@ pub struct Args {
     /// `-N`: the session runs no command and only carries the forwards. It has no terminal and
     /// reads nothing from stdin.
     pub no_command: bool,
+    /// `-f`: `ssj` goes to the background once the session runs (see [`crate::background`]).
+    pub fork: bool,
+    /// The process of `-f` that waits in the foreground, when this is the one that goes to the
+    /// background.
+    pub foreground_pid: Option<u32>,
     /// `-W`: the target that stdin and stdout are forwarded to, in a session of `no_command`.
     pub stdio_forward: Option<ssj_proto::stream::Target>,
     /// How often `-t` was given: once for a terminal on the host with a command, twice also when
@@ -203,6 +208,8 @@ impl Args {
             raw: false,
             no_command: false,
             stdio_forward: None,
+            fork: false,
+            foreground_pid: None,
             tty: 0,
             no_tty: false,
             null_input: false,
@@ -311,14 +318,13 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 10] = [
+pub const PASSED_ON: [(char, &str, bool); 9] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
     ('s', "subsystems such as sftp", false),
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
     ('Y', "X11 forwarding", false),
-    ('f', "going to the background", false),
     ('M', "connection sharing", false),
     ('O', "connection sharing", true),
     ('Z', "listing the keys", false),
@@ -683,8 +689,10 @@ impl SshOptions {
         }
         (args.ssh_options, args.jump_options) = (words, jump);
         args.forward_options = forwards;
-        args.null_input = self.null_input;
+        // `-f` reads nothing, as with `ssh`.
+        args.null_input = self.null_input || self.fork;
         args.no_command = self.no_command;
+        (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
         if self.stdio_forward.len() > 1 {
             return Err("stdio forward already specified".to_owned());
         }

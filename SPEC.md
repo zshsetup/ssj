@@ -539,7 +539,7 @@ redraw.
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
   whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-w -X -Y -f -M -O -Z`. Such a connection does not
+  that are not in `ssj` yet: `-w -X -Y -M -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
   owes its callers. The value of `-w -O` is no destination. The proposal has how `ssj`
   could take them over.
@@ -547,9 +547,9 @@ redraw.
   of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
   target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
   `ClearAllForwardings yes`), `ForwardX11 yes`, `SessionType subsystem`,
-  `ForkAfterAuthentication yes`, and `Tunnel`. `ssh -G` answers while the login of `ssj` already
-  runs, which is killed then.
-  `ssjs attach` has no line of `ssh` to pass on, and ignores these settings.
+  `ForkAfterAuthentication yes` without `-f` on the line, and `Tunnel`. `ssh -G` answers while
+  the login of `ssj` already runs, which is killed then. `ssjs attach` has no line of `ssh` to
+  pass on, and ignores these settings.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
   `PATH` that is not `ssj` (`real_ssh::find`), so a link `~/.local/bin/ssh` to `ssj` in front of
   the real one does not call itself. An `ssh` is `ssj` when it resolves to this program, or when
@@ -1504,6 +1504,26 @@ process group of its own. This is what `ssj host cmd | xxd` and `tar c dir | ssj
 - A hangup (SIGHUP or SIGTERM of the client, or Ctrl-C, which is no byte of the input here) sends
   SIGHUP to the process group. An output that cannot be written (`ssj host yes | head -1`) hangs
   the session up as well, and the client ends with 141, as after `SIGPIPE`.
+
+#### Going to the background (`-f`)
+
+`ssj -f` goes to the background once the session runs, as `ssh -f` does after the login, so that
+a password is asked first. `ssj` runs on threads by then, which a `fork` would not take along,
+and the workspace has no `unsafe` code. So it starts itself again at once (`background`):
+
+- The `ssj` of the command line starts the same program with the same words and
+  `--foreground-pid PID`, with stdin on `/dev/null` (`-f` implies `-n`), before it opens the log
+  or starts a thread, and waits.
+- The second `ssj` does what any `ssj` does: it asks for passwords on the terminal, which `ssh`
+  reads from `/dev/tty`, and makes the session. Once the session runs over a link, and under
+  `ExitOnForwardFailure` once the server has answered for every remote forward, it leaves the
+  session of the terminal (`setsid`) and sends `SIGUSR1` to the first, which ends with 0. Stdout
+  and stderr stay, as with `ssh -f`.
+- A second `ssj` that ends before that ends the first with its exit code, and one that runs the
+  real `ssh` in its place passes `-f` on with the line.
+- `-f` with neither a command, `-N`, `-W`, `RemoteCommand`, nor `SessionType none` ends with 255
+  and the message of `ssh`. `ForkAfterAuthentication yes` without `-f` on the line runs the real
+  `ssh`, since the config is read after the threads have started.
 
 ### Editing the config files (`ssjs edit`)
 
