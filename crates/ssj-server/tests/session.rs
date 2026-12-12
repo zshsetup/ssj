@@ -174,6 +174,7 @@ impl Client {
                 ) => seen.agent.push(frame),
                 // inflated by `next`
                 Some(ServerFrame::Compressed(_)) => unreachable!("inflated in next"),
+                Some(ServerFrame::Stream(frame)) => panic!("no stream was opened: {frame:?}"),
             }
         }
         seen

@@ -1,5 +1,6 @@
 //! Frames on a connection: reading them from a stream, writing them, and naming them for `-v`.
 
+use ssj_proto::stream::StreamFrame;
 use ssj_proto::{ClientFrame, Hello, Peek, ServerFrame, decode_server, peek_server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -183,6 +184,7 @@ pub(super) fn client_frame_name(frame: &ClientFrame) -> String {
         ClientFrame::Agent(id, data) => format!("agent {id} {} bytes", data.len()),
         ClientFrame::AgentClose(id) => format!("agent close {id}"),
         ClientFrame::InputEnd(offset) => format!("input end at {offset}"),
+        ClientFrame::Stream(frame) => stream_frame_name(frame),
     }
 }
 
@@ -204,5 +206,26 @@ pub(super) fn server_frame_name(frame: &ServerFrame) -> String {
         ServerFrame::AgentOpen(id) => format!("agent open {id}"),
         ServerFrame::Agent(id, data) => format!("agent {id} {} bytes", data.len()),
         ServerFrame::AgentClose(id) => format!("agent close {id}"),
+        ServerFrame::Stream(frame) => stream_frame_name(frame),
+    }
+}
+
+/// A frame of a stream by kind and size, for the debug output. Never the content or the target.
+fn stream_frame_name(frame: &StreamFrame) -> String {
+    match frame {
+        StreamFrame::Open { id, .. } => format!("stream {id} open"),
+        StreamFrame::Opened(id) => format!("stream {id} opened"),
+        StreamFrame::Refused { id, .. } => format!("stream {id} refused"),
+        StreamFrame::Data { id, offset, data } => {
+            format!("stream {id} {} bytes at {offset}", data.len())
+        }
+        StreamFrame::Ack { id, received, end } => {
+            format!(
+                "stream {id} ack {received}{}",
+                if *end { " and end" } else { "" }
+            )
+        }
+        StreamFrame::End { id, at } => format!("stream {id} end at {at}"),
+        StreamFrame::Close(id) => format!("stream {id} close"),
     }
 }

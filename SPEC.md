@@ -139,7 +139,7 @@ protocol version, and two peers talk only if their versions are equal.
   terminal does not tell). The server sets it on the terminal of the shell, so that programs find
   the size of a cell as they do over `ssh`. Protocol 4 added sessions without a terminal (see
   Running a command): the frame `InputEnd`, the error `NoTerminal`, and the records of stdout and
-  stderr in the output stream (`ssj_proto::pipes`).
+  stderr in the output stream (`ssj_proto::pipes`), and the frames of streams (see Streams).
 
 ### Reconnect (client)
 
@@ -1192,6 +1192,37 @@ client warns and connects without it.
 - The host never sees a private key, but anyone who can use the socket there (the user, and root)
   can have the agent sign while the session is connected, as with `ssh -A`. Keys added with
   `ssh-add -c` ask the user for each use.
+
+### Streams
+
+Byte streams between the client and the server that survive a lost connection, for forwarded
+connections (`-L`, `-R`, and `-D`, see the proposal). `ssj_proto::stream` holds the frames and the
+state of the streams of one side (`Streams`), without IO; the sockets around it come with the
+forwards, and until then a stream frame is a violation on both sides.
+
+- Both sides send the same frames, inside `ClientFrame::Stream` and `ServerFrame::Stream`, since
+  `-L` and `-D` streams start on the client and `-R` streams on the server. The client numbers its
+  streams even and the server odd, from 0 and 1 up, so neither waits for the other.
+- `Open(id, target)` opens a stream to a host and port, a Unix socket, or the remote forward of an
+  index, whose target only the client knows. Data may follow at once. `Opened(id)` or
+  `Refused(id, reason)` answers it.
+- `Data(id, offset, bytes)` carries the bytes from `offset` on. The receiver drops the bytes it has
+  already, and a gap is a violation. `End(id, at)` says that the sender is done after `at` bytes (a
+  half-close). `Ack(id, received, end)` says how many bytes the local socket took in all, and
+  whether the end came. `Close(id)` drops a stream that failed, or that the sender does not know.
+- Each side keeps the bytes that the other has not acknowledged, at most 256 KiB per stream (the
+  window, which is also the flow control). The receiver acknowledges once its socket has taken
+  the bytes, all of them when it has taken everything that came, or each quarter of the window, so
+  a slow socket slows the sender down instead of filling memory. A full window stops the writer
+  until `Room`.
+- After a reconnect each side sends again what may be lost: the opens without an answer, the
+  answers to the opens of the other side, an `Ack` for every stream, and the bytes after the last
+  acknowledgement. The numbers only go up, so an `Open` that comes again for a stream that is gone
+  gets `Close`, and so does an `Ack` for one.
+- A stream is done when both ends are acknowledged and the socket took all the bytes; both sides
+  then drop it. At most 128 streams run at once; more are refused. A host name has at most 255
+  bytes, and a path or a reason at most 1024.
+- The fuzz target `streams` feeds random frames to the state of the server.
 
 ### Surviving a server process restart (optional, later)
 

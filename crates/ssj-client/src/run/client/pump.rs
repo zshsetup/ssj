@@ -285,6 +285,10 @@ impl Client {
                 return Err(format!("the server ended the session: {code:?}"));
             }
             ServerFrame::Welcome(_) => return Err("the server sent a second welcome".to_owned()),
+            // no forward runs yet, so no stream may exist.
+            ServerFrame::Stream(_) => {
+                return Err("the server sent a stream, but no forward runs".to_owned());
+            }
             // turned into output above.
             ServerFrame::Compressed(_) => unreachable!("inflated above"),
         }

@@ -58,6 +58,13 @@ name = "destination"
 path = "fuzz_targets/destination.rs"
 test = false
 
+[[bin]]
+bench = false
+doc = false
+name = "streams"
+path = "fuzz_targets/streams.rs"
+test = false
+
 [dependencies]
 libfuzzer-sys = "0.4"
 ssj-proto = { path = ".." }
