@@ -67,7 +67,8 @@ pub struct Cli {
 }
 
 /// Container for the options of `ssh` that `ssj` takes. They reach every `ssh` to the destination;
-/// `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
+/// `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on. The
+/// forwards (`-L` and `-g`) only reach `ssh -G`, and `ssj` makes them.
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Options of ssh")]
 pub struct SshOptions {
@@ -95,6 +96,9 @@ pub struct SshOptions {
     /// Config file of ssh
     #[arg(short = 'F', value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub config_file: Option<PathBuf>,
+    /// Let remote hosts connect to the local forwarded ports
+    #[arg(short = 'g')]
+    pub gateway_ports: bool,
     /// PKCS#11 library of ssh
     #[arg(short = 'I', value_name = "LIBRARY", value_hint = ValueHint::FilePath)]
     pub pkcs11: Option<PathBuf>,
@@ -110,6 +114,9 @@ pub struct SshOptions {
     /// Do not delegate GSSAPI credentials
     #[arg(short = 'k', overrides_with = "gssapi")]
     pub no_gssapi: bool,
+    /// Forward a local port or socket to a target that the host reaches (repeatable)
+    #[arg(short = 'L', value_name = "[BIND:]PORT:HOST:HOSTPORT", action = clap::ArgAction::Append)]
+    pub local_forward: Vec<String>,
     /// User on the host
     #[arg(short = 'l', value_name = "USER")]
     pub login: Option<String>,

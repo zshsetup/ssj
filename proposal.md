@@ -220,8 +220,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
-  `-L -R -D -W -w -g -X -Y -N -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
-  not take yet (`LocalForward` and the other forwards, `ForwardX11`, `SessionType`,
+  `-R -D -W -w -X -Y -N -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  not take yet (`RemoteForward`, `DynamicForward`, `ForwardX11`, `SessionType`,
   `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`). Nothing is refused: an option moves
   from the real `ssh` to `ssj` when `ssj` does it, with its tests and the regress tests of
   OpenSSH that use it. A host without the server is installed as before (`auto_install`).
@@ -556,14 +556,13 @@ The two releases are independent.
 
 1. Patch release, no protocol change: check the forwards of the configuration in
    ssj's own `ssh` calls and add `ClearAllForwardings=yes` if they show up; parse the
-   forwards of `ssh -G`. Done in part: a line with a forward, on the command line or in
-   the configuration, runs the real `ssh`; `ssjs attach` still leaves the forwards of
-   the configuration to its own `ssh` calls.
+   forwards of `ssh -G`. Done: every `ssh` of `ssj` gets `ClearAllForwardings=yes`,
+   and a line with a forward that `ssj` does not make yet runs the real `ssh`.
 1. UDP forwards: QUIC datagrams, the stream frames with the age-bounded queue,
    associations, `--udp-forward`. Needs no raw sessions.
 1. `-W`: one byte-exact stream to a TCP target, on top of the raw sessions.
 1. `-L` and `-D`: streams per session, replay buffers in both directions, the
-   connecting backend, SOCKS.
+   connecting backend, SOCKS. Done for `-L` (see Local forwards in the spec).
 1. `-R`: streams that start on the server, `--udp-remote-forward`.
 1. Benchmarks against `ssh -L`; README, SPEC, and "Out of scope for v1" updated.
 

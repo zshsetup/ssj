@@ -22,6 +22,10 @@ const STDERR_KEPT: usize = 2048;
 const SHOWN: usize = 120;
 /// Time `ssh -G` gets.
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(2);
+/// Options for every `ssh` that `ssj` runs to log in: `ssj` makes the forwards of the command
+/// line and the config itself, and the `ssh` would make them again. They come before the options
+/// of the user, so that they win.
+pub const NO_FORWARDS: [&str; 2] = ["-o", "ClearAllForwardings=yes"];
 
 /// The `ssh` command for a connection that stays open: no escape character, no terminal, and no
 /// questions, since a reconnect cannot ask for a passphrase. An agent or a shared connection
@@ -29,6 +33,7 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(2);
 fn ssh_base(args: &Args) -> Command {
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
+        .args(NO_FORWARDS)
         .args(&args.ssh_options)
         .args(args.ssh_port_args())
         .args(["-e", "none", "-T", "-o", "BatchMode=yes"])
@@ -86,7 +91,12 @@ pub struct SshConfig {
     pub send_env: Vec<String>,
     /// The forwards of the command line and the config.
     pub forwards: Vec<crate::forward::Forward>,
-    /// The first setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
+    /// How the listeners of the forwards are made.
+    pub listen: crate::forward::ListenRules,
+    /// `ExitOnForwardFailure yes`: a forward that cannot listen ends `ssj`, and is not only
+    /// reported.
+    pub exit_on_forward_failure: bool,
+    /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
     /// a session without a shell, going to the background, a tunnel, or a `RemoteCommand`.
     pub for_real_ssh: Option<&'static str>,
 }
@@ -129,15 +139,18 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 out.send_env.push(value.to_owned());
             }
             "localforward" | "remoteforward" | "dynamicforward" => {
+                // `ssh -G` leaves the forwards out under `ClearAllForwardings yes`.
                 out.forwards
                     .extend(crate::forward::parse_forward(key, value));
-                // `ssh -G` leaves the forwards out under `ClearAllForwardings yes`.
-                out.for_real_ssh = out.for_real_ssh.or(Some(match key {
-                    "localforward" => "LocalForward",
-                    "remoteforward" => "RemoteForward",
-                    _ => "DynamicForward",
-                }));
             }
+            "gatewayports" => out.listen.gateway_ports = value == "yes",
+            "streamlocalbindunlink" => out.listen.unlink = value == "yes",
+            "streamlocalbindmask" => {
+                if let Ok(mask) = u32::from_str_radix(value, 8) {
+                    out.listen.mask = mask;
+                }
+            }
+            "exitonforwardfailure" => out.exit_on_forward_failure = value == "yes",
             _ => {
                 let setting = match (key, value) {
                     ("forwardx11", "yes") => Some("ForwardX11"),
@@ -152,6 +165,13 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
         }
     }
     out.forwards = crate::forward::without_echoes(out.forwards);
+    // the forwards that `ssj` does not make yet go to the real `ssh`.
+    let other = out.forwards.iter().find_map(|forward| match forward {
+        crate::forward::Forward::Local { .. } => None,
+        crate::forward::Forward::Remote { .. } => Some("RemoteForward"),
+        crate::forward::Forward::Dynamic { .. } => Some("DynamicForward"),
+    });
+    out.for_real_ssh = out.for_real_ssh.or(other);
     out
 }
 
@@ -179,7 +199,12 @@ pub fn jump_in_config(config: &str) -> bool {
 
 /// Asks `ssh -G` about the destination, once for the whole connection. `None` if `ssh` cannot say.
 pub async fn ssh_config(args: &Args) -> Option<SshConfig> {
-    let options = [&args.ssh_options[..], &args.ssh_port_args()].concat();
+    let options = [
+        &args.ssh_options[..],
+        &args.forward_options,
+        &args.ssh_port_args(),
+    ]
+    .concat();
     ask_ssh_config(args, &args.destination, &options).await
 }
 

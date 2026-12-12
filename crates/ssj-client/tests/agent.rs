@@ -104,6 +104,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
+        forwarding: true,
         slow_client: SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,
@@ -148,6 +149,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         status: Box::new(Quiet),
         net,
         hangups: mpsc::unbounded_channel().1,
+        forwards: mpsc::channel(1).1,
     };
     let params = Params {
         connect: Connect {

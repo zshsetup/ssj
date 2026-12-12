@@ -118,6 +118,7 @@ pub async fn begin(
     let command = remote_command(args, &["--relay".to_owned()]);
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
+        .args(crate::tunnel::NO_FORWARDS)
         .args(&args.jump_options)
         .args(hop.port_args());
     if agent {

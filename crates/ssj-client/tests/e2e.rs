@@ -2642,7 +2642,7 @@ fn a_forward_of_the_ssh_config_runs_the_real_ssh_with_the_line() {
     let ssh = fake_ssh(concat!(
         "#!/bin/sh\n",
         "case \" $* \" in *' -G '*)\n",
-        "    printf 'hostname localhost\\nlocalforward 8080 [localhost]:80\\n'; exit 0 ;;\n",
+        "    printf 'hostname localhost\\nremoteforward 8080 [localhost]:80\\n'; exit 0 ;;\n",
         "esac\n",
         "echo \"real: $*\"\n",
     ));
@@ -3134,4 +3134,68 @@ fn an_unknown_proxy_command_policy_is_an_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr:?}");
     assert!(stderr.contains("SSJ_PROXY_COMMAND must be"), "{stderr:?}");
+}
+
+/// The `ssh` of [`FAKE_SSH`], which prints the forwards of `-L` for `-G` as the real one does, and
+/// refuses a login that would make the forwards as well.
+const FORWARD_SSH: &str = concat!(
+    "#!/bin/sh\n",
+    "case \" $* \" in *' -G '*)\n",
+    "    echo hostname localhost\n",
+    "    while [ $# -gt 0 ]; do\n",
+    "        if [ \"$1\" = -L ]; then\n",
+    "            echo \"$2\" | (IFS=: read -r port host to;\n",
+    "                echo \"localforward $port [$host]:$to\")\n",
+    "        fi\n",
+    "        shift\n",
+    "    done\n",
+    "    exit 0 ;;\n",
+    "esac\n",
+    "case \" $* \" in *' ClearAllForwardings=yes '*) ;;\n",
+    "    *) echo 'forwards twice' >&2; exit 99 ;;\n",
+    "esac\n",
+    "while [ \"$1\" != \"--\" ]; do shift; done\n",
+    "shift\n",
+    "shift\n",
+    "exec sh -c \"$*\"\n",
+);
+
+#[test]
+fn a_local_forward_reaches_a_port_that_the_host_reaches() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    // the target on the host: an echo of one line.
+    let echo = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = echo.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut socket in echo.incoming().flatten() {
+            let mut copy = socket.try_clone().unwrap();
+            std::thread::spawn(move || std::io::copy(&mut socket, &mut copy));
+        }
+    });
+    let port = free_port();
+    let forward = format!("{port}:127.0.0.1:{echo_port}");
+    // the command waits for a byte on stdin, so the session lasts until the test is done.
+    let ssh = fake_ssh(FORWARD_SSH);
+    let mut client = raw_command(&ssh, &["-L", &forward, "head -c1"])
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut socket = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(socket) => break socket,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(err) => panic!("nothing listens on {port}: {err}"),
+        }
+    };
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    socket.write_all(b"through the forward\n").unwrap();
+    let mut back = [0u8; 20];
+    socket.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"through the forward\n");
+    client.stdin.take().unwrap().write_all(b"x").unwrap();
+    let output = client.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }

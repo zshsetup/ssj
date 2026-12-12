@@ -9,14 +9,16 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ssj_net::channels::{Channels, Piece};
+use ssj_net::streams::{Hub, Socket, SocketEvent};
 use ssj_proto::compress::Compressor;
 use ssj_proto::frame::MAX_DATA_LEN;
 use ssj_proto::resume::{Action, ServerView, negotiate};
+use ssj_proto::stream::{Side, StreamFrame, StreamId, Target};
 use ssj_proto::{Env, ErrorCode, Hello, ReplayBuffer, ServerFrame, Welcome, WindowSize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpStream, UnixListener, UnixStream};
 use tokio::sync::{Semaphore, mpsc};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::connection::start_connection;
 use super::{
@@ -47,6 +49,12 @@ const ACK_BYTES: u64 = 4096;
 
 /// How many connections to the socket of the agent wait at most. Further ones are closed.
 const AGENT_WAITING_MAX: usize = 16;
+
+/// Time a stream of the client gets to reach its target.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The socket to the target of a stream, or why it was not reached.
+type Connected = Result<Box<dyn Socket>, String>;
 
 /// Container for the state of a running session.
 pub(super) struct Actor<B: Backend> {
@@ -86,6 +94,13 @@ pub(super) struct Actor<B: Backend> {
     /// first, with the time each came.
     agent_waiting: Vec<(UnixStream, Instant)>,
     next_channel: u32,
+    /// The streams of the client (forwarded connections), which outlive its connections.
+    hub: Hub,
+    /// Whose turn it is when output and a stream both have a frame to send.
+    stream_turn: bool,
+    /// The sockets to the targets of the streams, as their connects end.
+    connects: mpsc::UnboundedSender<(StreamId, Connected)>,
+    connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
     /// Whether a client ever completed its handshake.
     ever_connected: bool,
     /// Where the input of a program without a terminal ends, once the client has said so.
@@ -152,6 +167,8 @@ enum Event {
     Command(Option<SessionCommand>),
     AgentConnected(io::Result<UnixStream>),
     AgentWaitOver,
+    StreamSocket(StreamId, SocketEvent),
+    StreamConnected(StreamId, Connected),
 }
 
 impl<B: Backend> Actor<B> {
@@ -167,6 +184,7 @@ impl<B: Backend> Actor<B> {
             commands,
         } = session;
         let (control_tx, control_rx) = mpsc::channel(64);
+        let (connects, connects_rx) = mpsc::unbounded_channel();
         let mut actor = Self {
             backend,
             output: ReplayBuffer::new(config.replay_capacity),
@@ -193,6 +211,10 @@ impl<B: Backend> Actor<B> {
             agent_listener: None,
             agent_waiting: Vec::new(),
             next_channel: 0,
+            hub: Hub::new(Side::Server),
+            stream_turn: false,
+            connects,
+            connects_rx,
             ever_connected: false,
             input_end: None,
         };
@@ -265,6 +287,7 @@ impl<B: Backend> Actor<B> {
         };
         let data_pending = active.is_some_and(|a| {
             a.pong_due
+                || self.hub.has_frames()
                 || a.gap > 0
                 || (a.output_sent < self.output.end() && room_to_send(a, &self.output, config))
                 || exit_due
@@ -361,6 +384,8 @@ impl<B: Backend> Actor<B> {
             () = wait_until(turn.ack_deadline) => Event::AckTimer,
             () = wait_until(turn.agent_deadline) => Event::AgentWaitOver,
             stream = async { match agent { Some((l, _)) => l.accept().await.map(|(s, _)| s), None => pending().await } } => Event::AgentConnected(stream),
+            (id, event) = self.hub.event() => Event::StreamSocket(id, event),
+            Some((id, socket)) = self.connects_rx.recv() => Event::StreamConnected(id, socket),
         }
     }
 
@@ -386,6 +411,9 @@ impl<B: Backend> Actor<B> {
             Event::Control(None) => unreachable!("the actor holds a sender"),
             Event::Control(Some(tagged)) => return self.on_control(tagged).await,
             Event::AgentConnected(stream) => self.on_agent_connected(stream).await,
+            Event::StreamSocket(id, event) => self.hub.apply(id, event),
+            Event::StreamConnected(id, Ok(socket)) => self.hub.connected(id, socket),
+            Event::StreamConnected(id, Err(reason)) => self.hub.refuse(id, &reason),
             Event::AgentWaitOver => {
                 // the program sees a closed socket, as without a client.
                 let now = Instant::now();
@@ -486,6 +514,7 @@ impl<B: Backend> Actor<B> {
                     self.violation(ErrorCode::Violation);
                 }
             }
+            Control::Stream(frame) => self.on_stream_frame(frame),
             Control::Close => return self.on_gone(true),
             Control::Lost => return self.on_gone(false),
             Control::Ping => {
@@ -600,6 +629,8 @@ impl<B: Backend> Actor<B> {
             .as_mut()
             .expect("the hello came on the active connection");
         a.hello_done = true;
+        // the streams send again what the connection before may have lost.
+        self.hub.reconnect();
         a.output_sent = welcome.output_offset;
         a.replay_end = self.output.end();
         a.input_acked = welcome.input_offset;
@@ -778,7 +809,16 @@ impl<B: Backend> Actor<B> {
             ServerFrame::InputAck(self.input_received)
         } else if a.gap > 0 {
             ServerFrame::Gap(std::mem::take(&mut a.gap))
+        } else if self.hub.has_frames()
+            && (self.stream_turn
+                || !(a.output_sent < self.output.end()
+                    && room_to_send(a, &self.output, &self.config)))
+        {
+            // output and the streams take turns, so that neither waits for the other.
+            self.stream_turn = false;
+            ServerFrame::Stream(self.hub.next_frame()?)
         } else if a.output_sent < self.output.end() && room_to_send(a, &self.output, &self.config) {
+            self.stream_turn = true;
             let chunk = self
                 .output
                 .read_from(a.output_sent, MAX_DATA_LEN)
@@ -807,6 +847,28 @@ impl<B: Backend> Actor<B> {
             ServerFrame::Exit(wire_exit(s.status.expect("ready implies a status")))
         };
         Some(frame)
+    }
+
+    /// Passes a frame of the streams to the hub, and connects the streams that the client opens.
+    fn on_stream_frame(&mut self, frame: StreamFrame) {
+        let opens = match self.hub.handle(frame) {
+            Ok(opens) => opens,
+            Err(_) => return self.violation(ErrorCode::Violation),
+        };
+        for (id, target) in opens {
+            if !self.config.forwarding {
+                self.hub
+                    .refuse(id, "the server does not forward connections");
+                continue;
+            }
+            let connects = self.connects.clone();
+            tokio::spawn(async move {
+                let socket = timeout(CONNECT_TIMEOUT, connect(target))
+                    .await
+                    .unwrap_or_else(|_| Err("no answer".to_owned()));
+                let _ = connects.send((id, socket));
+            });
+        }
     }
 
     /// Ends the connection, reports it if the client had completed its handshake, and starts the
@@ -911,4 +973,23 @@ fn tell_channel_closed(out: &mpsc::Sender<ServerFrame>, id: u32) {
     tokio::spawn(async move {
         let _ = out.send(ServerFrame::AgentClose(id)).await;
     });
+}
+
+/// Connects to the target of a stream that the client opened.
+async fn connect(target: Target) -> Connected {
+    match target {
+        Target::Tcp { host, port } => match TcpStream::connect((host.as_str(), port)).await {
+            Ok(socket) => {
+                let _ = socket.set_nodelay(true);
+                Ok(Box::new(socket))
+            }
+            Err(err) => Err(format!("{host} port {port}: {err}")),
+        },
+        Target::Unix(path) => match UnixStream::connect(&path).await {
+            Ok(socket) => Ok(Box::new(socket)),
+            Err(err) => Err(format!("{path}: {err}")),
+        },
+        // the server names its own listeners with these, and the client does not.
+        Target::Forward(_) => Err("not a target of the server".to_owned()),
+    }
 }
