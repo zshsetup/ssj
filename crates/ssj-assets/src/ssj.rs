@@ -3,7 +3,7 @@
 use std::{fs, io, path::Path};
 
 use clap_complete::Shell;
-use ssj_client::{cli::NOT_TAKEN, options};
+use ssj_client::{cli::PASSED_ON, options};
 
 use crate::{files, is_free, value_options};
 
@@ -23,24 +23,24 @@ Without a terminal the session passes every byte unchanged, keeps stdout and std
 passes on the end of the input, so \fBgit\fR, \fBrsync\fR, and pipes work. It still survives a lost
 connection, but only its own client can resume it, so \fBssjs attach\fR does not join it. Ctrl-C
 ends it, and so does a closed output (with exit code 141).
-.SH OPTIONS FOR THE REAL SSH
-\fB\-Q\fR and \fB\-G\fR make no connection, and the subsystem of \fB\-s\fR (\fBsftp\fR, which
-\fBsftp\fR, \fBscp\fR, and sshfs use) is chosen by sshd on the host, so the real \fBssh\fR runs
-for them: \fBssj\fR runs it with the words of the line, without its own long options. Such a
-transfer does not survive a lost connection.
 .SH NAMES
 The program reads the command line of \fBssh\fR when its name is \fBssj\fR or \fBssh\fR, and that of
 \fBssjs\fR(1) when its name is \fBssjs\fR or \fBssj-sessions\fR. When the first \fBssh\fR in the
 PATH is this program, \fBssj\fR runs the next one in the PATH.
 "#;
 
-/// The section on the options of `ssh` that `ssj` refuses, from the list that the parser reads.
-fn not_taken() -> String {
+/// The section on the options of `ssh` for which the real `ssh` runs, from the list that the
+/// parser reads.
+fn passed_on() -> String {
     let mut out = String::from(
-        ".SH OPTIONS OF SSH THAT SSJ DOES NOT TAKE\nThese options are an error; use \\fBssh\\fR \
-         for them.\n.RS\n",
+        ".SH OPTIONS FOR THE REAL SSH\nWith one of these options \\fBssj\\fR runs the real \
+         \\fBssh\\fR with the words of the line, without its own long options, so such a \
+         connection does not survive a lost network. \\fB\\-Q\\fR and \\fB\\-G\\fR make no \
+         connection, sshd chooses the subsystem of \\fB\\-s\\fR (\\fBsftp\\fR, which \
+         \\fBsftp\\fR, \\fBscp\\fR, and sshfs use) on the host, and the others are not in \
+         \\fBssj\\fR yet.\n.RS\n",
     );
-    for (letter, what) in NOT_TAKEN {
+    for (letter, what, _) in PASSED_ON {
         out.push_str(&format!(".TP\n\\fB\\-{letter}\\fR\n{what}\n"));
     }
     out.push_str(".RE\n");
@@ -53,7 +53,7 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
     let mut page = Vec::new();
     clap_mangen::Man::new(command.clone()).render(&mut page)?;
     page.extend_from_slice(COMMAND.as_bytes());
-    page.extend_from_slice(not_taken().as_bytes());
+    page.extend_from_slice(passed_on().as_bytes());
     page.extend_from_slice(files().as_bytes());
     page.extend_from_slice(b".SH SEE ALSO\n\\fBssjs\\fR(1), \\fBssh\\fR(1)\n");
     fs::write(out.join("ssj.1"), page)?;

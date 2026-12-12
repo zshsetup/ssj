@@ -2637,6 +2637,37 @@ fn a_query_is_answered_by_the_ssh_behind_ssj_in_the_path() {
 }
 
 #[test]
+fn a_forward_of_the_ssh_config_runs_the_real_ssh_with_the_line() {
+    // the real ssh reports a forward for the host, and otherwise prints what it was given.
+    let ssh = fake_ssh(concat!(
+        "#!/bin/sh\n",
+        "case \" $* \" in *' -G '*)\n",
+        "    printf 'hostname localhost\\nlocalforward 8080 [localhost]:80\\n'; exit 0 ;;\n",
+        "esac\n",
+        "echo \"real: $*\"\n",
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_ssj"))
+        .env("XDG_CONFIG_HOME", no_config())
+        .args([
+            "--ssh-command",
+            ssh.to_str().unwrap(),
+            "--transport=udp",
+            "-p",
+            "22",
+        ])
+        .args(["host", "uptime"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        text(&output.stdout),
+        "real: -p 22 host uptime\n",
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
 fn a_script_that_runs_ssj_as_ssh_is_skipped_for_the_real_ssh() {
     use std::os::unix::fs::PermissionsExt;
     // a wrapper, as a test harness or a person writes one: no link, so only its answer to -V

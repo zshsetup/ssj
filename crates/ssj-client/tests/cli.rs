@@ -634,28 +634,7 @@ fn the_options_of_ssh_go_to_ssh_and_the_jump_host_gets_its_share() {
 }
 
 #[test]
-fn an_option_of_ssh_that_ssj_does_not_take_says_what_it_is_for() {
-    for (words, what) in [
-        (
-            vec!["-L", "8080:localhost:80", "host"],
-            "-L (port forwarding)",
-        ),
-        (
-            vec!["-NfR", "9000:x:1", "host"],
-            "-N (a connection without a command)",
-        ),
-        (vec!["host", "-W", "a:1"], "-W (forwarding of stdio)"),
-        (vec!["-4X", "host"], "-X (X11 forwarding)"),
-    ] {
-        let message = args(&words).unwrap_err();
-        assert!(message.contains(what), "{words:?}: {message}");
-    }
-    // a word of the command is not an option of ssh.
-    assert!(args(&["host", "ssh", "-L", "1:a:2", "other"]).is_ok());
-}
-
-#[test]
-fn a_query_or_a_subsystem_goes_to_the_real_ssh_without_the_options_of_ssj() {
+fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj() {
     use ssj_client::cli::Command;
     let words = |line: &[&str]| -> Vec<String> { line.iter().map(|w| (*w).to_owned()).collect() };
     for (line, passed) in [
@@ -667,11 +646,22 @@ fn a_query_or_a_subsystem_goes_to_the_real_ssh_without_the_options_of_ssj() {
             vec!["-G", "-p", "22", "host"],
         ),
         (vec!["host", "-G", "--relay=none"], vec!["host", "-G"]),
-        // an option that ssj refuses is the business of ssh in a query.
         (
             vec!["-L", "1:a:2", "-G", "host"],
             vec!["-L", "1:a:2", "-G", "host"],
         ),
+        // the value of -L, -R, -D, -W, -w, and -O is no destination, and the line goes on.
+        (
+            vec!["-L", "8080:localhost:80", "--transport=udp", "host", "top"],
+            vec!["-L", "8080:localhost:80", "host", "top"],
+        ),
+        (
+            vec!["-NfR", "9000:x:1", "host"],
+            vec!["-NfR", "9000:x:1", "host"],
+        ),
+        (vec!["host", "-W", "a:1"], vec!["host", "-W", "a:1"]),
+        (vec!["-4X", "host"], vec!["-4X", "host"]),
+        (vec!["-O", "check", "host"], vec!["-O", "check", "host"]),
         (vec!["-vG", "host", "ls"], vec!["-vG", "host", "ls"]),
         // the line of sftp: the subsystem is the business of sshd on the host.
         (
@@ -686,6 +676,9 @@ fn a_query_or_a_subsystem_goes_to_the_real_ssh_without_the_options_of_ssj() {
     assert_eq!(replaced.ssh_command, ["ssh", "-F", "cfg"]);
     // the query word belongs to -Q and is no destination.
     assert!(args(&["-Q"]).is_err());
+    // a word of the command is not an option of ssh.
+    let command = args(&["host", "ssh", "-L", "1:a:2", "other"]).unwrap();
+    assert!(!matches!(command.command, Command::Ssh(_)));
 }
 
 #[test]

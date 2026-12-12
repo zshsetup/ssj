@@ -84,6 +84,9 @@ pub struct SshConfig {
     /// The patterns of `SendEnv`: `ssh` sends these variables to the host, and `ssj` sends them as
     /// well. A pattern that `ssj` would not take is left out.
     pub send_env: Vec<String>,
+    /// The first setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
+    /// a session without a shell, going to the background, a tunnel, or a `RemoteCommand`.
+    pub for_real_ssh: Option<&'static str>,
 }
 
 /// Reads the output of `ssh -G`: lines of a lowercase key and a value.
@@ -123,7 +126,25 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
             "sendenv" if ssj_proto::EnvFilter::new(vec![value.to_owned()]).is_ok() => {
                 out.send_env.push(value.to_owned());
             }
-            _ => {}
+            "localforward" | "remoteforward" | "dynamicforward" => {
+                // `ssh -G` leaves the forwards out under `ClearAllForwardings yes`.
+                out.for_real_ssh = out.for_real_ssh.or(Some(match key {
+                    "localforward" => "LocalForward",
+                    "remoteforward" => "RemoteForward",
+                    _ => "DynamicForward",
+                }));
+            }
+            _ => {
+                let setting = match (key, value) {
+                    ("forwardx11", "yes") => Some("ForwardX11"),
+                    ("sessiontype", "none" | "subsystem") => Some("SessionType"),
+                    ("forkafterauthentication", "yes") => Some("ForkAfterAuthentication"),
+                    ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
+                    ("remotecommand", command) if command != "none" => Some("RemoteCommand"),
+                    _ => None,
+                };
+                out.for_real_ssh = out.for_real_ssh.or(setting);
+            }
         }
     }
     out

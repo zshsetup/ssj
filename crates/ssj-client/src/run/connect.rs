@@ -683,6 +683,15 @@ pub(super) async fn connect_session(
         // the login starts first and the input follows.
         let spawned = spawn_server(&args, &first_arguments(&args, extra).0).ok();
         let ssh = crate::tunnel::ssh_config(&args).await;
+        // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
+        // real `ssh`, which makes a login of its own.
+        if let Some(setting) = ssh.as_ref().and_then(|c| c.for_real_ssh)
+            && fresh
+        {
+            drop(spawned);
+            vlog!(1, "the ssh config sets {setting}, which ssj does not take: running ssh");
+            return Err(crate::real_ssh::exec(&args.ssh_command, &args.ssh_words));
+        }
         // beside the login, which has run a `ProxyCommand` on the way once, as `ssh` would. The
         // session stays on it; with `refuse` it ends here.
         let proxied = match check_proxy_command(&args, ssh.as_ref()).await {

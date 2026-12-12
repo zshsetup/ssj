@@ -8,9 +8,8 @@
 # OUT gets results.tsv (test, result, calls of ssj, calls passed to the real ssh, seconds) and a
 # directory with the log of each test. Without TEST every test of LTESTS in regress/Makefile runs. A result is
 #   pass          the test passed
-#   fail          the test failed, and ssj took every option that it was given
-#   unsupported   the test failed after ssj refused an option of ssh (-L, -N, ...)
-#   passed-on     the test passed, and ran ssh only with -s, which ssj passes to the real ssh
+#   fail          the test failed
+#   passed-on     the test passed, and ssj passed each of its calls on to the real ssh
 #   not-client    the test never ran ssh: it is about sshd, ssh-keygen, ssh-agent, ...
 #   skipped       the test skipped itself (no sudo, no PKCS#11 library, ...)
 #   timeout       the test did not end within TEST_TIMEOUT seconds
@@ -28,21 +27,15 @@ cp /target/release/ssj "$HOME/ssj/bin/ssj"
 ln -sf ssj "$HOME/ssj/bin/ssh"
 export PATH="$HOME/ssj/bin:$PATH"
 # test-exec.sh runs `ssh -Q` to set up every test, which ssj passes to the real ssh, and ssj asks
-# each ssh before it in PATH for -V to skip itself, so neither counts as a call. A call with -s
-# (sftp, scp) goes to the real ssh as well, and counts apart.
+# each ssh before it in PATH for -V to skip itself, so neither counts as a call. A call starts
+# with its process id, by which /usr/local/bin/ssh tells a call that ssj passes on.
 cat > "$build/ssh" <<'WRAPPER'
 #!/bin/bash
-kind=calls
+query=
 for word in "$@"; do
-    case $word in
-        -Q*|-G*|-V) kind=query ;;
-        -s) [ "$kind" = query ] || kind=passed ;;
-    esac
+    case $word in -Q*|-G*|-V) query=1 ;; esac
 done
-case $kind in
-    calls) printf '%s\n' "$*" >> "${SSJ_REGRESS_CALLS:-/dev/null}" ;;
-    passed) printf '%s\n' "$*" >> "${SSJ_REGRESS_PASSED:-/dev/null}" ;;
-esac
+[ -n "$query" ] || printf '%s %s\n' "$$" "$*" >> "${SSJ_REGRESS_CALLS:-/dev/null}"
 exec -a ssh "$HOME/ssj/bin/ssj" "$@" 2> >(tee -a "${SSJ_REGRESS_ERRORS:-/dev/null}" >&2)
 WRAPPER
 chmod 755 "$build/ssh"
@@ -77,16 +70,14 @@ for test in "$@"; do
         > "$out/logs/$test.log" 2>&1
     status=$?
     seconds=$(( $(date +%s) - start ))
-    count=$(wc -l < "$calls")
     passed_on=$(wc -l < "$passed")
+    count=$(( $(wc -l < "$calls") - passed_on ))
     if [ "$status" = 0 ]; then
         result=pass
     elif [ "$status" = 124 ]; then
         result=timeout
     elif [ "$count" = 0 ] && [ "$passed_on" = 0 ]; then
         result=not-client
-    elif grep -q 'is not supported; use ssh' "$errors"; then
-        result=unsupported
     else
         result=fail
     fi

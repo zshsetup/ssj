@@ -218,9 +218,13 @@ As implemented in 0.4.0, the shape differs from the plan below:
 - `ssj` itself takes the command line of `ssh` (`ssj host cmd`), so there is no `ssj ssh` and no
   `ssj connect`. The commands for the sessions moved to `ssjs` (or `ssj-sessions`), the same
   program under another name, which the release archive has as links.
-- An option of `ssh` that `ssj` does not take is an error that names what it is for, never an
-  `exec` of the real `ssh`. Only the queries `-Q` and `-G`, which make no connection, go to the
-  real `ssh`. A host without the server is installed as before (`auto_install`).
+- For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
+  (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
+  `-L -R -D -W -w -g -X -Y -N -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  not take yet (`LocalForward` and the other forwards, `ForwardX11`, `SessionType`,
+  `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`). Nothing is refused: an option moves
+  from the real `ssh` to `ssj` when `ssj` does it, with its tests and the regress tests of
+  OpenSSH that use it. A host without the server is installed as before (`auto_install`).
 - `ssjs dropin enable|disable` makes and removes the link, without `SSJ_REAL_SSH`: the real
   `ssh` is the next one in the `PATH`.
 
@@ -519,7 +523,9 @@ The two releases are independent.
 
 1. Patch release, no protocol change: check the forwards of the configuration in
    ssj's own `ssh` calls and add `ClearAllForwardings=yes` if they show up; parse the
-   forwards of `ssh -G`.
+   forwards of `ssh -G`. Done in part: a line with a forward, on the command line or in
+   the configuration, runs the real `ssh`; `ssjs attach` still leaves the forwards of
+   the configuration to its own `ssh` calls.
 1. UDP forwards: QUIC datagrams, the stream frames with the age-bounded queue,
    associations, `--udp-forward`. Needs no raw sessions.
 1. `-W`: one byte-exact stream to a TCP target, on top of the raw sessions.

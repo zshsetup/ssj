@@ -127,3 +127,20 @@ fn forward_agent_may_name_the_socket_of_the_agent() {
     // an unset variable names no agent.
     assert_eq!(named_agent_socket("$UNSET", var), None);
 }
+
+#[test]
+fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
+    for (lines, setting) in [
+        ("localforward 8080 [localhost]:80\n", Some("LocalForward")),
+        (
+            "dynamicforward 1080\nforwardx11 yes\n",
+            Some("DynamicForward"),
+        ),
+        ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
+        ("sessiontype none\n", Some("SessionType")),
+        ("remotecommand tmux attach\n", Some("RemoteCommand")),
+        ("remotecommand none\nforkafterauthentication no\n", None),
+    ] {
+        assert_eq!(parse_ssh_config(lines).for_real_ssh, setting, "{lines:?}");
+    }
+}
