@@ -517,12 +517,12 @@ redraw.
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
   whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-L -R -D -W -w -g -X -Y -N -f -M -O -Z`. Such a connection does
-  not survive a lost network, but it does what `ssh` does, which a program that stands in for
-  `ssh` owes its callers. The value of `-L -R -D -W -w -O` is no destination. The proposal has
-  how `ssj` could take them over.
+  that are not in `ssj` yet: `-R -D -W -w -X -Y -N -f -M -O -Z`. Such a connection does not
+  survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
+  owes its callers. The value of `-R -D -W -w -O` is no destination. The proposal has how `ssj`
+  could take them over.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
-  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): `LocalForward`, `RemoteForward`, and
+  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): `RemoteForward` and
   `DynamicForward` (which `ssh -G` leaves out under `ClearAllForwardings yes`), `ForwardX11 yes`,
   `SessionType none` or `subsystem`, `ForkAfterAuthentication yes`, `Tunnel`, and
   `RemoteCommand`. `ssh -G` answers while the login of `ssj` already runs, which is killed then.
@@ -1200,8 +1200,9 @@ client warns and connects without it.
 
 Byte streams between the client and the server that survive a lost connection, for forwarded
 connections (`-L`, `-R`, and `-D`, see the proposal). `ssj_proto::stream` holds the frames and the
-state of the streams of one side (`Streams`), without IO; the sockets around it come with the
-forwards, and until then a stream frame is a violation on both sides.
+state of the streams of one side (`Streams`), without IO. `ssj_net::streams::Hub` puts the local
+sockets around it, with a task that reads each socket and one that writes it, and both the session
+on the server and the client run one.
 
 - Both sides send the same frames, inside `ClientFrame::Stream` and `ServerFrame::Stream`, since
   `-L` and `-D` streams start on the client and `-R` streams on the server. The client numbers its
@@ -1226,6 +1227,34 @@ forwards, and until then a stream frame is a violation on both sides.
   then drop it. At most 128 streams run at once; more are refused. A host name has at most 255
   bytes, and a path or a reason at most 1024.
 - The fuzz target `streams` feeds random frames to the state of the server.
+- A socket is read only while its stream has room, so the hub holds at most one read of 32 KiB
+  per stream beyond the window. A socket is written in the order the bytes came, and its stream
+  is acknowledged as the writes end.
+- The streams belong to the session on the server and to the client, not to a connection: a new
+  connection calls `reconnect` on both sides after the `Welcome`, and the stream frames take turns
+  with the output, so that neither waits for the other.
+
+### Local forwards (`-L`)
+
+- `-L` and `-g` only reach `ssh -G`, which merges them with `LocalForward` and `GatewayPorts` of
+  the config, and `ssj` reads the forwards from its output (`forward::parse_forward`). Every
+  `ssh` that `ssj` runs to log in, to a jump host or to the destination, gets
+  `-o ClearAllForwardings=yes` before the options of the user (`tunnel::NO_FORWARDS`), so that it
+  makes none of them. `ssjs attach` makes the forwards of the config as well.
+- The client listens before the session starts. Without an address a forward listens on
+  `127.0.0.1` and `::1`, and with `GatewayPorts yes`, `*`, or an empty address on all of them;
+  the IPv6 socket takes no IPv4 connections. With port 0 the system picks one, the same on every
+  address. A Unix socket gets the mode that `StreamLocalBindMask` leaves, and
+  `StreamLocalBindUnlink yes` removes a file in its way first.
+- A forward listens if one of its addresses works. One that cannot listen is a warning
+  (`ssj: warning: cannot listen on port 8080: ...`), and with `ExitOnForwardFailure yes` ends
+  `ssj` with 1 before the session starts.
+- Each connection opens a stream to the target. The server connects with a timeout of 10 seconds
+  and refuses with the reason when it fails, or when its `forwarding` setting (in the file only,
+  default `true`) is off; the client then closes the connection.
+- Connections that come while the client reconnects wait, at most 64, and their streams open on
+  the next connection. The forwards end with the client: open connections are cut when the session
+  ends, and `ssj` does not wait for them as `ssh` does.
 
 ### Surviving a server process restart (optional, later)
 
@@ -1694,7 +1723,7 @@ UDP phase:
 
 ## Out of scope for v1
 
-- Port forwarding and X11 forwarding.
+- Port forwarding other than `-L`, and X11 forwarding.
 - `sftp` or `scp` replacements.
 - Windows client and server.
 

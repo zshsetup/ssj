@@ -121,7 +121,12 @@ impl Client {
                 .clone()
                 .map(|socket| Forward::new(socket, link.out.clone())),
         };
+        // the streams send again what the link before may have lost.
+        self.hub.reconnect();
         loop {
+            while let Some(frame) = self.hub.next_frame() {
+                link.send(ClientFrame::Stream(frame));
+            }
             let room = self.input.free().min(self.chunk.len());
             if crate::log::take_terminal_lines() {
                 pump.redraw_at = Some(tokio::time::Instant::now() + REDRAW_AFTER_LOG);
@@ -178,6 +183,16 @@ impl Client {
                 () = sleep_until(redraw_at.unwrap_or_else(far)), if redraw_at.is_some() => {
                     pump.redraw_at = None;
                     redraw(self.size, &link.out).await;
+                    None
+                }
+                Some((target, socket)) = self.io.forwards.recv() => {
+                    if self.hub.open(target, socket).is_none() {
+                        vlog!(1, "forward: too many connections at once, one is closed");
+                    }
+                    None
+                }
+                (id, event) = self.hub.event() => {
+                    self.hub.apply(id, event);
                     None
                 }
                 _ = ping.tick() => self.on_tick(link, &mut pump).await,
@@ -285,9 +300,15 @@ impl Client {
                 return Err(format!("the server ended the session: {code:?}"));
             }
             ServerFrame::Welcome(_) => return Err("the server sent a second welcome".to_owned()),
-            // no forward runs yet, so no stream may exist.
-            ServerFrame::Stream(_) => {
-                return Err("the server sent a stream, but no forward runs".to_owned());
+            ServerFrame::Stream(frame) => {
+                let opens = self
+                    .hub
+                    .handle(frame)
+                    .map_err(|_| "the server broke the rules of the streams".to_owned())?;
+                // the server opens streams only for forwards of the client that listen there.
+                for (id, _) in opens {
+                    self.hub.refuse(id, "the client has no such forward");
+                }
             }
             // turned into output above.
             ServerFrame::Compressed(_) => unreachable!("inflated above"),

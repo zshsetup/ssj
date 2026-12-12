@@ -99,6 +99,7 @@ fn start_server_full(
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
+        forwarding: true,
         slow_client,
         live_backlog,
         compress,
@@ -323,6 +324,8 @@ struct Terminal {
     resizes: mpsc::UnboundedSender<WindowSize>,
     /// The terminal was closed.
     hangup: mpsc::UnboundedSender<()>,
+    /// Takes connections as the listeners of the forwards would.
+    forwards: mpsc::Sender<ssj_client::forward::Accepted>,
 }
 
 fn start_client(server: &Server, identity: Identity) -> Terminal {
@@ -459,6 +462,7 @@ fn start_client_inner(
     let status = Arc::new(Mutex::new(Vec::new()));
     let (net, net_rx) = mpsc::unbounded_channel();
     let (hangup, hangups) = mpsc::unbounded_channel();
+    let (forwards_tx, forwards) = mpsc::channel(8);
     let io = Io {
         input: Box::new(typed_rx),
         output: Box::new(shown_tx),
@@ -468,6 +472,7 @@ fn start_client_inner(
         status: Box::new(Recorded(status.clone())),
         net: net_rx,
         hangups,
+        forwards,
     };
     let params = Params {
         identity,
@@ -506,6 +511,7 @@ fn start_client_inner(
         net,
         resizes: resizes_tx,
         hangup,
+        forwards: forwards_tx,
     }
 }
 
@@ -1689,5 +1695,82 @@ async fn a_session_on_tcp_moves_to_quic_when_the_network_changes_and_quic_works(
         !terminal.status().iter().any(|s| s.contains("reconnecting")),
         "{:?}",
         terminal.status()
+    );
+}
+
+/// Sends `data` into the socket of a forward, closes its sending half, and returns what came
+/// back.
+async fn send_through(mut socket: DuplexStream, data: Vec<u8>) -> Vec<u8> {
+    let (mut reader, mut writer) = tokio::io::split(&mut socket);
+    let send = async {
+        writer.write_all(&data).await.unwrap();
+        writer.shutdown().await.unwrap();
+    };
+    let mut back = Vec::new();
+    let (_, read) = tokio::join!(send, reader.read_to_end(&mut back));
+    read.unwrap();
+    back
+}
+
+#[tokio::test]
+async fn forwarded_connections_lose_no_byte_when_the_link_is_killed() {
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    let terminal = start_client_tcp(
+        &server,
+        client_id,
+        proxy.addr,
+        ssj_client::run::STREAM_DEAD_AFTER,
+    );
+    // the target on the host: an echo.
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = echo.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = echo.accept().await {
+            tokio::spawn(async move {
+                let (mut reader, mut writer) = socket.into_split();
+                tokio::io::copy(&mut reader, &mut writer).await.unwrap();
+                writer.shutdown().await.unwrap();
+            });
+        }
+    });
+    let mut programs = Vec::new();
+    for n in 0..3_usize {
+        let (socket, far) = tokio::io::duplex(64 * 1024);
+        let target = ssj_proto::stream::Target::Tcp {
+            host: "127.0.0.1".to_owned(),
+            port,
+        };
+        terminal
+            .forwards
+            .send((target, Box::new(socket)))
+            .await
+            .unwrap();
+        let data: Vec<u8> = (0..8_000_000 + n)
+            .map(|i| (i * 31 + i / 997) as u8)
+            .collect();
+        programs.push((tokio::spawn(send_through(far, data.clone())), data));
+    }
+    // the link dies twice while the bytes flow, once soon and once after the first reconnect.
+    for pause in [30, 300] {
+        sleep(Duration::from_millis(pause)).await;
+        proxy.kill.send_modify(|generation| *generation += 1);
+    }
+    for (program, data) in programs {
+        let back = timeout(Duration::from_secs(60), program)
+            .await
+            .expect("the forward hangs")
+            .unwrap();
+        assert!(
+            back == data,
+            "{} of {} bytes came back",
+            back.len(),
+            data.len()
+        );
+    }
+    assert!(
+        proxy.made.load(Ordering::Relaxed) >= 3,
+        "the link was not killed"
     );
 }

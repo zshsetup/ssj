@@ -72,6 +72,7 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
+        forwarding: true,
         slow_client: SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,
@@ -98,6 +99,7 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         status: Box::new(Quiet),
         net,
         hangups: mpsc::unbounded_channel().1,
+        forwards: mpsc::channel(1).1,
     };
     let params = Params {
         connect: Connect {

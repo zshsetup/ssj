@@ -411,6 +411,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         lost_after: LOST_AFTER,
         exit_grace: EXIT_GRACE,
         agent_wait: AGENT_WAIT,
+        forwarding: settings.forwarding,
     };
 
     let (events, mut events_rx) = tokio_mpsc::unbounded_channel();

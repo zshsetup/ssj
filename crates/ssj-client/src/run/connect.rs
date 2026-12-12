@@ -698,6 +698,25 @@ async fn finish_relay(
     Some((addr, RelayKeys::client(&plan.secret), ready))
 }
 
+/// Starts the listeners of the forwards of the command line and the config. A forward that cannot
+/// listen is a warning, and with `ExitOnForwardFailure` the end.
+fn listen_for_forwards(
+    args: &Args,
+    ssh: Option<&crate::tunnel::SshConfig>,
+) -> Result<mpsc::Receiver<crate::forward::Accepted>, String> {
+    let Some(ssh) = ssh else {
+        return Ok(mpsc::channel(1).1);
+    };
+    let (accepted, failures) = crate::forward::listen(&ssh.forwards, ssh.listen);
+    if ssh.exit_on_forward_failure && !failures.is_empty() {
+        return Err(failures.join("; "));
+    }
+    for failure in failures {
+        say(args, &format!("ssj: warning: {failure}"));
+    }
+    Ok(accepted)
+}
+
 /// With `fresh` the server may start the shell of a new session at once (see `Prestart`).
 pub(super) async fn connect_session(
     args: Args,
@@ -738,6 +757,15 @@ pub(super) async fn connect_session(
             ssh.as_ref().is_some_and(|c| c.jump)
         );
         let env = local_env(&args, ssh.as_ref())?;
+        // the listeners come before the session, so that a port in use can still end `ssj` with
+        // `ExitOnForwardFailure`. What they take waits for the first link.
+        let forwards = match listen_for_forwards(&args, ssh.as_ref()) {
+            Ok(forwards) => forwards,
+            Err(message) => {
+                drop(spawned);
+                return Err(message);
+            }
+        };
         let (forward, socket) = agent_wanted(&args, ssh.as_ref());
         let agent = agent_socket(forward, socket);
         if forward && agent.is_none() {
@@ -795,10 +823,11 @@ pub(super) async fn connect_session(
             "transports in order: {}",
             tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
         );
-        Ok::<_, String>((connect, new, env, tiers, held_stream, agent, relay_ready, proxied))
+        let ready = (connect, new, env, tiers, held_stream, agent, relay_ready, proxied);
+        Ok::<_, String>((ready, forwards))
     }
     .await;
-    let (connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied) =
+    let ((connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied), forwards) =
         match prepared {
             Ok(prepared) => prepared,
             Err(message) => {
@@ -861,6 +890,7 @@ pub(super) async fn connect_session(
             vlog!(2, "network change sources: {:?}", watch.active);
             watch.events
         },
+        forwards,
     };
     let result = run_session(
         Params {

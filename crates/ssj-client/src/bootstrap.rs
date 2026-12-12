@@ -130,6 +130,7 @@ fn spawn_remote(
     // `-e none`: no escape character, so that a byte of the upload cannot end the command.
     // `-T`: no terminal, so that the output is not altered. `--`: no option injection.
     ssh.args(&args.ssh_command[1..])
+        .args(crate::tunnel::NO_FORWARDS)
         .args(&args.ssh_options)
         .args(args.ssh_port_args())
         .args(["-e", "none", "-T", "--"])

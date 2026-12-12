@@ -131,11 +131,14 @@ fn forward_agent_may_name_the_socket_of_the_agent() {
 #[test]
 fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
     for (lines, setting) in [
-        ("localforward 8080 [localhost]:80\n", Some("LocalForward")),
+        // ssj makes the local forwards itself.
+        ("localforward 8080 [localhost]:80\n", None),
+        ("remoteforward 9000 [localhost]:22\n", Some("RemoteForward")),
         (
-            "dynamicforward 1080\nforwardx11 yes\n",
+            "localforward 1 [a]:2\ndynamicforward 1080\n",
             Some("DynamicForward"),
         ),
+        ("forwardx11 yes\n", Some("ForwardX11")),
         ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
         ("sessiontype none\n", Some("SessionType")),
         ("remotecommand tmux attach\n", Some("RemoteCommand")),

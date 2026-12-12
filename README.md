@@ -160,6 +160,7 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
+- `-L` and `-g` make local forwards that survive a lost network (see "Port forwarding").
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
@@ -167,14 +168,14 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - `-Q` (what this `ssh` supports) and `-G` (the configuration of a host), which make no
   connection
 - `-s`: a subsystem such as `sftp`, which `sftp`, `scp`, and sshfs use
-- port forwarding: `-L -R -D -g -W -w`
+- port forwarding: `-R -D -W -w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
 - and `-N -f -Z`
 
-The same holds for a setting of the ssh config that `ssj` does not take yet: `LocalForward`,
-`RemoteForward`, `DynamicForward`, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`,
-`Tunnel`, and `RemoteCommand`. `ssjs attach` ignores them.
+The same holds for a setting of the ssh config that `ssj` does not take yet: `RemoteForward`,
+`DynamicForward`, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `Tunnel`, and
+`RemoteCommand`. `ssjs attach` ignores them.
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
@@ -425,6 +426,21 @@ A job keeps running while no client is connected.
 
 ## Features
 
+### Port forwarding
+
+`ssj -L 8080:db:5432 host` listens on port 8080 of your machine, and passes each connection to
+`db:5432` as the host reaches it, as with `ssh`. A connection through the forward survives a lost
+network and a change of it, as the shell does: it waits, and no byte is lost or repeated.
+
+- `LocalForward` of the ssh config works as well, and so do the forms of `ssh`: a bind address
+  (`-L 0.0.0.0:8080:db:5432`), Unix sockets on either side (`-L /tmp/db.sock:/run/db.sock`), and
+  `-g` or `GatewayPorts`. Without an address the forward listens on the loopback addresses only.
+- A port that is in use is a warning, and with `ExitOnForwardFailure yes` an error.
+- The forwards end with `ssj`: when the session ends, or the client detaches, the open
+  connections are cut. `ssh` waits for them instead.
+- `forwarding = false` in the `server.toml` of the host refuses every forward.
+- `-R` and `-D` still run the real `ssh`.
+
 ### Agent forwarding
 
 `ssj -A host` (or `forward_agent = true` in `client.toml`) lets programs on the host, such as
@@ -531,10 +547,11 @@ live_backlog = 1048576                # bytes that may wait for a connected clie
 away_after = 10                       # seconds a silent client may block the output (wait)
 shell = "/bin/zsh"                    # default: $SHELL
 accept_env = ["TERM", "LANG", "LC_*"] # variables of the client the shell gets
+forwarding = true                     # whether clients may forward connections through the host
 ```
 
-`accept_env` can only be set in the file, never on the command line, because the command line of
-the server is built by the client.
+`accept_env` and `forwarding` can only be set in the file, never on the command line, because the
+command line of the server is built by the client.
 
 ### Editing the config files
 

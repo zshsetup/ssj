@@ -39,6 +39,7 @@ fn config(script: &str) -> SessionConfig {
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
+        forwarding: true,
         slow_client: ssj_server::session::SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,

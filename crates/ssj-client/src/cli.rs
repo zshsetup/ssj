@@ -104,6 +104,9 @@ pub struct Args {
     pub ssh_options: Vec<String>,
     /// The ones of `ssh_options` that `ssh -J` passes on to a jump host: `-F`, `-4`, and `-6`.
     pub jump_options: Vec<String>,
+    /// The forwards of the command line (`-L` and `-g`), which only `ssh -G` gets: the `ssh`
+    /// that logs in makes none (see [`crate::tunnel::NO_FORWARDS`]).
+    pub forward_options: Vec<String>,
     /// The words of the line without the long options of `ssj`: what the real `ssh` gets when a
     /// setting of the ssh config is not in `ssj` yet.
     pub ssh_words: Vec<String>,
@@ -187,6 +190,7 @@ impl Args {
             ssh_command: vec!["ssh".to_owned()],
             ssh_options: Vec::new(),
             jump_options: Vec::new(),
+            forward_options: Vec::new(),
             ssh_words: Vec::new(),
             server_path: ServerPath::Default,
             server_args: Vec::new(),
@@ -300,14 +304,12 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 16] = [
+pub const PASSED_ON: [(char, &str, bool); 14] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
     ('s', "subsystems such as sftp", false),
-    ('L', "port forwarding", true),
     ('R', "port forwarding", true),
     ('D', "port forwarding", true),
-    ('g', "port forwarding", false),
     ('W', "forwarding of stdio", true),
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
@@ -655,7 +657,16 @@ impl SshOptions {
         for option in self.option {
             pair(&mut words, "-o", option);
         }
+        // only `ssh -G` gets the forwards, which prints them with those of the config.
+        let mut forwards = Vec::new();
+        if self.gateway_ports {
+            forwards.push("-g".to_owned());
+        }
+        for forward in self.local_forward {
+            pair(&mut forwards, "-L", forward);
+        }
         (args.ssh_options, args.jump_options) = (words, jump);
+        args.forward_options = forwards;
         args.null_input = self.null_input;
         Ok(())
     }

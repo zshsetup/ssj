@@ -186,6 +186,9 @@ pub struct Io {
     /// The terminal was closed (SIGHUP) or `ssj` was told to end (SIGTERM). A channel that never
     /// sends is fine.
     pub hangups: mpsc::UnboundedReceiver<()>,
+    /// The connections that the listeners of the forwards took. A channel that never sends is
+    /// fine.
+    pub forwards: mpsc::Receiver<crate::forward::Accepted>,
 }
 
 /// Runs the client for a parsed command line and returns the exit code.

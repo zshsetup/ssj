@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use ssj_net::channels::Channels;
 use ssj_proto::bootstrap::Prestart;
+use ssj_proto::stream::StreamFrame;
 use ssj_proto::{
     Env, EnvFilter, ErrorCode, ExitStatus as WireExit, Hello, ServerFrame, SessionId, WindowSize,
 };
@@ -120,6 +121,8 @@ pub struct SessionConfig {
     /// a program that asks for the agent while the client starts, or reconnects, gets it when the
     /// client is back, and a closed socket after this time.
     pub agent_wait: Duration,
+    /// Whether the client may open streams to targets of the server (`forwarding` in the file).
+    pub forwarding: bool,
 }
 
 /// Why the session ended.
@@ -177,6 +180,7 @@ enum Control {
     Agent(u32, Vec<u8>),
     AgentClose(u32),
     InputEnd(u64),
+    Stream(StreamFrame),
     Lost,
     Violation(ErrorCode),
 }

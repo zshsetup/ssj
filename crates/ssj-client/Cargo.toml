@@ -20,6 +20,7 @@ rustix = { workspace = true, features = ["fs", "stdio", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+socket2.workspace = true
 ssj-config.workspace = true
 ssj-net.workspace = true
 ssj-proto.workspace = true

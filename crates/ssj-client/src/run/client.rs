@@ -8,8 +8,10 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use quinn::Endpoint;
+use ssj_net::streams::Hub;
 use ssj_proto::compress::Compressor;
 use ssj_proto::pipes::Parser;
+use ssj_proto::stream::Side;
 use ssj_proto::{ClientFrame, ExitStatus, Hello, ReplayBuffer, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -207,6 +209,8 @@ struct Client {
     status_shown: Option<String>,
     /// Since when the status waits for the end of a sequence of the remote side.
     status_blocked_since: Option<Instant>,
+    /// The streams of the forwards, which outlive the links.
+    hub: Hub,
 }
 
 /// Runs one session until it ends, and returns how it ended.
@@ -248,6 +252,7 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         chunk: vec![0u8; 16 * 1024],
         size,
         started: false,
+        hub: Hub::new(Side::Client),
     }
     .run()
     .await
