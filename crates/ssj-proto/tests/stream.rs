@@ -119,9 +119,12 @@ impl Peer {
 fn send(from: &mut Peer, to: &mut Peer, n: u64) -> u64 {
     let mut sent = 0;
     while sent < n {
+        let has = from.streams.has_frames();
         let Some(frame) = from.streams.next_frame() else {
+            assert!(!has, "has_frames promised a frame");
             break;
         };
+        assert!(has, "has_frames missed a frame");
         to.handle(frame).unwrap();
         sent += 1;
     }
