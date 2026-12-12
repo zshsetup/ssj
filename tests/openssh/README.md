@@ -66,18 +66,18 @@ OpenSSH 10.6p2, `ssj` 0.4.0 (protocol 4), on Linux arm64:
 
 | Result | Tests | Share of the 55 tests that ran `ssj` |
 | ------------ | ----: | -----------------------------------: |
-| `pass` | 49 | 89% |
-| `fail` | 6 | 11% |
-| `timeout` | 0 | 0% |
+| `pass` | 47 | 85% |
+| `fail` | 7 | 13% |
+| `timeout` | 1 | 2% |
 | `passed-on` | 2 | |
 | `not-client` | 28 | |
 | `skipped` | 12 | |
 
 The tests that pass include `connect`, `exit-status`, `exit-status-signal`, `stderr-data`,
 `stderr-after-eof`, `broken-pipe`, `yes-head`, `transfer`, `rekey`, `try-ciphers`, `kextype`,
-`keytype`, `cert-hostkey`, `integrity`, `envpass`, `agent`, `percent`, `scp3`, and `proxyjump`.
-Some of them, such as `forwarding`, `dynamic-forward`, and `multiplex`, make calls that `ssj`
-passes on to the real `ssh` beside its own. The two that are `passed-on`, `sftp-uri` and
+`keytype`, `cert-hostkey`, `integrity`, `envpass`, `agent`, `percent`, `scp3`, `proxyjump`,
+`forwarding`, and `dynamic-forward`. Some of them, such as `forwarding` and `multiplex`, make
+calls with `-N` or `-M` as well, which `ssj` passes on to the real `ssh`. The two that are `passed-on`, `sftp-uri` and
 `match-subsystem`, only run subsystems.
 
 ### Known limits
@@ -89,6 +89,6 @@ The failures, by cause:
 | The shell does not get `SSH_USER_AUTH`: sshd removes its file when the login that started the session ends | `authinfo` |
 | A forced command, or `restrict`, in `authorized_keys` or `ForceCommand` in `sshd_config` runs in place of the server, which then cannot start | `key-options`, `cert-userkey`, `agent-restrict`, `forcecommand` |
 | A command keeps running when its connection ends, so the `ChannelTimeout` of sshd does not end it | `channel-timeout` |
-| `ssj-server` makes the forwards, so the `PermitOpen` and `PermitListen` of sshd do not limit them | `cfgmatch`, `cfgmatchlisten` |
+| `ssj-server` makes the forwards, so the `PermitOpen` and `PermitListen` of sshd do not limit them | `cfgmatch`, `cfgmatchlisten` (a timeout) |
 
 `ssh-tty` skips itself here: it takes the `t` in `/home/tester` for a tab.

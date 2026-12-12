@@ -216,7 +216,7 @@ ssjs dropin disable   # removes the link again
   place, never `ssj` with a silent change of meaning.
 - `ssh host` and `ssh -tt host cmd` get a terminal; `ssh host cmd` and `git` get none, so every
   byte passes unchanged (see "Running a command").
-- The regress tests of OpenSSH run with `ssj` as `ssh` in `tests/openssh/`: 89% of those that
+- The regress tests of OpenSSH run with `ssj` as `ssh` in `tests/openssh/`: 85% of those that
   run `ssj` pass, and its README lists why the others do not.
 
 ## Sessions
