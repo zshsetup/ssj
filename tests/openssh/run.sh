@@ -20,10 +20,10 @@ protocol=$(sed -n 's/^pub const PROTOCOL: u16 = \([0-9]*\);/\1/p' crates/ssj-pro
 
 docker build -q --build-arg OPENSSH_TAG="$OPENSSH_TAG" -t "$image" tests/openssh >/dev/null
 if [ "$BUILD" = 1 ]; then
-    # the same system as the tests, so that the binaries find their libraries
+    # the same system as the tests, so that the binaries find their libraries. A failed build
+    # ends the run, since the tests would run the binaries of an earlier build.
     docker run --rm -v "$PWD":/src:ro -v "$TARGET_VOLUME":/target -e CARGO_TARGET_DIR=/target \
-        -w /src rust:bookworm sh -c \
-        'cargo build --release -p ssj-client -p ssj-server 2>&1 | tail -1'
+        -w /src rust:bookworm cargo build --quiet --release -p ssj-client -p ssj-server
 fi
 
 rm -rf "$out"
