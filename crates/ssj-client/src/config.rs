@@ -49,7 +49,7 @@ pub struct Config {
     /// and does nothing without it; "first" asks to install it.
     #[config(default = "auto")]
     pub relay: Relay,
-    /// `ssj connect host` joins the only session without a client.
+    /// `ssj host` joins the only session without a client.
     #[config(default = false)]
     pub auto_attach: bool,
     /// Let programs on the host use your ssh agent (-A).

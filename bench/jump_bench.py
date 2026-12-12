@@ -68,7 +68,8 @@ def command_line(client: str, args: argparse.Namespace, remote: str) -> list[str
     relay = "first" if client == "relay" else "none"
     return [
         args.ssj,
-        "connect",
+        # a terminal on the host, as `ssh_tty` and every earlier run of this benchmark had
+        "-tt",
         "--ssh-command",
         ssh,
         "--server-path",

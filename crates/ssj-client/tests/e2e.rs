@@ -77,17 +77,33 @@ fn no_config() -> &'static Path {
     })
 }
 
+/// The command for `word`, the first word of the helpers: `ssj` is plain `ssj`, and a command of
+/// `ssjs` runs under that name, as through a link.
+fn program(exe: &Path, word: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(exe);
+    if word != "ssj" {
+        command.arg0("ssjs").arg(word);
+    }
+    command
+}
+
 /// The options that the command of `words`, the first word, reads, among those that the helpers
 /// give every line: a command refuses the options of the connection, so each line gets only its
 /// own.
 fn reads(words: &[&str], option: &str) -> bool {
-    let command = ssj_client::options::command();
     let long = option.trim_start_matches("--");
-    command.find_subcommand(words[0]).is_some_and(|found| {
-        found
+    let has = |command: &clap::Command| {
+        command
             .get_arguments()
             .any(|arg| arg.get_long() == Some(long))
-    })
+    };
+    if words[0] == "ssj" {
+        return has(&ssj_client::options::command());
+    }
+    ssj_client::options::sessions_command()
+        .find_subcommand(words[0])
+        .is_some_and(has)
 }
 
 /// The options of the helpers that the command of `words` reads.
@@ -192,7 +208,7 @@ fn run_client_to(
 ) -> Output {
     let port = free_port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ssj"));
-    command.env("XDG_CONFIG_HOME", no_config()).arg("connect");
+    command.env("XDG_CONFIG_HOME", no_config());
     command
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
@@ -263,12 +279,11 @@ fn shell_command_runs_through_bootstrap_quic_and_pty_and_its_exit_code_is_return
     assert_eq!(output.status.code(), Some(3), "stderr: {stderr:?}");
 }
 
-/// Runs `ssj connect user@localhost <words>` with a shell of /bin/sh on the host.
+/// Runs `ssj user@localhost <words>` with a shell of /bin/sh on the host.
 fn run_with_command(ssh: &Path, words: &[&str]) -> Output {
     let port = free_port();
     let child = Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--port-range", &port_range(port)])
@@ -309,12 +324,24 @@ fn a_command_after_the_destination_runs_in_the_session_and_its_exit_code_is_retu
     }
 }
 
-/// Starts `ssj connect user@localhost <words>` without a terminal, with `input` on stdin.
+/// Starts `ssj user@localhost <words>` without a terminal, with `input` on stdin.
 fn spawn_raw(ssh: &Path, words: &[&str], input: &[u8]) -> std::process::Child {
+    let mut child = raw_command(ssh, words).spawn_locked().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    // the writer may wait for the session to take the input.
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    child
+}
+
+/// The command of [`spawn_raw`], with stdin, stdout, and stderr as pipes.
+fn raw_command(ssh: &Path, words: &[&str]) -> Command {
     let port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ssj"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ssj"));
+    command
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--port-range", &port_range(port)])
@@ -325,16 +352,8 @@ fn spawn_raw(ssh: &Path, words: &[&str], input: &[u8]) -> std::process::Child {
         .args(words)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn_locked()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let input = input.to_vec();
-    // the writer may wait for the session to take the input.
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
-    child
+        .stderr(Stdio::piped());
+    command
 }
 
 #[test]
@@ -392,12 +411,20 @@ fn every_ssh_that_runs_a_command_gets_no_escape_character() {
         log.display(),
         &FAKE_SSH["#!/bin/sh\n".len()..]
     );
-    let output = run_client(&fake_ssh(&script), &["-c", "exit 0"], "");
+    let output = run_client_with(
+        &fake_ssh(&script),
+        &["-c", "exit 0"],
+        "",
+        &["-o", "ServerAliveInterval=7", "-4"],
+    );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let logged = std::fs::read_to_string(&log).unwrap();
     let calls: Vec<&str> = logged.lines().collect();
     assert!(!calls.is_empty());
     for call in calls {
+        // the options of ssh on the command line reach every ssh to the destination.
+        assert!(call.contains("-o ServerAliveInterval=7"), "{call}");
+        assert!(call.split(' ').any(|word| word == "-4"), "{call}");
         // only the query of the configuration (`-G`) does not open a session.
         if call.split(' ').any(|word| word == "-G") {
             continue;
@@ -448,7 +475,6 @@ fn terminal_session(extra: &[&str]) -> (String, Option<i32>) {
     pty.resize(pty_process::Size::new(31, 97)).unwrap();
     let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(extra)
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
@@ -560,7 +586,7 @@ fn quiet_leaves_out_the_lines_about_connecting_and_disconnecting() {
 
 #[test]
 fn a_pipe_gets_only_the_output_of_the_command() {
-    // `ssj connect host ls | xxd`: the line about the start goes to the terminal through stderr.
+    // `ssj -t host ls | xxd`: the line about the start goes to the terminal through stderr.
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -570,12 +596,11 @@ fn a_pipe_gets_only_the_output_of_the_command() {
     let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
         .stdout(Stdio::piped())
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--udp-host", "127.0.0.1", "--port-range", &port_range(port)])
         .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
-        .args(["me@localhost", "echo", "hi"])
+        .args(["-t", "me@localhost", "echo", "hi"])
         .spawn(pts)
         .unwrap();
 
@@ -642,11 +667,10 @@ const LEAK_GUARD: [&str; 8] = [
 
 fn ssj(runtime: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
     let (word, rest) = words.split_first().expect("a command word");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ssj"))
+    let mut child = program(Path::new(env!("CARGO_BIN_EXE_ssj")), word)
         .env("XDG_CONFIG_HOME", no_config())
         .env("XDG_RUNTIME_DIR", runtime)
         .env("XDG_CACHE_HOME", runtime)
-        .arg(word)
         .args(given(
             words,
             &[
@@ -659,6 +683,9 @@ fn ssj(runtime: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
             ],
         ))
         .args(given(words, &LEAK_GUARD))
+        // a person types into the session, which has a terminal on the host as on a
+        // terminal here.
+        .args((*word == "ssj").then_some("-tt"))
         .args(rest)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -691,11 +718,10 @@ fn ssj_typing(runtime: &Path, ssh: &Path, words: &[&str], steps: &[(&str, &str)]
     use std::sync::{Arc, Mutex};
 
     let (word, rest) = words.split_first().expect("a command word");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ssj"))
+    let mut child = program(Path::new(env!("CARGO_BIN_EXE_ssj")), word)
         .env("XDG_CONFIG_HOME", no_config())
         .env("XDG_RUNTIME_DIR", runtime)
         .env("XDG_CACHE_HOME", runtime)
-        .arg(word)
         .args(given(
             words,
             &[
@@ -708,6 +734,9 @@ fn ssj_typing(runtime: &Path, ssh: &Path, words: &[&str], steps: &[(&str, &str)]
             ],
         ))
         .args(given(words, &LEAK_GUARD))
+        // a person types into the session, which has a terminal on the host as on a
+        // terminal here.
+        .args((*word == "ssj").then_some("-tt"))
         .args(rest)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -921,7 +950,7 @@ fn detach_from_another_terminal_lets_the_client_leave_and_the_shell_stays() {
     let first = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "-t", "user@localhost", "--", &script],
+        &["ssj", "-t", "user@localhost", "--", &script],
         &[("one\n", "got:one:1")],
     );
     let detached = helper.join().unwrap();
@@ -962,7 +991,7 @@ fn the_detach_key_leaves_in_the_middle_of_a_line() {
     let output = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "--detach-key", "ctrl-]", "user@localhost"],
+        &["ssj", "--detach-key", "ctrl-]", "user@localhost"],
         // typed in the middle of a line.
         &[("half a line\x1d", "")],
     );
@@ -986,7 +1015,7 @@ fn kill_ends_several_sessions_in_one_call() {
         let output = ssj_typing(
             &runtime,
             &ssh,
-            &["connect", "--detach-key", "ctrl-]", "user@localhost"],
+            &["ssj", "--detach-key", "ctrl-]", "user@localhost"],
             &[("x\x1d", "")],
         );
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
@@ -1077,12 +1106,11 @@ impl Host {
     /// Like [`Host::ssj`] with another build of the client.
     fn ssj_with(&self, exe: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
         let (word, rest) = words.split_first().expect("a command word");
-        let mut child = Command::new(exe)
+        let mut child = program(exe, word)
             .env("XDG_DATA_HOME", &self.data)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("XDG_CACHE_HOME", &self.runtime)
-            .arg(word)
             .args(given(
                 words,
                 &[
@@ -1093,6 +1121,9 @@ impl Host {
                 ],
             ))
             .args(given(words, &LEAK_GUARD))
+            // a person types into the session, which has a terminal on the host as on a
+            // terminal here.
+            .args((*word == "ssj").then_some("-tt"))
             .args(rest)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1119,7 +1150,7 @@ impl Host {
     /// The words that start a short session without naming the server file.
     fn session_words(&self, extra: &[&str]) -> Vec<String> {
         let port = free_port();
-        let mut words = vec!["connect".to_owned()];
+        let mut words = vec!["ssj".to_owned()];
         words.extend(extra.iter().map(|w| (*w).to_owned()));
         for arg in [
             "--port-range",
@@ -1346,7 +1377,7 @@ fn the_config_file_and_the_flags_decide_in_this_order() {
     let output = host.ssj(&ssh, &words(&session), "go\n");
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        text(&output.stderr).contains("ssj install"),
+        text(&output.stderr).contains("ssjs install"),
         "{}",
         text(&output.stderr)
     );
@@ -1516,12 +1547,18 @@ fn on_terminal(host: &Host, ssh: &Path, words: &[String]) -> OnTerminal {
 
     let (pty, pts) = pty_process::blocking::open().unwrap();
     pty.resize(pty_process::Size::new(24, 80)).unwrap();
-    let child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
+    // a command of `ssjs` runs through a link of that name.
+    let names = linked_names();
+    let (exe, first) = match words[0].as_str() {
+        "ssj" => (PathBuf::from(env!("CARGO_BIN_EXE_ssj")), None),
+        word => (names.join("ssjs"), Some(word)),
+    };
+    let child = pty_process::blocking::Command::new(exe)
         .env("XDG_DATA_HOME", &host.data)
         .env("XDG_CONFIG_HOME", &host.config)
         .env("XDG_RUNTIME_DIR", &host.runtime)
         .env("XDG_CACHE_HOME", &host.runtime)
-        .arg(&words[0])
+        .args(first)
         .args(given(
             &words.iter().map(String::as_str).collect::<Vec<_>>(),
             &[
@@ -1910,7 +1947,7 @@ fn a_named_session_is_started_and_joined_again_by_its_name() {
         "--server-arg",
         "stty -echo; n=0; while read l; do n=$((n+1)); echo \"got:$l:$n\"; done",
     ];
-    let mut words = vec!["connect", "--name", "work"];
+    let mut words = vec!["ssj", "--name", "work"];
     words.extend(shell);
     words.push("user@localhost");
 
@@ -1941,7 +1978,7 @@ fn a_named_session_is_started_and_joined_again_by_its_name() {
     let second = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "--name", "work", "user@localhost"],
+        &["ssj", "--name", "work", "user@localhost"],
         &[("two\n", "got:two:2"), ("\x1c", "")],
     );
     assert!(
@@ -1993,7 +2030,7 @@ fn auto_attach_joins_the_only_session_without_a_client() {
         "--server-arg",
         "stty -echo; n=0; while read l; do n=$((n+1)); echo \"got:$l:$n\"; done",
     ];
-    let mut words = vec!["connect", "--auto-attach"];
+    let mut words = vec!["ssj", "--auto-attach"];
     words.extend(shell);
     words.push("user@localhost");
     let first = ssj_typing(
@@ -2011,7 +2048,7 @@ fn auto_attach_joins_the_only_session_without_a_client() {
     let second = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "--auto-attach", "user@localhost"],
+        &["ssj", "--auto-attach", "user@localhost"],
         &[("two\n", "got:two:2"), ("\x1c", "")],
     );
     assert!(
@@ -2035,7 +2072,6 @@ fn typed_on_a_terminal(local_echo: &str) -> String {
     pty.resize(pty_process::Size::new(24, 80)).unwrap();
     let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--udp-host", "127.0.0.1", "--local-echo", local_echo])
@@ -2127,13 +2163,12 @@ fn editor_script(body: &str) -> PathBuf {
 fn ssj_edit(config: &Path, editor: &Path, words: &[&str], input: &str) -> Output {
     let ssh = fake_ssh(FAKE_SSH);
     let (word, rest) = words.split_first().expect("a command word");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ssj"));
+    let mut command = program(Path::new(env!("CARGO_BIN_EXE_ssj")), word);
     command
         .env("XDG_CONFIG_HOME", config)
         .env("XDG_CACHE_HOME", config)
         .env("EDITOR", editor)
         .env_remove("VISUAL")
-        .arg(word)
         .args(given(
             words,
             &[
@@ -2415,7 +2450,7 @@ fn detached_session(host: &Host, ssh: &Path) {
 
 /// As [`detached_session`], with more words for the client.
 fn detached_session_over(host: &Host, ssh: &Path, more: &[&str]) {
-    let mut words = vec!["connect", "--detach-key", "ctrl-]"];
+    let mut words = vec!["ssj", "--detach-key", "ctrl-]"];
     words.extend_from_slice(more);
     words.push("user@localhost");
     let output = ssj_typing(
@@ -2533,31 +2568,87 @@ fn kill_without_an_id_and_without_a_terminal_needs_f() {
     wait_for_sessions(&host, &ssh, 0);
 }
 
+/// A directory with links to `ssj` under the names it answers to, made once for the process.
+fn linked_names() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("ssjt-names-{}", std::process::id()));
+        // a directory of an earlier process with the same id
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ssh", "ssjs", "ssj-sessions"] {
+            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ssj"), dir.join(name)).unwrap();
+        }
+        dir
+    })
+    .clone()
+}
+
 #[test]
-fn a_command_word_with_help_shows_its_own_help() {
-    for word in [
-        "connect", "list", "attach", "kill", "detach", "install", "edit",
-    ] {
-        for flag in ["--help", "-h"] {
-            let output = Command::new(env!("CARGO_BIN_EXE_ssj"))
-                .args([word, flag])
-                .output()
-                .unwrap();
-            let shown = text(&output.stdout);
-            assert_eq!(output.status.code(), Some(0), "{word} {flag}");
-            assert!(shown.contains(&format!("Usage: ssj {word}")), "{shown}");
+fn ssj_as_ssh_runs_the_ssh_behind_it_in_the_path() {
+    let names = linked_names();
+    let real = std::env::temp_dir().join(format!("ssjt-real-{}", std::process::id()));
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(fake_ssh(FAKE_SSH), real.join("ssh")).unwrap();
+    let path = format!("{}:{}:/usr/bin:/bin", names.display(), real.display());
+    let output = Command::new(names.join("ssh"))
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args([
+            "--udp-host",
+            "127.0.0.1",
+            "--port-range",
+            &port_range(free_port()),
+        ])
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .args(LEAK_GUARD)
+        .args(["user@localhost", "echo", "hi"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout), "hi\n");
+    let _ = std::fs::remove_dir_all(&real);
+}
+
+#[test]
+fn n_gives_the_command_an_empty_input() {
+    // the input stays open, and only `-n` lets `wc` see an end.
+    let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])
+        .spawn_locked()
+        .unwrap();
+    let _open = child.stdin.take().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout).trim(), "0");
+}
+
+#[test]
+fn the_name_picks_the_command_line_and_each_command_has_its_help() {
+    let names = linked_names();
+    let help = |exe: &Path, words: &[&str]| {
+        let output = Command::new(exe).args(words).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{exe:?} {words:?}");
+        text(&output.stdout)
+    };
+    for exe in [Path::new(env!("CARGO_BIN_EXE_ssj")), &names.join("ssh")] {
+        let shown = help(exe, &["--help"]);
+        assert!(
+            shown.contains("Usage: ssj [OPTIONS] <DESTINATION> [COMMAND]..."),
+            "{shown}"
+        );
+        assert!(shown.contains("Options of ssh"), "{shown}");
+    }
+    for name in ["ssjs", "ssj-sessions"] {
+        for word in ["list", "attach", "kill", "detach", "install", "edit"] {
+            for flag in ["--help", "-h"] {
+                let shown = help(&names.join(name), &[word, flag]);
+                assert!(shown.contains(&format!("Usage: ssjs {word}")), "{shown}");
+            }
         }
     }
-    assert!(
-        text(
-            &Command::new(env!("CARGO_BIN_EXE_ssj"))
-                .args(["kill", "--help"])
-                .output()
-                .unwrap()
-                .stdout
-        )
-        .contains("--force")
-    );
+    assert!(help(&names.join("ssjs"), &["kill", "--help"]).contains("--force"));
 }
 
 /// A stand-in for `ssh` that is also found under the name `ssh` (the relay runs that name), and
@@ -2579,7 +2670,7 @@ shift
 exec sh -c \"$*\"
 ";
 
-/// Runs `ssj connect target -- <command>` behind the jump host of [`JUMP_SSH`], with the relay
+/// Runs `ssj target -- <command>` behind the jump host of [`JUMP_SSH`], with the relay
 /// setting `relay`.
 fn run_behind_jump(relay: &str, command: &str) -> Output {
     let dir = fake_ssh("").with_file_name(format!("jump-{}", rand_suffix()));
@@ -2599,7 +2690,6 @@ fn run_behind_jump(relay: &str, command: &str) -> Output {
     let child = Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
         .env("PATH", path)
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--port-range", &format!("{port}:{}", port + 10)])
@@ -2696,7 +2786,6 @@ fn proxied_command(destination: &str, policy: Option<&str>, command: &str) -> (C
         None => client.env_remove("SSJ_PROXY_COMMAND"),
     };
     client
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--port-range", &port_range(port)])
@@ -2784,7 +2873,7 @@ fn a_lost_connection_through_a_proxy_command_ends_the_client_and_not_the_session
         stderr.contains("[connection lost; the session keeps running"),
         "{stderr:?}"
     );
-    assert!(stderr.contains("ssj attach me@proxied "), "{stderr:?}");
+    assert!(stderr.contains("ssjs attach me@proxied "), "{stderr:?}");
     // no second login, which would have run the command again.
     assert_eq!(logins(&file).len(), 1, "{stderr:?}");
 }

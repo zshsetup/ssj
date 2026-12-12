@@ -134,7 +134,7 @@ pub enum ServerFrame {
     /// them (see `slow_client`). The stream goes on after them, and the client adds the number
     /// to its output offset.
     Gap(u64),
-    /// Someone detached this client from the host (`ssj detach`): the client leaves and the
+    /// Someone detached this client from the host (`ssjs detach`): the client leaves and the
     /// session keeps running, as after the detach key.
     Detached,
     /// Output that is compressed (see [`crate::compress`]). It holds the same as an `Output`

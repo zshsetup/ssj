@@ -1,5 +1,5 @@
-//! The command line of `ssj` as `clap` sees it, which `ssj-assets` also turns into the
-//! completions and the man page.
+//! The command lines of `ssj` and `ssjs` as `clap` sees them, which `ssj-assets` also turns into
+//! the completions and the man pages.
 
 use std::path::PathBuf;
 
@@ -14,23 +14,145 @@ type Key = Option<u8>;
 /// The words of a command.
 type Words = Vec<String>;
 
-/// The command for parsing, the help, the man page, and the completions. A repeated option takes
-/// the last value.
+/// The command line of `ssj` (also as `ssh`) for parsing, the help, the man page, and the
+/// completions. A repeated option takes the last value, except those of `ssh` that repeat.
 pub fn command() -> clap::Command {
-    Cli::command().mut_subcommands(|sub| sub.args_override_self(true))
+    Cli::command()
 }
 
-/// Container for the command line of `ssj`.
+/// The command line of `ssjs` (also as `ssj-sessions`), the commands for the sessions of a host.
+pub fn sessions_command() -> clap::Command {
+    SessionsCli::command().mut_subcommands(|sub| sub.args_override_self(true))
+}
+
+/// Container for the command line of `ssj`, which is the one of `ssh` with options of its own.
+///
+/// Every word after the destination belongs to the command that runs instead of the shell,
+/// options included, as with `ssh`: `ssj host ls -l`. Options may stand after the destination
+/// too, up to the first word of the command.
 #[derive(Parser, Debug)]
 #[command(
     name = "ssj",
     version,
     about = "A roaming remote shell that survives jumps",
     long_about = None,
+    arg_required_else_help = true,
+    args_override_self = true
+)]
+pub struct Cli {
+    #[command(flatten)]
+    pub ssh_options: SshOptions,
+    #[command(flatten)]
+    pub ssh: Ssh,
+    #[command(flatten)]
+    pub server: Server,
+    #[command(flatten)]
+    pub upload: Upload,
+    #[command(flatten)]
+    pub session: Session,
+    #[command(flatten)]
+    pub connection: Connection,
+    /// [user@]host[:port] or ssh://[user@]host[:port]
+    #[arg(value_name = "DESTINATION", value_hint = ValueHint::Hostname)]
+    pub destination: String,
+    /// A command to run instead of the shell
+    #[arg(
+        value_name = "COMMAND",
+        num_args = 0..,
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_hint = ValueHint::AnyPath
+    )]
+    pub command: Vec<String>,
+}
+
+/// Container for the options of `ssh` that `ssj` takes. They reach every `ssh` to the destination;
+/// `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
+#[derive(Args, Debug)]
+#[command(next_help_heading = "Options of ssh")]
+pub struct SshOptions {
+    /// Use IPv4 addresses only
+    #[arg(short = '4', overrides_with = "ipv6")]
+    pub ipv4: bool,
+    /// Use IPv6 addresses only
+    #[arg(short = '6', overrides_with = "ipv4")]
+    pub ipv6: bool,
+    /// Bind to the address of this interface
+    #[arg(short = 'B', value_name = "INTERFACE")]
+    pub bind_interface: Option<String>,
+    /// Bind to this local address
+    #[arg(short = 'b', value_name = "ADDRESS")]
+    pub bind_address: Option<String>,
+    /// Ciphers of ssh
+    #[arg(short = 'c', value_name = "CIPHERS")]
+    pub ciphers: Option<String>,
+    /// Compression of ssh
+    #[arg(short = 'C')]
+    pub ssh_compression: bool,
+    /// Log file of ssh
+    #[arg(short = 'E', value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub ssh_log_file: Option<PathBuf>,
+    /// Config file of ssh
+    #[arg(short = 'F', value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub config_file: Option<PathBuf>,
+    /// PKCS#11 library of ssh
+    #[arg(short = 'I', value_name = "LIBRARY", value_hint = ValueHint::FilePath)]
+    pub pkcs11: Option<PathBuf>,
+    /// Identity file (repeatable)
+    #[arg(short = 'i', value_name = "FILE", value_hint = ValueHint::FilePath, action = clap::ArgAction::Append)]
+    pub identity: Vec<PathBuf>,
+    /// Jump hosts, separated by commas
+    #[arg(short = 'J', value_name = "DESTINATION", value_hint = ValueHint::Hostname)]
+    pub jump: Option<String>,
+    /// Delegate GSSAPI credentials
+    #[arg(short = 'K', overrides_with = "no_gssapi")]
+    pub gssapi: bool,
+    /// Do not delegate GSSAPI credentials
+    #[arg(short = 'k', overrides_with = "gssapi")]
+    pub no_gssapi: bool,
+    /// User on the host
+    #[arg(short = 'l', value_name = "USER")]
+    pub login: Option<String>,
+    /// MACs of ssh
+    #[arg(short = 'm', value_name = "MACS")]
+    pub macs: Option<String>,
+    /// Option in the format of the ssh config (repeatable)
+    #[arg(short = 'o', value_name = "OPTION", action = clap::ArgAction::Append)]
+    pub option: Vec<String>,
+    /// Tag for Match tagged in the ssh config
+    #[arg(short = 'P', value_name = "TAG")]
+    pub tag: Option<String>,
+    /// Port of the ssh server
+    #[arg(short = 'p', value_name = "PORT")]
+    pub port: Option<u16>,
+    /// Control socket of ssh
+    #[arg(short = 'S', value_name = "PATH", value_hint = ValueHint::FilePath)]
+    pub control_path: Option<String>,
+    /// No X11 forwarding (there is none anyway)
+    #[arg(short = 'x')]
+    pub no_x11: bool,
+    /// Log of ssh to syslog
+    #[arg(short = 'y')]
+    pub syslog: bool,
+    /// Escape character: only none, since ssj has the detach key instead
+    #[arg(short = 'e', value_name = "CHAR", value_parser = ["none"])]
+    pub escape: Option<String>,
+    /// Read nothing from stdin, which is /dev/null
+    #[arg(short = 'n')]
+    pub null_input: bool,
+}
+
+/// Container for the command line of `ssjs`.
+#[derive(Parser, Debug)]
+#[command(
+    name = "ssjs",
+    version,
+    about = "The sessions of ssj on a host",
+    long_about = None,
     disable_help_subcommand = true,
     arg_required_else_help = true
 )]
-pub struct Cli {
+pub struct SessionsCli {
     #[command(subcommand)]
     pub command: Option<CommandLine>,
 
@@ -43,35 +165,9 @@ pub struct Cli {
     pub connected: bool,
 }
 
-/// The commands of `ssj`.
+/// The commands of `ssjs`.
 #[derive(Subcommand, Debug)]
 pub enum CommandLine {
-    /// Start a session on a host, or join one
-    ///
-    /// Every word after the destination belongs to the command that runs in the session instead of
-    /// the shell, options included, as with ssh: `ssj connect host ls -l`.
-    Connect {
-        #[command(flatten)]
-        ssh: Ssh,
-        #[command(flatten)]
-        server: Server,
-        #[command(flatten)]
-        upload: Upload,
-        #[command(flatten)]
-        session: Session,
-        #[command(flatten)]
-        connection: Connection,
-        /// [user@]host[:port] or ssh://[user@]host[:port], and a command to run instead of the
-        /// shell
-        #[arg(
-            required = true,
-            num_args = 1..,
-            trailing_var_arg = true,
-            value_names = ["DESTINATION", "COMMAND"],
-            value_hint = ValueHint::Hostname
-        )]
-        line: Vec<String>,
-    },
     /// List the sessions of a host
     ///
     /// Each line has the id, the state, the age, the protocol, and the name of a session. A
@@ -273,9 +369,13 @@ pub struct Session {
 /// Container for the options of a new session.
 #[derive(Args, Debug)]
 pub struct Connection {
-    /// Give a command a terminal on the host even when the input is not one, as ssh -t does
-    #[arg(short = 't', long = "tty")]
-    pub tty: bool,
+    /// Give a command a terminal on the host; twice also when the input is not a terminal
+    #[arg(short = 't', action = clap::ArgAction::Count, overrides_with = "no_tty")]
+    pub tty: u8,
+
+    /// Give the session no terminal: every byte passes unchanged
+    #[arg(short = 'T', overrides_with = "tty")]
+    pub no_tty: bool,
 
     /// Join the session of this name, or start it
     #[arg(long, value_name = "NAME", value_parser = parse_name)]
@@ -294,7 +394,7 @@ pub struct Connection {
     pub forward_agent: bool,
 
     /// Do not forward the agent (the default)
-    #[arg(long, overrides_with = "forward_agent")]
+    #[arg(short = 'a', long, overrides_with = "forward_agent")]
     pub no_forward_agent: bool,
 
     /// How long a session lives without a client

@@ -1,4 +1,4 @@
-//! `ssj edit`: change `client.toml` here, or `server.toml` on a host, in `$EDITOR`.
+//! `ssjs edit`: change `client.toml` here, or `server.toml` on a host, in `$EDITOR`.
 //!
 //! The text is edited in a private temporary file and judged as soon as the editor ends. A file
 //! that is not valid is never saved: the error is shown and the editor can be opened again, as
@@ -160,7 +160,7 @@ fn save_local(path: &Path, original: &str, text: &str) -> Result<(), SaveError> 
     Ok(())
 }
 
-/// `ssj edit`, `ssj edit user@host`. Returns the exit code.
+/// `ssjs edit`, `ssjs edit user@host`. Returns the exit code.
 pub async fn run(args: &Args) -> u8 {
     let result = if args.destination.is_empty() {
         edit_local().await
@@ -223,7 +223,7 @@ tries=0
 until mkdir "$lock" 2>/dev/null; do
   tries=$((tries+1))
   if [ "$tries" -gt 5 ]; then
-    echo "another ssj edit holds $lock; remove that directory if no editor runs" >&2
+    echo "another ssjs edit holds $lock; remove that directory if no editor runs" >&2
     exit 4
   fi
   sleep 1
@@ -263,7 +263,7 @@ async fn edit_remote(args: &Args) -> Result<String, String> {
         let template = run_remote(args, &["--config-template".to_owned()], "").await?;
         if template.server_missing() {
             return Err(format!(
-                "ssj-server is not installed on {}; run `ssj install {}` first",
+                "ssj-server is not installed on {}; run `ssjs install {}` first",
                 args.destination, args.destination
             ));
         }
@@ -285,7 +285,7 @@ async fn edit_remote(args: &Args) -> Result<String, String> {
             let checked = run_remote(&args, &["--check-config".to_owned()], &text).await?;
             if checked.server_missing() {
                 return Err(format!(
-                    "ssj-server is not installed on {}; run `ssj install {}` first",
+                    "ssj-server is not installed on {}; run `ssjs install {}` first",
                     args.destination, args.destination
                 ));
             }

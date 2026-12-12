@@ -200,7 +200,7 @@ pub(super) fn server_frame_name(frame: &ServerFrame) -> String {
         ServerFrame::Error(code) => format!("error {code:?}"),
         ServerFrame::Pong => "pong".to_owned(),
         ServerFrame::Gap(skipped) => format!("gap {skipped} bytes"),
-        ServerFrame::Detached => "detached by `ssj detach`".to_owned(),
+        ServerFrame::Detached => "detached by `ssjs detach`".to_owned(),
         ServerFrame::AgentOpen(id) => format!("agent open {id}"),
         ServerFrame::Agent(id, data) => format!("agent {id} {} bytes", data.len()),
         ServerFrame::AgentClose(id) => format!("agent close {id}"),

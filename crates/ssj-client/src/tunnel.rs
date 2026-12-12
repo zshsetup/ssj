@@ -28,6 +28,7 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(2);
 fn ssh_base(args: &Args) -> Command {
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
+        .args(&args.ssh_options)
         .args(args.ssh_port_args())
         .args(["-e", "none", "-T", "-o", "BatchMode=yes"])
         .stdin(Stdio::piped())
@@ -128,18 +129,25 @@ pub fn jump_in_config(config: &str) -> bool {
 
 /// Asks `ssh -G` about the destination, once for the whole connection. `None` if `ssh` cannot say.
 pub async fn ssh_config(args: &Args) -> Option<SshConfig> {
-    ssh_config_of(args, &args.destination, &args.ssh_port_args()).await
+    let options = [&args.ssh_options[..], &args.ssh_port_args()].concat();
+    ask_ssh_config(args, &args.destination, &options).await
 }
 
-/// Like [`ssh_config`] for another destination, such as a jump host, with its own port options.
+/// Like [`ssh_config`] for a jump host, with its own port options. Of the options of the command
+/// line it gets those that `ssh -J` passes on.
 pub async fn ssh_config_of(
     args: &Args,
     destination: &str,
     port_args: &[String],
 ) -> Option<SshConfig> {
+    let options = [&args.jump_options[..], port_args].concat();
+    ask_ssh_config(args, destination, &options).await
+}
+
+async fn ask_ssh_config(args: &Args, destination: &str, options: &[String]) -> Option<SshConfig> {
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
-        .args(port_args)
+        .args(options)
         .args(["-G", "--"])
         .arg(destination)
         .stdin(Stdio::null())

@@ -55,7 +55,8 @@ def ssj(options: Options, *extra: str) -> list[str]:
     """The ssj client, with a path to its server file."""
     argv = [
         options.ssj,
-        "connect",
+        # a terminal on the host, as `ssh -tt` gets above
+        "-tt",
         "--server-path",
         options.server,
         "--ssh-command",

@@ -7,7 +7,9 @@ use ssj_net::Compress;
 use ssj_proto::{EnvFilter, PROTOCOL, SessionName};
 
 use crate::config::AutoInstall;
-use crate::options::{Cli, CommandLine, Connection, Server, Session, Ssh, Upload};
+use crate::options::{
+    Cli, CommandLine, Connection, Server, Session, SessionsCli, Ssh, SshOptions, Upload,
+};
 
 /// Where the server file is, as seen on the remote host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +95,11 @@ pub struct Args {
     pub name: Option<SessionName>,
     /// Command that replaces `ssh`, split at whitespace.
     pub ssh_command: Vec<String>,
+    /// Options of `ssh` from the command line (`-i`, `-o`, `-J`, ...), for every `ssh` to the
+    /// destination.
+    pub ssh_options: Vec<String>,
+    /// The ones of `ssh_options` that `ssh -J` passes on to a jump host: `-F`, `-4`, and `-6`.
+    pub jump_options: Vec<String>,
     pub server_path: ServerPath,
     /// Extra arguments for `ssj-server`.
     pub server_args: Vec<String>,
@@ -101,8 +108,13 @@ pub struct Args {
     /// The session runs without a terminal: its input, output, and errors are pipes, as with
     /// `ssh host command` and no `-t`.
     pub raw: bool,
-    /// A command gets a terminal although the input is not one (`-t`).
-    pub tty: bool,
+    /// How often `-t` was given: once for a terminal on the host with a command, twice also when
+    /// the input is not a terminal.
+    pub tty: u8,
+    /// No terminal on the host (`-T`).
+    pub no_tty: bool,
+    /// The input is `/dev/null` (`-n`).
+    pub null_input: bool,
     /// Host name or address for the UDP connection when it differs from the destination.
     pub udp_host: Option<String>,
     /// The patterns of the config file. They come on top of the `SendEnv` of `ssh`.
@@ -166,11 +178,15 @@ impl Args {
             ssh_port: None,
             name: None,
             ssh_command: vec!["ssh".to_owned()],
+            ssh_options: Vec::new(),
+            jump_options: Vec::new(),
             server_path: ServerPath::Default,
             server_args: Vec::new(),
             remote_command: None,
             raw: false,
-            tty: false,
+            tty: 0,
+            no_tty: false,
+            null_input: false,
             udp_host: None,
             send_env: EnvFilter::none(),
             send_env_add: Vec::new(),
@@ -273,23 +289,189 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
     Ok(Some(byte))
 }
 
-/// Parses the arguments of the command line.
-///
-/// As with `ssh`, everything after the destination of `connect` belongs to the command that runs
-/// in the session, options included (`ssj connect host ls -l`).
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let words = std::iter::once("ssj".to_owned()).chain(args);
-    let cli = match crate::options::command()
-        .try_get_matches_from(words)
-        .and_then(|matches| Cli::from_arg_matches(&matches))
-    {
-        Ok(cli) => cli,
-        Err(error) if error.use_stderr() => {
-            return Err(error.render().to_string().trim_end().to_owned());
-        }
+/// Options of `ssh` that `ssj` does not take, with what they are for.
+pub const NOT_TAKEN: [(char, &str); 16] = [
+    ('L', "port forwarding"),
+    ('R', "port forwarding"),
+    ('D', "port forwarding"),
+    ('W', "forwarding of stdio"),
+    ('w', "tunnel devices"),
+    ('g', "port forwarding"),
+    ('X', "X11 forwarding"),
+    ('Y', "X11 forwarding"),
+    ('N', "a connection without a command"),
+    ('f', "going to the background"),
+    ('M', "connection sharing"),
+    ('O', "connection sharing"),
+    ('s', "subsystems"),
+    ('G', "printing the configuration"),
+    ('Q', "queries"),
+    ('Z', "listing the keys"),
+];
+
+/// Turns a `clap` error into the message, or ends the program for help and version.
+fn clap_error(error: clap::Error) -> String {
+    if error.use_stderr() {
+        error.render().to_string().trim_end().to_owned()
+    } else {
         // help and version go to the output and end the program.
-        Err(error) => error.exit(),
-    };
+        error.exit()
+    }
+}
+
+/// The words of `ssj`, split as `ssh` splits them.
+struct Line {
+    /// The options, as `-xVALUE` and `--long=VALUE`.
+    options: Vec<String>,
+    destination: Option<String>,
+    /// The words of the command on the host.
+    command: Vec<String>,
+}
+
+/// Splits the words of `ssj` into the options, the destination, and the command, as `ssh` does:
+/// options may stand before and after the destination, and the command begins at the first word
+/// after the destination that is no option, or after a `--`. The options come back in the forms
+/// `-xVALUE` and `--long=VALUE`, so that a value that starts with a dash stays a value.
+fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String> {
+    let mut options = Vec::new();
+    let mut destination: Option<String> = None;
+    let mut i = 0;
+    while i < words.len() {
+        let word = &words[i];
+        i += 1;
+        if word == "--" {
+            if destination.is_none() {
+                destination = words.get(i).cloned();
+                i += 1;
+            }
+            return Ok(Line {
+                options,
+                destination,
+                command: words.get(i..).unwrap_or_default().to_vec(),
+            });
+        }
+        if !word.starts_with('-') || word == "-" {
+            if destination.is_some() {
+                return Ok(Line {
+                    options,
+                    destination,
+                    command: words[i - 1..].to_vec(),
+                });
+            }
+            destination = Some(word.clone());
+            continue;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or_default();
+            let takes_value = command
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some(name))
+                .is_some_and(|arg| arg.get_action().takes_values());
+            match words.get(i) {
+                Some(value) if takes_value && !long.contains('=') => {
+                    options.push(format!("--{name}={value}"));
+                    i += 1;
+                }
+                _ => options.push(word.clone()),
+            }
+            continue;
+        }
+        let cluster: Vec<char> = word[1..].chars().collect();
+        for (at, letter) in cluster.iter().enumerate() {
+            if let Some((_, what)) = NOT_TAKEN.iter().find(|(c, _)| c == letter) {
+                return Err(format!(
+                    "-{letter} ({what}) is not supported; use ssh for it"
+                ));
+            }
+            let takes_value = command
+                .get_arguments()
+                .find(|arg| arg.get_short() == Some(*letter))
+                .is_some_and(|arg| arg.get_action().takes_values());
+            if !takes_value {
+                options.push(format!("-{letter}"));
+                continue;
+            }
+            let rest: String = cluster[at + 1..].iter().collect();
+            let value = if rest.is_empty() {
+                let value = words
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| format!("-{letter} needs a value"))?;
+                i += 1;
+                value
+            } else {
+                rest
+            };
+            options.push(format!("-{letter}{value}"));
+            break;
+        }
+    }
+    Ok(Line {
+        options,
+        destination,
+        command: Vec::new(),
+    })
+}
+
+/// Parses the arguments of `ssj`, which follow the grammar of `ssh`: options, the destination,
+/// and the words of a command to run instead of the shell.
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let words: Vec<String> = args.into_iter().collect();
+    let command = crate::options::command();
+    let Line {
+        options,
+        destination,
+        command: remote,
+    } = split_line(&command, &words)?;
+    let mut line = vec!["ssj".to_owned()];
+    line.extend(options);
+    if let Some(destination) = destination {
+        line.push("--".to_owned());
+        line.push(destination);
+    }
+    let cli = command
+        .try_get_matches_from(line)
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .map_err(clap_error)?;
+    let mut args = Args::blank();
+    if !remote.is_empty() {
+        let command = remote.join(" ");
+        if command.trim().is_empty() {
+            return Err("the command is empty".to_owned());
+        }
+        if cli.connection.name.is_some() || cli.connection.auto_attach {
+            return Err(
+                "a command cannot be combined with --name or --auto-attach, since a session that \
+                 runs already would not run it"
+                    .to_owned(),
+            );
+        }
+        args.remote_command = Some(command);
+    }
+    cli.ssh.apply(&mut args);
+    cli.server.apply(&mut args);
+    cli.upload.apply(&mut args);
+    cli.session.apply(&mut args);
+    cli.connection.apply(&mut args)?;
+    let parsed = ssj_proto::destination::parse(&cli.destination)
+        .map_err(|e| format!("invalid destination {:?}: {e}", cli.destination))?;
+    (args.destination, args.ssh_port) = (parsed.target(), parsed.port);
+    cli.ssh_options.apply(&mut args)?;
+    Ok(args)
+}
+
+/// Whether the program runs under a name of `ssjs`.
+pub fn is_sessions_name(name: &str) -> bool {
+    matches!(name, "ssjs" | "ssj-sessions")
+}
+
+/// Parses the arguments of `ssjs`: a command for the sessions of a host.
+pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let words = std::iter::once("ssjs".to_owned()).chain(args);
+    let cli = crate::options::sessions_command()
+        .try_get_matches_from(words)
+        .and_then(|matches| SessionsCli::from_arg_matches(&matches))
+        .map_err(clap_error)?;
     let mut args = Args::blank();
     let Some(line) = cli.command else {
         args.command = Command::Complete {
@@ -299,40 +481,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         return Ok(args);
     };
     let destination = match line {
-        CommandLine::Connect {
-            ssh,
-            server,
-            upload,
-            session,
-            connection,
-            line,
-        } => {
-            let (destination, mut remote) = line.split_first().expect("a required destination");
-            // a `--` right after the destination is dropped: `ssj connect host -- ls -l`
-            if remote.first().is_some_and(|word| word == "--") {
-                remote = &remote[1..];
-            }
-            if !remote.is_empty() {
-                let command = remote.join(" ");
-                if command.trim().is_empty() {
-                    return Err("the command is empty".to_owned());
-                }
-                if connection.name.is_some() || connection.auto_attach {
-                    return Err(
-                        "a command cannot be combined with --name or --auto-attach, since \
-                                a session that runs already would not run it"
-                            .to_owned(),
-                    );
-                }
-                args.remote_command = Some(command);
-            }
-            ssh.apply(&mut args);
-            server.apply(&mut args);
-            upload.apply(&mut args);
-            session.apply(&mut args);
-            connection.apply(&mut args)?;
-            Some(destination.clone())
-        }
         CommandLine::List {
             ssh,
             server,
@@ -400,13 +548,81 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             destination
         }
     };
-    // `ssj edit` alone is the editor for the local file.
+    // `ssjs edit` alone is the editor for the local file.
     if let Some(destination) = destination {
         let parsed = ssj_proto::destination::parse(&destination)
             .map_err(|e| format!("invalid destination {destination:?}: {e}"))?;
         (args.destination, args.ssh_port) = (parsed.target(), parsed.port);
     }
     Ok(args)
+}
+
+impl SshOptions {
+    /// Puts the options for `ssh` into `args`: `-l` and `-p` into the destination, the others as
+    /// words.
+    fn apply(self, args: &mut Args) -> Result<(), String> {
+        if let Some(user) = self.login {
+            args.destination = format!("{user}@{}", args.host());
+        }
+        // as with `ssh`, `-p` wins over the port of an `ssh://` destination.
+        if let Some(port) = self.port {
+            args.ssh_port = Some(port);
+        }
+        let mut words = Vec::new();
+        let mut jump = Vec::new();
+        let pair = |words: &mut Vec<String>, flag: &str, value: String| {
+            words.extend([flag.to_owned(), value]);
+        };
+        if let Some(file) = self.config_file {
+            let file = file.to_string_lossy().into_owned();
+            pair(&mut words, "-F", file.clone());
+            pair(&mut jump, "-F", file);
+        }
+        for (set, flag) in [(self.ipv4, "-4"), (self.ipv6, "-6")] {
+            if set {
+                words.push(flag.to_owned());
+                jump.push(flag.to_owned());
+            }
+        }
+        for (set, flag) in [
+            (self.ssh_compression, "-C"),
+            (self.gssapi, "-K"),
+            (self.no_gssapi, "-k"),
+            (self.no_x11, "-x"),
+            (self.syslog, "-y"),
+        ] {
+            if set {
+                words.push(flag.to_owned());
+            }
+        }
+        for (value, flag) in [
+            (self.bind_interface, "-B"),
+            (self.bind_address, "-b"),
+            (self.ciphers, "-c"),
+            (self.jump, "-J"),
+            (self.macs, "-m"),
+            (self.tag, "-P"),
+            (self.control_path, "-S"),
+            (
+                self.ssh_log_file.map(|p| p.to_string_lossy().into_owned()),
+                "-E",
+            ),
+            (self.pkcs11.map(|p| p.to_string_lossy().into_owned()), "-I"),
+        ] {
+            if let Some(value) = value {
+                pair(&mut words, flag, value);
+            }
+        }
+        for file in self.identity {
+            pair(&mut words, "-i", file.to_string_lossy().into_owned());
+        }
+        for option in self.option {
+            pair(&mut words, "-o", option);
+        }
+        (args.ssh_options, args.jump_options) = (words, jump);
+        args.null_input = self.null_input;
+        Ok(())
+    }
 }
 
 impl Ssh {
@@ -467,7 +683,7 @@ impl Session {
 impl Connection {
     fn apply(self, args: &mut Args) -> Result<(), String> {
         args.name = self.name;
-        args.tty = self.tty;
+        (args.tty, args.no_tty) = (self.tty, self.no_tty);
         if self.auto_attach || self.no_auto_attach {
             (args.auto_attach, args.explicit.auto_attach) = (self.auto_attach, true);
         }

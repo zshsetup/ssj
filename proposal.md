@@ -1,7 +1,8 @@
 # Proposal: UDP on the flaky leg of a ProxyJump, ssh as a drop-in, and forwarding
 
-Status: the relay (part 1) is implemented in 0.2.1 and described in the README and the specification; raw
-sessions and `ssj ssh` (part 2) and forwarding (part 3) are not implemented. Parts 1 and 2 were
+Status: the relay (part 1) is implemented in 0.2.1 and described in the README and the specification.
+The raw sessions and the command line of `ssh` (part 2) are implemented in 0.4.0, with the changes
+at the start of section 6. Forwarding (part 3) is not implemented. Parts 1 and 2 were
 written against 0.2.0 (protocol 2), part 3 against 0.3.1 (protocol 3). Protocol 3 went to the size
 of the terminal in pixels (0.3.0), so the raw sessions now take protocol 4.
 
@@ -211,6 +212,15 @@ terminal.
   0.4.0. The existing outage and latency benchmarks must show no change on the pty path.
 
 ## 6. `ssj ssh`: drop-in for ssh
+
+As implemented in 0.4.0, the shape differs from the plan below:
+
+- `ssj` itself takes the command line of `ssh` (`ssj host cmd`), so there is no `ssj ssh` and no
+  `ssj connect`. The commands for the sessions moved to `ssjs` (or `ssj-sessions`), the same
+  program under another name, which the release archive has as links.
+- An option of `ssh` that `ssj` does not take is an error that names what it is for, never an
+  `exec` of the real `ssh`. A host without the server is installed as before (`auto_install`).
+- The link `~/.local/bin/ssh` is made by hand (`ln -s`); there is no `dropin` command yet.
 
 ### Shape
 

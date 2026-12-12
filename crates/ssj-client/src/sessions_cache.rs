@@ -91,7 +91,7 @@ pub fn names(dir: &Path, host: Option<&str>) -> Vec<String> {
 }
 
 /// Like [`names`], and only of the sessions that had a client at the last refresh: the ones that
-/// `ssj detach` can act on.
+/// `ssjs detach` can act on.
 pub fn connected_names(dir: &Path, host: Option<&str>) -> Vec<String> {
     listed(dir, host, true)
 }

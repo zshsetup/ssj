@@ -393,7 +393,7 @@ impl Client {
         // a moment later, and `-v` tells both.
         let line = format!("[{what} {session} on {destination}]\r\n");
         // stderr, as `ssh` does for its own lines: the standard output carries only the output of
-        // the session, also into a pipe (`ssj connect host ls | xxd`). The flush keeps the order on
+        // the session, also into a pipe (`ssj host ls | xxd`). The flush keeps the order on
         // a terminal that both go to.
         let _ = self.io.output.flush().await;
         let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());

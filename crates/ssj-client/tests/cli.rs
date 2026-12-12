@@ -1,16 +1,19 @@
 use std::process::Command;
 
 use ssj_client::bootstrap::{remote_command, shell_quote};
-use ssj_client::cli::{Args, ServerPath, parse};
+use ssj_client::cli::{Args, ServerPath, parse, parse_sessions};
 
 fn args(list: &[&str]) -> Result<Args, String> {
     parse(list.iter().map(|s| s.to_string()))
 }
 
+fn ssjs(list: &[&str]) -> Result<Args, String> {
+    parse_sessions(list.iter().map(|s| s.to_string()))
+}
+
 #[test]
 fn destination_and_options_are_parsed() {
     let parsed = args(&[
-        "connect",
         "--port-range",
         "50000:50010",
         "--ssh-command",
@@ -23,18 +26,18 @@ fn destination_and_options_are_parsed() {
     assert_eq!(parsed.ssh_command, ["ssh", "-J", "jump"]);
     assert_eq!(parsed.server_args, ["--port-range", "50000:50010"]);
     assert_eq!(parsed.server_path, ServerPath::Default);
-    assert_eq!(args(&["connect", "host"]).unwrap().host(), "host");
+    assert_eq!(args(&["host"]).unwrap().host(), "host");
 }
 
 #[test]
 fn bad_command_lines_are_refused() {
     for bad in [
         vec![],
-        vec!["connect", "--bogus", "host"],
-        vec!["connect", "--ssh-command"],
-        vec!["connect", "--ssh-command", "  ", "host"],
-        vec!["connect", "host with space"],
-        vec!["connect", "--send-env", "A-B", "host"],
+        vec!["--bogus", "host"],
+        vec!["--ssh-command"],
+        vec!["--ssh-command", "  ", "host"],
+        vec!["host with space"],
+        vec!["--send-env", "A-B", "host"],
     ] {
         assert!(args(&bad).is_err(), "{bad:?}");
     }
@@ -43,7 +46,7 @@ fn bad_command_lines_are_refused() {
 // the destination is passed after `--`, but an option-like word must not get that far at all.
 #[test]
 fn destination_that_looks_like_an_option_is_refused() {
-    assert!(args(&["connect", "-oProxyCommand=touch /tmp/x"]).is_err());
+    assert!(args(&["-oProxyCommand=touch /tmp/x"]).is_err());
 }
 
 // whatever the user types for the server path or its arguments must reach the server
@@ -73,7 +76,6 @@ fn remote_command_survives_the_remote_shell_unchanged() {
     assert!(!std::path::Path::new("/tmp/ssj-injected").exists());
 
     let parsed = args(&[
-        "connect",
         "--server-path",
         "/opt/it's/ssj-server",
         "--server-arg",
@@ -103,13 +105,7 @@ fn default_command_runs_the_installed_file_or_reports_it_missing() {
             .output()
             .unwrap()
     };
-    let mut parsed = args(&[
-        "connect",
-        "--server-arg",
-        "a b; touch /tmp/ssj-injected",
-        "host",
-    ])
-    .unwrap();
+    let mut parsed = args(&["--server-arg", "a b; touch /tmp/ssj-injected", "host"]).unwrap();
     assert_eq!(parsed.server_path, ServerPath::Default);
 
     // nothing installed: a marker and a code that the client can tell apart from other failures.
@@ -143,11 +139,10 @@ fn default_command_runs_the_installed_file_or_reports_it_missing() {
 }
 
 #[test]
-fn subcommands_need_a_destination_after_them() {
+fn the_commands_of_ssjs_need_a_destination_after_them() {
     use ssj_client::cli::Command;
     let id = "abcdef012345".to_owned();
     let cases: Vec<(Vec<&str>, Command, &str)> = vec![
-        (vec!["connect", "host"], Command::Connect, "host"),
         (vec!["list", "me@host"], Command::List, "me@host"),
         (vec!["attach", "host"], Command::Attach(None), "host"),
         (
@@ -187,7 +182,7 @@ fn subcommands_need_a_destination_after_them() {
         (vec!["list", "host", "-v", "--json"], Command::List, "host"),
     ];
     for (words, command, destination) in cases {
-        let parsed = args(&words).unwrap_or_else(|e| panic!("{words:?}: {e}"));
+        let parsed = ssjs(&words).unwrap_or_else(|e| panic!("{words:?}: {e}"));
         assert_eq!(parsed.command, command, "{words:?}");
         assert_eq!(parsed.destination, destination, "{words:?}");
     }
@@ -202,42 +197,41 @@ fn subcommands_need_a_destination_after_them() {
         vec!["kill", "host", "a b"],
         vec!["attach", "a", "b", "id"],
     ] {
-        assert!(args(&bad).is_err(), "{bad:?}");
+        assert!(ssjs(&bad).is_err(), "{bad:?}");
     }
+    assert!(ssjs(&["connect", "host"]).is_err());
 }
 
 #[test]
 fn a_command_refuses_the_options_of_the_connection() {
-    let message = args(&["list", "--send-env=LC_THEME", "host"]).unwrap_err();
+    let message = ssjs(&["list", "--send-env=LC_THEME", "host"]).unwrap_err();
     assert!(message.contains("--send-env"), "{message}");
-    assert!(args(&["list", "--detach-key", "none", "host"]).is_err());
-    assert!(args(&["kill", "host", "--json"]).is_err());
-    assert!(args(&["list", "host", "--force"]).is_err());
+    assert!(ssjs(&["list", "--detach-key", "none", "host"]).is_err());
+    assert!(ssjs(&["kill", "host", "--json"]).is_err());
+    assert!(ssjs(&["list", "host", "--force"]).is_err());
     // the commands that read them
-    assert!(args(&["connect", "--send-env=LC_THEME", "host"]).is_ok());
-    assert!(args(&["attach", "--detach-key", "none", "host"]).is_ok());
-    assert!(args(&["kill", "--force", "host"]).is_ok());
+    assert!(args(&["--send-env=LC_THEME", "host"]).is_ok());
+    assert!(ssjs(&["attach", "--detach-key", "none", "host"]).is_ok());
+    assert!(ssjs(&["kill", "--force", "host"]).is_ok());
 }
 
 #[test]
-fn connect_reaches_any_host_and_edit_alone_is_the_local_editor() {
+fn ssj_reaches_any_host_and_edit_alone_is_the_local_editor() {
     use ssj_client::cli::Command;
 
-    let parsed = args(&["connect", "list"]).unwrap();
+    // the commands of `ssjs` are hosts for `ssj`.
+    let parsed = args(&["list"]).unwrap();
     assert_eq!(parsed.command, Command::Connect);
     assert_eq!(parsed.destination, "list");
-    let parsed = args(&["connect", "host", "ls", "-l"]).unwrap();
+    let parsed = args(&["host", "ls", "-l"]).unwrap();
     assert_eq!(parsed.command, Command::Connect);
     assert_eq!(parsed.destination, "host");
     assert_eq!(parsed.remote_command.as_deref(), Some("ls -l"));
-    // `ssj edit` alone is the editor, and `ssj connect edit` is the host
-    assert_eq!(args(&["edit"]).unwrap().command, Command::Edit);
-    let parsed = args(&["connect", "edit"]).unwrap();
-    assert_eq!(parsed.command, Command::Connect);
-    assert_eq!(parsed.destination, "edit");
-    assert_eq!(args(&["edit", "edit"]).unwrap().destination, "edit");
+    assert_eq!(ssjs(&["edit"]).unwrap().command, Command::Edit);
+    assert_eq!(ssjs(&["edit", "edit"]).unwrap().destination, "edit");
     // a destination is needed
-    assert!(args(&["connect"]).is_err());
+    assert!(args(&[]).is_err());
+    assert!(args(&["-v"]).is_err());
 }
 
 #[test]
@@ -263,35 +257,29 @@ fn the_transport_is_a_choice_with_a_default_and_a_file_setting() {
     use ssj_client::cli::Transport;
     use ssj_client::config::Config;
 
-    assert_eq!(
-        args(&["connect", "host"]).unwrap().transport,
-        Transport::Auto
-    );
+    assert_eq!(args(&["host"]).unwrap().transport, Transport::Auto);
     for (word, transport) in [
         ("auto", Transport::Auto),
         ("udp", Transport::Udp),
         ("stdio", Transport::Stdio),
     ] {
-        let parsed = args(&["connect", "--transport", word, "host"]).unwrap();
+        let parsed = args(&["--transport", word, "host"]).unwrap();
         assert_eq!(parsed.transport, transport);
         assert!(parsed.explicit.transport);
     }
     // the socket and TCP were transports of earlier versions.
     for bad in ["", "UDP", "quic", "ssh", "socket", "tcp"] {
-        assert!(
-            args(&["connect", "--transport", bad, "host"]).is_err(),
-            "{bad:?}"
-        );
+        assert!(args(&["--transport", bad, "host"]).is_err(), "{bad:?}");
     }
-    assert!(args(&["connect", "--transport"]).is_err());
-    assert!(args(&["connect", "--transport", "x", "host"]).is_err());
+    assert!(args(&["--transport"]).is_err());
+    assert!(args(&["--transport", "x", "host"]).is_err());
 
     // the file fills in what the command line leaves open.
     let config = Config::from_text("transport = \"stdio\"\n").unwrap();
-    let mut open = args(&["connect", "host"]).unwrap();
+    let mut open = args(&["host"]).unwrap();
     open.apply_config(&config);
     assert_eq!(open.transport, Transport::Stdio);
-    let mut set = args(&["connect", "--transport", "udp", "host"]).unwrap();
+    let mut set = args(&["--transport", "udp", "host"]).unwrap();
     set.apply_config(&config);
     assert_eq!(set.transport, Transport::Udp);
     assert!(Config::from_text("transport = \"x\"\n").is_err());
@@ -306,7 +294,7 @@ fn the_destination_gives_the_argument_for_ssh_and_its_port() {
         ("[2001:db8::1]:2200", "2001:db8::1", Some(2200)),
         ("tim@2001:db8::1", "tim@2001:db8::1", None),
     ] {
-        let parsed = args(&["connect", text]).unwrap();
+        let parsed = args(&[text]).unwrap();
         assert_eq!(parsed.destination, target, "{text}");
         assert_eq!(parsed.ssh_port, port, "{text}");
         assert_eq!(
@@ -316,40 +304,37 @@ fn the_destination_gives_the_argument_for_ssh_and_its_port() {
         );
     }
     // the host part is what DNS gets.
-    assert_eq!(args(&["connect", "tim@host:2222"]).unwrap().host(), "host");
-    assert_eq!(args(&["connect", "[::1]:22"]).unwrap().host(), "::1");
+    assert_eq!(args(&["tim@host:2222"]).unwrap().host(), "host");
+    assert_eq!(args(&["[::1]:22"]).unwrap().host(), "::1");
     // an option or a command in place of a destination.
     for bad in ["-oProxyCommand=id", "host;id", "a b", "$(id)", "host:0", ""] {
-        assert!(args(&["connect", bad]).is_err(), "{bad:?}");
+        assert!(args(&[bad]).is_err(), "{bad:?}");
     }
     // an option is no destination even after the other arguments.
-    assert!(args(&["connect", "--", "-x"]).is_err());
+    assert!(args(&["--", "-x"]).is_err());
 }
 
 #[test]
 fn a_name_and_auto_attach_are_settings_with_flags_and_a_file_key() {
     use ssj_client::config::Config;
 
-    let plain = args(&["connect", "host"]).unwrap();
+    let plain = args(&["host"]).unwrap();
     assert!(plain.name.is_none() && !plain.auto_attach);
-    let named = args(&["connect", "--name", "work", "host"]).unwrap();
+    let named = args(&["--name", "work", "host"]).unwrap();
     assert_eq!(named.name.as_ref().map(|n| n.as_str()), Some("work"));
     for bad in ["", "-x", "a b", "a/b", &"n".repeat(33)] {
-        assert!(
-            args(&["connect", "--name", bad, "host"]).is_err(),
-            "{bad:?}"
-        );
+        assert!(args(&["--name", bad, "host"]).is_err(), "{bad:?}");
     }
-    assert!(args(&["connect", "--name"]).is_err());
+    assert!(args(&["--name"]).is_err());
 
     let config = Config::from_text("auto_attach = true\n").unwrap();
-    let mut open = args(&["connect", "host"]).unwrap();
+    let mut open = args(&["host"]).unwrap();
     open.apply_config(&config);
     assert!(open.auto_attach);
-    let mut off = args(&["connect", "--no-auto-attach", "host"]).unwrap();
+    let mut off = args(&["--no-auto-attach", "host"]).unwrap();
     off.apply_config(&config);
     assert!(!off.auto_attach);
-    let mut on = args(&["connect", "--auto-attach", "host"]).unwrap();
+    let mut on = args(&["--auto-attach", "host"]).unwrap();
     on.apply_config(&Config::default());
     assert!(on.auto_attach);
     assert!(Config::from_text("auto_attach = \"yes\"\n").is_err());
@@ -360,19 +345,17 @@ fn congestion_is_a_flag_and_a_file_key() {
     use ssj_client::config::Config;
     use ssj_net::Congestion;
 
-    assert_eq!(args(&["connect", "host"]).unwrap().congestion, None);
+    assert_eq!(args(&["host"]).unwrap().congestion, None);
     assert_eq!(
-        args(&["connect", "--congestion", "cubic", "host"])
-            .unwrap()
-            .congestion,
+        args(&["--congestion", "cubic", "host"]).unwrap().congestion,
         Some(Congestion::Cubic)
     );
-    assert!(args(&["connect", "--congestion", "reno", "host"]).is_err());
+    assert!(args(&["--congestion", "reno", "host"]).is_err());
     let config = Config::from_text("congestion = \"cubic\"\n").unwrap();
-    let mut from_file = args(&["connect", "host"]).unwrap();
+    let mut from_file = args(&["host"]).unwrap();
     from_file.apply_config(&config);
     assert_eq!(from_file.congestion, Some(Congestion::Cubic));
-    let mut flag_wins = args(&["connect", "--congestion", "bbr", "host"]).unwrap();
+    let mut flag_wins = args(&["--congestion", "bbr", "host"]).unwrap();
     flag_wins.apply_config(&config);
     assert_eq!(flag_wins.congestion, Some(Congestion::Bbr));
     assert!(Config::from_text("congestion = \"reno\"\n").is_err());
@@ -382,18 +365,14 @@ fn congestion_is_a_flag_and_a_file_key() {
 fn agent_forwarding_is_off_unless_the_flag_or_the_file_turns_it_on() {
     use ssj_client::config::Config;
 
-    assert!(!args(&["connect", "host"]).unwrap().forward_agent);
-    assert!(args(&["connect", "-A", "host"]).unwrap().forward_agent);
-    assert!(
-        args(&["connect", "--forward-agent", "host"])
-            .unwrap()
-            .forward_agent
-    );
+    assert!(!args(&["host"]).unwrap().forward_agent);
+    assert!(args(&["-A", "host"]).unwrap().forward_agent);
+    assert!(args(&["--forward-agent", "host"]).unwrap().forward_agent);
     let config = Config::from_text("forward_agent = true\n").unwrap();
-    let mut from_file = args(&["connect", "host"]).unwrap();
+    let mut from_file = args(&["host"]).unwrap();
     from_file.apply_config(&config);
     assert!(from_file.forward_agent);
-    let mut off = args(&["connect", "--no-forward-agent", "host"]).unwrap();
+    let mut off = args(&["--no-forward-agent", "host"]).unwrap();
     off.apply_config(&config);
     assert!(!off.forward_agent);
     assert!(Config::from_text("forward_agent = \"yes\"\n").is_err());
@@ -403,26 +382,26 @@ fn agent_forwarding_is_off_unless_the_flag_or_the_file_turns_it_on() {
 fn the_flags_of_the_listing_and_the_completion() {
     use ssj_client::cli::Command;
 
-    let json = args(&["list", "--json", "host"]).unwrap();
+    let json = ssjs(&["list", "--json", "host"]).unwrap();
     assert!(json.json && json.command == Command::List);
-    assert!(!args(&["list", "host"]).unwrap().json);
+    assert!(!ssjs(&["list", "host"]).unwrap().json);
     // the completion needs no destination, and takes a host or none.
     assert_eq!(
-        args(&["--complete"]).unwrap().command,
+        ssjs(&["--complete"]).unwrap().command,
         Command::Complete {
             host: None,
             connected: false
         }
     );
     assert_eq!(
-        args(&["--complete", "me@host"]).unwrap().command,
+        ssjs(&["--complete", "me@host"]).unwrap().command,
         Command::Complete {
             host: Some("me@host".to_owned()),
             connected: false
         }
     );
     assert_eq!(
-        args(&["--complete", "me@host", "--connected"])
+        ssjs(&["--complete", "me@host", "--connected"])
             .unwrap()
             .command,
         Command::Complete {
@@ -430,17 +409,17 @@ fn the_flags_of_the_listing_and_the_completion() {
             connected: true
         }
     );
-    assert!(args(&["list", "--batch", "host"]).unwrap().batch);
+    assert!(ssjs(&["list", "--batch", "host"]).unwrap().batch);
     // an option given twice: the last one counts, and the lists collect.
     assert_eq!(
-        args(&["connect", "--udp-host", "a", "--udp-host", "b", "h"])
+        args(&["--udp-host", "a", "--udp-host", "b", "h"])
             .unwrap()
             .udp_host
             .as_deref(),
         Some("b")
     );
     assert_eq!(
-        args(&["connect", "--server-arg", "--x", "--server-arg", "y", "h"])
+        args(&["--server-arg", "--x", "--server-arg", "y", "h"])
             .unwrap()
             .server_args,
         ["--x", "y"]
@@ -452,24 +431,19 @@ fn local_echo_is_off_unless_the_flag_or_the_file_turns_it_on() {
     use ssj_client::cli::LocalEcho;
     use ssj_client::config::Config;
 
+    assert_eq!(args(&["host"]).unwrap().local_echo, LocalEcho::Off);
     assert_eq!(
-        args(&["connect", "host"]).unwrap().local_echo,
-        LocalEcho::Off
-    );
-    assert_eq!(
-        args(&["connect", "--local-echo", "auto", "host"])
-            .unwrap()
-            .local_echo,
+        args(&["--local-echo", "auto", "host"]).unwrap().local_echo,
         LocalEcho::Auto
     );
-    assert!(args(&["connect", "--local-echo", "on", "host"]).is_err());
-    assert!(args(&["connect", "--local-echo", "", "host"]).is_err());
+    assert!(args(&["--local-echo", "on", "host"]).is_err());
+    assert!(args(&["--local-echo", "", "host"]).is_err());
 
     let config = Config::from_text("local_echo = \"auto\"\n").unwrap();
-    let mut open = args(&["connect", "host"]).unwrap();
+    let mut open = args(&["host"]).unwrap();
     open.apply_config(&config);
     assert_eq!(open.local_echo, LocalEcho::Auto);
-    let mut off = args(&["connect", "--local-echo", "off", "host"]).unwrap();
+    let mut off = args(&["--local-echo", "off", "host"]).unwrap();
     off.apply_config(&config);
     assert_eq!(off.local_echo, LocalEcho::Off);
     assert!(Config::from_text("local_echo = \"yes\"\n").is_err());
@@ -477,181 +451,185 @@ fn local_echo_is_off_unless_the_flag_or_the_file_turns_it_on() {
 
 #[test]
 fn a_flag_and_its_counterpart_override_each_other() {
+    assert!(args(&["--auto-attach", "h"]).unwrap().auto_attach);
     assert!(
-        args(&["connect", "--auto-attach", "h"])
+        !args(&["--auto-attach", "--no-auto-attach", "h"])
             .unwrap()
             .auto_attach
     );
-    assert!(
-        !args(&["connect", "--auto-attach", "--no-auto-attach", "h"])
-            .unwrap()
-            .auto_attach
-    );
-    assert!(
-        args(&["connect", "--install", "h"]).is_ok()
-            && args(&["connect", "--no-install", "h"]).is_ok()
-    );
+    assert!(args(&["--install", "h"]).is_ok() && args(&["--no-install", "h"]).is_ok());
 }
 
 #[test]
 fn verbose_counts_up_to_three_and_the_log_file_is_a_path() {
-    assert_eq!(args(&["connect", "h"]).unwrap().verbose, 0);
-    assert_eq!(args(&["connect", "-v", "h"]).unwrap().verbose, 1);
-    assert_eq!(args(&["connect", "-vv", "h"]).unwrap().verbose, 2);
-    assert_eq!(
-        args(&["connect", "-v", "-v", "-v", "h"]).unwrap().verbose,
-        3
-    );
-    assert_eq!(args(&["connect", "-vvvvv", "h"]).unwrap().verbose, 3);
-    assert_eq!(args(&["connect", "--verbose", "h"]).unwrap().verbose, 1);
-    let with_file = args(&["connect", "--log-file", "/tmp/ssj.log", "h"]).unwrap();
+    assert_eq!(args(&["h"]).unwrap().verbose, 0);
+    assert_eq!(args(&["-v", "h"]).unwrap().verbose, 1);
+    assert_eq!(args(&["-vv", "h"]).unwrap().verbose, 2);
+    assert_eq!(args(&["-v", "-v", "-v", "h"]).unwrap().verbose, 3);
+    assert_eq!(args(&["-vvvvv", "h"]).unwrap().verbose, 3);
+    assert_eq!(args(&["--verbose", "h"]).unwrap().verbose, 1);
+    let with_file = args(&["--log-file", "/tmp/ssj.log", "h"]).unwrap();
     assert_eq!(
         with_file.log_file.as_deref(),
         Some(std::path::Path::new("/tmp/ssj.log"))
     );
-    assert!(args(&["connect", "--log-file"]).is_err());
+    assert!(args(&["--log-file"]).is_err());
 }
 
 #[test]
 fn edit_alone_is_the_local_editor_and_with_a_host_the_remote_one() {
     use ssj_client::cli::Command;
-    let local = args(&["edit"]).unwrap();
+    let local = ssjs(&["edit"]).unwrap();
     assert_eq!(
         (local.command, local.destination.as_str()),
         (Command::Edit, "")
     );
-    let remote = args(&["edit", "me@host:2222"]).unwrap();
+    let remote = ssjs(&["edit", "me@host:2222"]).unwrap();
     assert_eq!(remote.command, Command::Edit);
     assert_eq!(
         (remote.destination.as_str(), remote.ssh_port),
         ("me@host", Some(2222))
     );
-    assert!(args(&["edit", "a", "b"]).is_err());
+    assert!(ssjs(&["edit", "a", "b"]).is_err());
 }
 
 #[test]
 fn a_command_after_the_destination_runs_in_the_session_as_with_ssh() {
-    use ssj_client::cli::Command;
-    let cases: Vec<(Vec<&str>, Command, &str, Option<&str>)> = vec![
-        (vec!["connect", "host"], Command::Connect, "host", None),
+    let cases: Vec<(Vec<&str>, &str, Option<&str>)> = vec![
+        (vec!["host"], "host", None),
+        (vec!["host", "ls"], "host", Some("ls")),
         (
-            vec!["connect", "host", "ls"],
-            Command::Connect,
-            "host",
-            Some("ls"),
-        ),
-        (
-            vec!["connect", "host", "echo", "hi", "there"],
-            Command::Connect,
+            vec!["host", "echo", "hi", "there"],
             "host",
             Some("echo hi there"),
         ),
-        // as with `ssh`, everything after the destination is the command, options included.
+        // the command begins at its first word, and its options are its own.
+        (vec!["host", "ls", "-l"], "host", Some("ls -l")),
         (
-            vec!["connect", "host", "ls", "-l"],
-            Command::Connect,
-            "host",
-            Some("ls -l"),
-        ),
-        (
-            vec!["connect", "--local-echo", "auto", "host", "make", "-j4"],
-            Command::Connect,
+            vec!["--local-echo", "auto", "host", "make", "-j4"],
             "host",
             Some("make -j4"),
         ),
+        (vec!["a", "b", "--", "ls"], "a", Some("b -- ls")),
+        // options between the destination and the command are options, as with `ssh`.
+        (vec!["host", "--name", "x"], "host", None),
+        (vec!["host", "-v", "ls", "-v"], "host", Some("ls -v")),
+        // a `--` ends the options, before or after the destination.
+        (vec!["host", "--", "ls", "-l"], "host", Some("ls -l")),
+        (vec!["host", "--", "--install"], "host", Some("--install")),
+        (vec!["--", "host", "-v"], "host", Some("-v")),
         (
-            vec!["connect", "host", "--name", "x"],
-            Command::Connect,
-            "host",
-            Some("--name x"),
-        ),
-        (
-            vec!["connect", "a", "b", "--", "ls"],
-            Command::Connect,
-            "a",
-            Some("b -- ls"),
-        ),
-        // the commands of ssj keep their options after the destination.
-        (vec!["list", "host", "--json"], Command::List, "host", None),
-        // the `--` is optional, and options of ssj stay in front.
-        (
-            vec!["connect", "host", "--", "ls", "-l"],
-            Command::Connect,
-            "host",
-            Some("ls -l"),
-        ),
-        (
-            vec![
-                "connect",
-                "--local-echo",
-                "auto",
-                "host",
-                "--",
-                "make",
-                "-j4",
-            ],
-            Command::Connect,
-            "host",
-            Some("make -j4"),
-        ),
-        (
-            vec!["connect", "me@host:2222", "--", "uptime"],
-            Command::Connect,
+            vec!["me@host:2222", "--", "uptime"],
             "me@host",
             Some("uptime"),
         ),
         // a shell command in one word is passed as it is.
         (
-            vec!["connect", "host", "--", "cd /tmp && ls | wc -l"],
-            Command::Connect,
+            vec!["host", "--", "cd /tmp && ls | wc -l"],
             "host",
             Some("cd /tmp && ls | wc -l"),
         ),
-        // an option of ssj after the destination is for the host as well.
-        (
-            vec!["connect", "host", "--install"],
-            Command::Connect,
-            "host",
-            Some("--install"),
-        ),
-        // a `--` before the destination ends the options.
-        (vec!["connect", "--", "ls"], Command::Connect, "ls", None),
-        // a command word is a command.
-        (vec!["attach", "ls"], Command::Attach(None), "ls", None),
-        (vec!["list", "ls"], Command::List, "ls", None),
     ];
-    for (words, command, destination, remote) in cases {
+    for (words, destination, remote) in cases {
         let parsed = args(&words).unwrap_or_else(|e| panic!("{words:?}: {e}"));
-        assert_eq!(parsed.command, command, "{words:?}");
         assert_eq!(parsed.destination, destination, "{words:?}");
         assert_eq!(parsed.remote_command.as_deref(), remote, "{words:?}");
     }
+    assert!(args(&["host", "--name", "x"]).unwrap().name.is_some());
+    assert_eq!(args(&["host", "-v", "ls", "-v"]).unwrap().verbose, 1);
     for bad in [
-        // a command of ssj runs nothing on the host.
-        vec!["list", "host", "--", "ls"],
         // an empty command
-        vec!["connect", "host", "--", ""],
-        vec!["connect", "host", "--", " "],
-        // an existing session would not run it (the options come before the destination).
-        vec!["connect", "--name", "work", "host", "--", "ls"],
-        vec!["connect", "--auto-attach", "host", "ls"],
+        vec!["host", "--", ""],
+        vec!["host", "--", " "],
+        // an existing session would not run it.
+        vec!["--name", "work", "host", "--", "ls"],
+        vec!["--auto-attach", "host", "ls"],
+        vec!["host", "--name", "work", "ls"],
     ] {
         assert!(args(&bad).is_err(), "{bad:?}");
     }
+    // the commands of `ssjs` run nothing on the host.
+    assert!(ssjs(&["list", "host", "--", "ls"]).is_err());
+}
+
+#[test]
+fn the_options_of_ssh_go_to_ssh_and_the_jump_host_gets_its_share() {
+    let parsed = args(&[
+        "-4Ci",
+        "key one",
+        "-o",
+        "ServerAliveInterval=5",
+        "-oUser=x",
+        "-J",
+        "jump",
+        "-F",
+        "cfg",
+        "host",
+        "-i",
+        "-key",
+    ])
+    .unwrap();
+    assert_eq!(
+        parsed.ssh_options,
+        [
+            "-F",
+            "cfg",
+            "-4",
+            "-C",
+            "-J",
+            "jump",
+            "-i",
+            "key one",
+            "-i",
+            "-key",
+            "-o",
+            "ServerAliveInterval=5",
+            "-o",
+            "User=x"
+        ]
+    );
+    assert_eq!(parsed.jump_options, ["-F", "cfg", "-4"]);
+    assert_eq!(parsed.remote_command, None);
+    // `-l` and `-p` go into the destination, and win over what it says.
+    let parsed = args(&["-l", "me", "-p", "2222", "other@host:22"]).unwrap();
+    assert_eq!(
+        (parsed.destination.as_str(), parsed.ssh_port),
+        ("me@host", Some(2222))
+    );
+    assert!(args(&["-n", "host"]).unwrap().null_input);
+    assert!(args(&["-e", "none", "host"]).is_ok());
+    assert!(args(&["-e", "~", "host"]).is_err());
+    let parsed = args(&["-tt", "-a", "host"]).unwrap();
+    assert_eq!(parsed.tty, 2);
+    assert!(!parsed.forward_agent);
+    assert!(args(&["-T", "host"]).unwrap().no_tty);
+}
+
+#[test]
+fn an_option_of_ssh_that_ssj_does_not_take_says_what_it_is_for() {
+    for (words, what) in [
+        (
+            vec!["-L", "8080:localhost:80", "host"],
+            "-L (port forwarding)",
+        ),
+        (
+            vec!["-NfR", "9000:x:1", "host"],
+            "-N (a connection without a command)",
+        ),
+        (vec!["host", "-W", "a:1"], "-W (forwarding of stdio)"),
+        (vec!["-4X", "host"], "-X (X11 forwarding)"),
+    ] {
+        let message = args(&words).unwrap_err();
+        assert!(message.contains(what), "{words:?}: {message}");
+    }
+    // a word of the command is not an option of ssh.
+    assert!(args(&["host", "ssh", "-L", "1:a:2", "other"]).is_ok());
 }
 
 #[test]
 fn send_env_is_kept_for_the_session_to_add_to_the_patterns_of_ssh() {
-    let parsed = args(&[
-        "connect",
-        "--send-env",
-        "LC_THEME",
-        "--send-env",
-        "EDITOR",
-        "host",
-    ])
-    .unwrap();
+    let parsed = args(&["--send-env", "LC_THEME", "--send-env", "EDITOR", "host"]).unwrap();
     assert_eq!(parsed.send_env_add, ["LC_THEME", "EDITOR"]);
     assert!(parsed.send_env.patterns().is_empty());
-    assert!(args(&["connect", "--send-env", "A-B", "host"]).is_err());
+    assert!(args(&["--send-env", "A-B", "host"]).is_err());
 }

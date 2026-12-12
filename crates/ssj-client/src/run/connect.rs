@@ -132,7 +132,7 @@ async fn start_or_install(
         Err(StartError::Choose(sessions)) => {
             choose_and_start(args, fingerprint, prestart, sessions, reuse).await
         }
-        // only an explicit `ssj attach` has to find a session; `--name` and `--auto-attach` start
+        // only an explicit `ssjs attach` has to find a session; `--name` and `--auto-attach` start
         // one when there is none, and so may install the server.
         Err(StartError::Missing) if extra.first().is_some_and(|word| word == "--attach") => {
             Err(format!(
@@ -466,7 +466,7 @@ const PROXY_COMMAND_VAR: &str = "SSJ_PROXY_COMMAND";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProxyPolicy {
     /// The session runs on the `ssh` of the login, and a lost connection is not made again: the
-    /// client ends, the session keeps running, and `ssj attach` joins it (the default).
+    /// client ends, the session keeps running, and `ssjs attach` joins it (the default).
     Once,
     /// An error, and the login is ended.
     Refuse,
@@ -755,10 +755,10 @@ pub(super) async fn connect_session(
             }
         };
 
-    // the server says the name: it is not only the one the user typed (`ssj attach host` joins a
+    // the server says the name: it is not only the one the user typed (`ssjs attach host` joins a
     // session whose name the user may not remember).
     let session_name = connect.name.as_ref().map(|name| name.as_str().to_owned());
-    // what `ssj attach` needs to join this session again after a connection that is not made again.
+    // what `ssjs attach` needs to join this session again after a connection that is not made again.
     let rejoin = session_name
         .clone()
         .unwrap_or_else(|| connect.id.as_str().to_owned());
@@ -774,7 +774,7 @@ pub(super) async fn connect_session(
             return 1;
         }
     };
-    // with the output in a pipe or a file (`ssj connect host ls | xxd`), only the output of the
+    // with the output in a pipe or a file (`ssj host ls | xxd`), only the output of the
     // session goes there: the status goes to stderr as a line, and there is no local echo.
     let terminal_out = raw.is_some() && std::io::IsTerminal::is_terminal(&std::io::stdout());
     let status: Box<dyn Status> = if terminal_out {
@@ -793,7 +793,11 @@ pub(super) async fn connect_session(
         });
     }
     let io = Io {
-        input: Box::new(tokio::io::stdin()),
+        input: if args.null_input {
+            Box::new(tokio::io::empty())
+        } else {
+            Box::new(tokio::io::stdin())
+        },
         output: Box::new(tokio::io::stdout()),
         errors: Box::new(tokio::io::stderr()),
         size: window_size(),
@@ -852,7 +856,7 @@ pub(super) async fn connect_session(
             say(
                 &args,
                 &format!(
-                    "[detached from session; it keeps running: ssj attach {}{port}]",
+                    "[detached from session; it keeps running: ssjs attach {}{port}]",
                     args.destination
                 ),
             );
@@ -865,7 +869,7 @@ pub(super) async fn connect_session(
                 &args,
                 &format!(
                     "[connection lost; the session keeps running, and the ProxyCommand runs again \
-                     with: ssj attach {}{port} {rejoin}]",
+                     with: ssjs attach {}{port} {rejoin}]",
                     args.destination
                 ),
             );
