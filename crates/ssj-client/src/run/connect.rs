@@ -38,6 +38,18 @@ fn agent_socket(forward: bool, socket: Option<OsString>) -> Option<PathBuf> {
         .filter(|path| forward && path.is_absolute())
 }
 
+/// Whether the agent is forwarded, and the socket of the agent that is. `-A` and `-a` decide
+/// alone; without them `ForwardAgent` of `ssh` (also as `-o`) or `forward_agent` of
+/// `client.toml` turns it on, and a socket that `ForwardAgent` names replaces `SSH_AUTH_SOCK`.
+fn agent_wanted(args: &Args, ssh: Option<&SshConfig>) -> (bool, Option<OsString>) {
+    let from_ssh = ssh.filter(|config| config.forward_agent && !args.explicit.forward_agent);
+    let socket = match from_ssh.and_then(|config| config.agent_socket.as_deref()) {
+        Some(named) => crate::tunnel::named_agent_socket(named, |name| std::env::var_os(name)),
+        None => std::env::var_os("SSH_AUTH_SOCK"),
+    };
+    (args.forward_agent || from_ssh.is_some(), socket)
+}
+
 /// Selected variables of the local environment, see [`send_patterns`].
 fn local_env(args: &Args, ssh: Option<&SshConfig>) -> Result<Env, String> {
     // a real answer has the host name; without one there are no patterns of ssh, which is not the
@@ -687,8 +699,9 @@ pub(super) async fn connect_session(
             ssh.as_ref().is_some_and(|c| c.jump)
         );
         let env = local_env(&args, ssh.as_ref())?;
-        let agent = agent_socket(args.forward_agent, std::env::var_os("SSH_AUTH_SOCK"));
-        if args.forward_agent && agent.is_none() {
+        let (forward, socket) = agent_wanted(&args, ssh.as_ref());
+        let agent = agent_socket(forward, socket);
+        if forward && agent.is_none() {
             // the connection goes on, as the shell is useful without the agent
             say(
                 &args,

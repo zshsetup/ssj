@@ -75,8 +75,11 @@ pub struct SshConfig {
     /// The user and the port that `ssh` would use for the destination.
     pub user: Option<String>,
     pub port: Option<u16>,
-    /// `ForwardAgent yes`: `ssh` offers the agent to the host.
+    /// `ForwardAgent` other than `no`: `ssh` offers an agent to the host.
     pub forward_agent: bool,
+    /// The socket of that agent when `ForwardAgent` names one, as a path or as `$VARIABLE`;
+    /// `None` for `yes`, which is `SSH_AUTH_SOCK`.
+    pub agent_socket: Option<String>,
     /// The patterns of `SendEnv`: `ssh` sends these variables to the host, and `ssj` sends them as
     /// well. A pattern that `ssj` would not take is left out.
     pub send_env: Vec<String>,
@@ -112,7 +115,10 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 out.user = Some(value.to_owned());
             }
             "port" if out.port.is_none() => out.port = value.parse().ok(),
-            "forwardagent" => out.forward_agent = value == "yes",
+            "forwardagent" => {
+                out.forward_agent = value != "no";
+                out.agent_socket = (value != "no" && value != "yes").then(|| value.to_owned());
+            }
             "sendenv" if ssj_proto::EnvFilter::new(vec![value.to_owned()]).is_ok() => {
                 out.send_env.push(value.to_owned());
             }
@@ -120,6 +126,23 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
         }
     }
     out
+}
+
+/// Resolves the socket that `ForwardAgent` names, as `ssh` does: `$NAME` is the variable of that
+/// name, and `~/` the home directory. `None` if the variable is not set.
+pub fn named_agent_socket(
+    named: &str,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    if let Some(name) = named.strip_prefix('$') {
+        return var(name);
+    }
+    if let Some(rest) = named.strip_prefix("~/") {
+        let mut home = std::path::PathBuf::from(var("HOME")?);
+        home.push(rest);
+        return Some(home.into_os_string());
+    }
+    Some(named.into())
 }
 
 /// Whether the configuration of `ssh` goes through a jump host or a proxy command.

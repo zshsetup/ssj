@@ -88,3 +88,42 @@ fn the_jump_hosts_user_port_and_agent_are_taken_from_the_ssh_configuration() {
     assert!(command.proxy_jump.is_empty());
     assert_eq!(parse_ssh_config("port x\n").port, None);
 }
+
+#[test]
+fn forward_agent_may_name_the_socket_of_the_agent() {
+    use ssj_client::tunnel::named_agent_socket;
+    use std::ffi::OsString;
+    for (line, forward, socket) in [
+        ("forwardagent yes\n", true, None),
+        ("forwardagent no\n", false, None),
+        (
+            "forwardagent /run/agent.sock\n",
+            true,
+            Some("/run/agent.sock"),
+        ),
+        ("forwardagent $FW_SOCK\n", true, Some("$FW_SOCK")),
+    ] {
+        let config = parse_ssh_config(line);
+        assert_eq!(config.forward_agent, forward, "{line:?}");
+        assert_eq!(config.agent_socket.as_deref(), socket, "{line:?}");
+    }
+    let var = |name: &str| match name {
+        "FW_SOCK" => Some(OsString::from("/tmp/fw.sock")),
+        "HOME" => Some(OsString::from("/home/me")),
+        _ => None,
+    };
+    assert_eq!(
+        named_agent_socket("$FW_SOCK", var),
+        Some("/tmp/fw.sock".into())
+    );
+    assert_eq!(
+        named_agent_socket("~/a.sock", var),
+        Some("/home/me/a.sock".into())
+    );
+    assert_eq!(
+        named_agent_socket("/run/a.sock", var),
+        Some("/run/a.sock".into())
+    );
+    // an unset variable names no agent.
+    assert_eq!(named_agent_socket("$UNSET", var), None);
+}

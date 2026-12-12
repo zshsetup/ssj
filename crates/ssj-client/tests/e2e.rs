@@ -2689,6 +2689,50 @@ fn the_shell_keeps_the_connection_of_the_login_and_nothing_else_of_it() {
 }
 
 #[test]
+fn forward_agent_of_ssh_forwards_the_agent_that_it_names() {
+    // an agent on a socket of its own, which only `ForwardAgent $FW_SOCK` names.
+    let dir = std::env::temp_dir().join(format!("ssjt-agent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("agent.sock");
+    let started = Command::new("ssh-agent")
+        .arg("-a")
+        .arg(&socket)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let pid = text(&started.stdout)
+        .split("SSH_AGENT_PID=")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .map(str::to_owned)
+        .unwrap();
+    // `ssh -G` names the agent by a variable, as `-o ForwardAgent='$FW_SOCK'` or the config does.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = -G ] && {{ echo 'hostname localhost'; \
+         echo 'forwardagent $FW_SOCK'; exit 0; }}; done\n{}",
+        FAKE_SSH.trim_start_matches("#!/bin/sh\n")
+    ));
+    let reaches = |extra: &[&str]| {
+        let mut words = extra.to_vec();
+        words.push("ssh-add -l >/dev/null 2>&1; echo $?");
+        let output = raw_command(&ssh, &words)
+            .env_remove("SSH_AUTH_SOCK")
+            .env("FW_SOCK", &socket)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        text(&output.stdout).trim().to_owned()
+    };
+    // 1 is an agent without keys, 2 no agent at all.
+    assert_eq!(reaches(&[]), "1");
+    assert_eq!(reaches(&["-a"]), "2");
+    let _ = Command::new("kill").arg(&pid).status();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn n_gives_the_command_an_empty_input() {
     // the input stays open, and only `-n` lets `wc` see an end.
     let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])
