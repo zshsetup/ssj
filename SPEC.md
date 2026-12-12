@@ -421,8 +421,9 @@ has no side effects. So for such a host the session runs on the `ssh` of the log
 The destination is `[user@]host[:port]` or `ssh://[user@]host[:port]`, with IPv6 addresses in
 brackets (`[2001:db8::1]:22`) or bare (`2001:db8::1`, without a port). The text goes to `ssh` and
 to DNS, so only the characters of names and addresses are accepted (letters, digits, `.`, `_`,
-`-`, and for the user `+`), and never a leading `-` or `.`. The client gives `ssh` the user and
-host, and the port as `-p`.
+`-`, and for the user `+` and `:`), and never a leading `-` or `.`. The `:` lets a user carry the
+style of BSD authentication (`user:skey@host`), which `ssh` passes on to the server; it cannot
+lead. The client gives `ssh` the user and host, and the port as `-p`.
 
 The address of the server for UDP is, in this order: `--udp-host`; the `HostName` that `ssh -G`
 reports for the destination (the destination may be an alias from the `ssh` configuration);

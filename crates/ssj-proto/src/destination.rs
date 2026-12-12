@@ -143,10 +143,11 @@ fn word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
 }
 
+/// A user name, with the `:style` of BSD authentication after it, as `ssh` passes it on.
 fn valid_user(user: &str) -> bool {
     (1..=MAX_USER).contains(&user.len())
-        && !user.starts_with(['-', '.'])
-        && user.bytes().all(|b| word_byte(b) || b == b'+')
+        && !user.starts_with(['-', '.', ':'])
+        && user.bytes().all(|b| word_byte(b) || matches!(b, b'+' | b':'))
 }
 
 /// A host name, an alias from the `ssh` configuration, or an IPv4 address.

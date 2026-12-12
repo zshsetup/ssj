@@ -24,6 +24,9 @@ fn the_usual_forms_are_understood() {
         ("my_alias-1", dest(None, "my_alias-1", None)),
         ("first.last@host", dest(Some("first.last"), "host", None)),
         ("a+b@host", dest(Some("a+b"), "host", None)),
+        // the style of BSD authentication belongs to the user, and the port to the host.
+        ("tim:skey@host", dest(Some("tim:skey"), "host", None)),
+        ("tim:skey@host:22", dest(Some("tim:skey"), "host", Some(22))),
         // URI
         ("ssh://host", dest(None, "host", None)),
         ("ssh://tim@host:2222", dest(Some("tim"), "host", Some(2222))),
@@ -44,6 +47,7 @@ fn the_usual_forms_are_understood() {
 fn the_argument_for_ssh_has_no_port_and_no_brackets() {
     for (text, target) in [
         ("tim@host:2222", "tim@host"),
+        ("tim:skey@host:22", "tim:skey@host"),
         ("host", "host"),
         ("[2001:db8::1]:22", "2001:db8::1"),
         ("tim@[::1]", "tim@::1"),
@@ -76,6 +80,7 @@ fn what_could_be_an_option_or_a_command_is_refused() {
         ("tim@@host", DestinationError::BadHost),
         ("a b@host", DestinationError::BadUser),
         ("@host", DestinationError::BadUser),
+        (":style@host", DestinationError::BadUser),
         ("tim@", DestinationError::BadHost),
         ("tim@host@other", DestinationError::BadHost),
         ("ssh://", DestinationError::BadHost),
