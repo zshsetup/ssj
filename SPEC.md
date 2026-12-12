@@ -1174,7 +1174,10 @@ client warns and connects without it.
   session ends.
 - A client that serves its agent sends the frame `AgentOffer` after each `Hello` (also `Resume` and
   `Attach`, which carry no flag). Only then does the server open channels. A program that connects
-  while no connection offers the agent sees the socket closed at once.
+  while no connection offers the agent (the shell of a fresh session starts before the client has
+  connected, and a reconnect takes a moment) waits for one, up to 30 seconds
+  (`SessionConfig::agent_wait`), and then sees the socket closed. At most 16 such connections
+  wait; more are closed at once.
 - A connection of a program to the socket becomes a channel with a number chosen by the server:
   `AgentOpen(id)`, then `Agent(id, bytes)` in both directions, and `AgentClose(id)` from whoever
   sees its side end. The client connects to its agent on `AgentOpen`. Channel frames are not part of
