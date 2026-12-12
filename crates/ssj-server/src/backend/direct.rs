@@ -62,6 +62,11 @@ impl Backend for Direct {
             .env_clear()
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .kill_on_drop(true);
+        // the terminal of the session, as sshd names the one of a login.
+        if let Ok(name) = rustix::termios::ttyname(&pts, Vec::new()) {
+            use std::os::unix::ffi::OsStrExt;
+            command = command.env("SSH_TTY", std::ffi::OsStr::from_bytes(name.as_bytes()));
+        }
         if let Some(cwd) = &spec.cwd {
             command = command.current_dir(cwd);
         }

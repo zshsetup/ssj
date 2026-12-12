@@ -1087,7 +1087,7 @@ Ending (the session is over):
   process group of the shell, as a closing terminal would, and ends after the shell has exited.
 - `SIGTERM` or `SIGINT` to the server process does the same as `ssjs kill`.
 - Closing the terminal window, or `SIGHUP` or `SIGTERM` to the client (`kill ssj`): inside an
-  `ssh` session (`SSH_TTY` is set, `Params::hangup_detaches`) the client sends `Detach` and exits
+  `ssh` or `ssj` session (`SSH_TTY` is set, `Params::hangup_detaches`) the client sends `Detach` and exits
   as after the detach key, since the end of that connection is more likely a loss than a wish. Otherwise the
   client sends `Hangup` and exits with code 129. The server hangs up the terminal of the shell, as a
   closing terminal would for `ssh`, and ends after the shell has exited. Without a connection
@@ -1537,10 +1537,16 @@ Session and shell (server):
 - The shell is the one of `--shell`, else `$SHELL`, which `sshd` sets to the login shell of the
   user from the password database. The client never selects the shell, the command, the
   environment, or the working directory (`--server-arg` runs as the user and is theirs to give).
-- The shell starts with a clean environment. `SSH_*` and `XDG_SESSION_*` variables inherited
-  from the bootstrap session are removed, because they describe a connection that no longer
-  exists. The only variables the client can add are the ones allowed by the rules under
-  Environment forwarding.
+- The shell starts with a clean environment. Of the `SSH_*` variables inherited from the
+  bootstrap login it keeps `SSH_CONNECTION` and `SSH_CLIENT`, which name the client and the
+  server of that login as they do in a shell of `ssh` (which keeps them as well when the client
+  moves), so that a prompt or an rc file can tell that it runs on a remote host. The others are
+  removed, with `XDG_SESSION_*`, since they name what ends with the login: its agent socket
+  (`SSH_AUTH_SOCK`, which the agent forwarding of `ssj` sets again), its terminal (`SSH_TTY`,
+  which the server sets to the terminal of the session, as sshd does, and leaves unset in a
+  session without one), its command (`SSH_ORIGINAL_COMMAND`, the bootstrap), and the file of
+  `ExposeAuthInfo` (`SSH_USER_AUTH`, which sshd removes). The only variables the client can add
+  are the ones allowed by the rules under Environment forwarding.
 - Window size, frame lengths, and offsets are range checked. An offset outside the retained
   replay buffer closes the connection.
 - While a client is connected and acknowledging, a full replay buffer stops the reading from the

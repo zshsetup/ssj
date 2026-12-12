@@ -288,15 +288,23 @@ fn report_child_failure(child: &mut std::process::Child) -> ExitCode {
     ExitCode::from(1)
 }
 
+/// The variables of the login that started the session which the shell keeps. They name the
+/// client and the server of that login, as they do for a shell of `ssh`, which keeps them as well
+/// when the client moves.
+const KEPT_FROM_LOGIN: [&str; 2] = ["SSH_CONNECTION", "SSH_CLIENT"];
+
 /// Environment of the shell before the variables of the client: the own one without leftovers
-/// of the bootstrap session.
+/// of the bootstrap session. The other `SSH_*` variables name what ends with the login: its agent
+/// socket, its terminal, its command, and the file of `ExposeAuthInfo`. `SSH_TTY` is set again by
+/// the backend, to the terminal of the session.
 fn base_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
-            !(name.starts_with("SSH_")
-                || name.starts_with("XDG_SESSION_")
-                || name.starts_with("SSJ_"))
+            KEPT_FROM_LOGIN.contains(&name.as_ref())
+                || !(name.starts_with("SSH_")
+                    || name.starts_with("XDG_SESSION_")
+                    || name.starts_with("SSJ_"))
         })
         .collect()
 }

@@ -249,6 +249,9 @@ When the connection of an `ssh` session ends, the terminal of `ssj` is closed.
 
 - Inside an `ssh` session (`SSH_TTY` is set) this leaves the session running, since the end of
   the connection is more likely a loss than a wish. The next `ssjs attach` brings you back.
+- A session of `ssj` sets `SSH_TTY` to its terminal and keeps `SSH_CONNECTION` and `SSH_CLIENT`
+  of the login, as `ssh` does, so an `ssj` inside it behaves the same, and a prompt that shows
+  the host on a remote machine shows it.
 
 ### Choosing a session
 
