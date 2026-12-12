@@ -11,6 +11,7 @@ use ssj_server::session::{
     Connection, Session, SessionCommand, SessionConfig, SessionEnd, SessionEvent, SpawnTemplate,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -37,6 +38,7 @@ fn config(script: &str) -> SessionConfig {
         hello_timeout: Duration::from_secs(2),
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
+        agent_wait: Duration::from_secs(30),
         slow_client: ssj_server::session::SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,
@@ -1518,7 +1520,6 @@ async fn start_with_agent(client: &mut Client) {
 
 #[tokio::test]
 async fn the_shell_finds_the_agent_socket_and_its_bytes_travel_over_a_channel() {
-    use tokio::net::UnixStream;
     let (config, path) = agent_config("echo sock=$SSH_AUTH_SOCK; sleep 5", "travel");
     let harness = start(config);
     let mut client = harness.connect().await;
@@ -1555,7 +1556,6 @@ async fn the_shell_finds_the_agent_socket_and_its_bytes_travel_over_a_channel() 
 
 #[tokio::test]
 async fn a_client_can_close_a_channel() {
-    use tokio::net::UnixStream;
     let (config, path) = agent_config("sleep 5", "close");
     let harness = start(config);
     let mut client = harness.connect().await;
@@ -1575,12 +1575,9 @@ async fn a_client_can_close_a_channel() {
     assert_eq!(program.read(&mut [0u8; 8]).await.unwrap(), 0);
 }
 
-#[tokio::test]
-async fn without_an_offer_the_agent_socket_is_closed_at_once() {
-    use tokio::net::UnixStream;
-    let (config, path) = agent_config("sleep 5", "refuse");
-    let harness = start(config);
-    let mut client = harness.connect().await;
+/// Starts the session with the agent and without the offer of the client, and returns the first
+/// connection of a program to the socket of the agent.
+async fn connect_before_the_offer(client: &mut Client, path: &std::path::Path) -> UnixStream {
     client
         .send(ClientFrame::Hello(Hello::Start {
             size: size(),
@@ -1589,13 +1586,49 @@ async fn without_an_offer_the_agent_socket_is_closed_at_once() {
         }))
         .await;
     client.read_until(|s| s.welcome.is_some()).await;
-    let mut program = loop {
-        if let Ok(stream) = UnixStream::connect(&path).await {
-            break stream;
+    loop {
+        if let Ok(stream) = UnixStream::connect(path).await {
+            return stream;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_asks_before_the_offer_gets_the_agent_when_it_comes() {
+    let (config, path) = agent_config("sleep 5", "early");
+    let harness = start(config);
+    let mut client = harness.connect().await;
+    let mut program = connect_before_the_offer(&mut client, &path).await;
+    program.write_all(b"request").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    client.send(ClientFrame::AgentOffer).await;
+    let seen = client.read_until(|s| s.agent.len() >= 2).await;
+    let ServerFrame::AgentOpen(id) = seen.agent[0] else {
+        panic!("{seen:?}");
     };
+    assert_eq!(seen.agent[1], ServerFrame::Agent(id, b"request".to_vec()));
+    client.send(ClientFrame::Agent(id, b"reply".to_vec())).await;
+    let mut got = [0u8; 5];
+    program.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"reply");
+}
+
+#[tokio::test]
+async fn without_an_offer_the_agent_socket_is_closed_after_the_wait() {
+    let (mut config, path) = agent_config("sleep 5", "refuse");
+    config.agent_wait = Duration::from_millis(300);
+    let harness = start(config);
+    let mut client = harness.connect().await;
+    let mut program = connect_before_the_offer(&mut client, &path).await;
+    let began = std::time::Instant::now();
     assert_eq!(program.read(&mut [0u8; 8]).await.unwrap(), 0);
+    assert!(
+        began.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 #[tokio::test]

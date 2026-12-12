@@ -45,6 +45,9 @@ const ACK_DELAY: Duration = Duration::from_secs(1);
 /// Input that is acknowledged at once.
 const ACK_BYTES: u64 = 4096;
 
+/// How many connections to the socket of the agent wait at most. Further ones are closed.
+const AGENT_WAITING_MAX: usize = 16;
+
 /// Container for the state of a running session.
 pub(super) struct Actor<B: Backend> {
     backend: B,
@@ -79,6 +82,9 @@ pub(super) struct Actor<B: Backend> {
     compressor: Compressor,
     /// The socket of the forwarded agent, once the client has asked for it.
     agent_listener: Option<(UnixListener, SocketFile)>,
+    /// Connections to the socket of the agent that came while no client served the agent, oldest
+    /// first, with the time each came.
+    agent_waiting: Vec<(UnixStream, Instant)>,
     next_channel: u32,
     /// Whether a client ever completed its handshake.
     ever_connected: bool,
@@ -127,6 +133,8 @@ struct Turn {
     deadline: Option<Instant>,
     /// When a finished session stops waiting for the client to confirm the exit status.
     grace_deadline: Option<Instant>,
+    /// When the oldest connection to the socket of the agent stops waiting for a client.
+    agent_deadline: Option<Instant>,
 }
 
 enum Event {
@@ -143,6 +151,7 @@ enum Event {
     AckTimer,
     Command(Option<SessionCommand>),
     AgentConnected(io::Result<UnixStream>),
+    AgentWaitOver,
 }
 
 impl<B: Backend> Actor<B> {
@@ -182,6 +191,7 @@ impl<B: Backend> Actor<B> {
             buf: vec![0u8; READ_CHUNK],
             compressor: Compressor::new(),
             agent_listener: None,
+            agent_waiting: Vec::new(),
             next_channel: 0,
             ever_connected: false,
             input_end: None,
@@ -288,6 +298,10 @@ impl<B: Backend> Actor<B> {
                 .exit_lost
                 .filter(|_| self.active.is_none())
                 .map(|since| since + config.exit_grace),
+            agent_deadline: self
+                .agent_waiting
+                .first()
+                .map(|(_, since)| *since + self.config.agent_wait),
         }
     }
 
@@ -345,6 +359,7 @@ impl<B: Backend> Actor<B> {
             () = wait_until(turn.grace_deadline) => Event::ExitGrace,
             () = wait_until(turn.away_deadline) => Event::AwayTimer,
             () = wait_until(turn.ack_deadline) => Event::AckTimer,
+            () = wait_until(turn.agent_deadline) => Event::AgentWaitOver,
             stream = async { match agent { Some((l, _)) => l.accept().await.map(|(s, _)| s), None => pending().await } } => Event::AgentConnected(stream),
         }
     }
@@ -371,6 +386,12 @@ impl<B: Backend> Actor<B> {
             Event::Control(None) => unreachable!("the actor holds a sender"),
             Event::Control(Some(tagged)) => return self.on_control(tagged).await,
             Event::AgentConnected(stream) => self.on_agent_connected(stream).await,
+            Event::AgentWaitOver => {
+                // the program sees a closed socket, as without a client.
+                let now = Instant::now();
+                self.agent_waiting
+                    .retain(|(_, since)| *since + self.config.agent_wait > now);
+            }
             Event::Input(None) => {}
             Event::Input(Some(data)) => {
                 self.pending_input = PendingInput {
@@ -477,6 +498,9 @@ impl<B: Backend> Actor<B> {
                     && self.agent_listener.is_some()
                 {
                     a.agent = Some(Channels::new());
+                    for (stream, _) in std::mem::take(&mut self.agent_waiting) {
+                        self.serve_agent(stream);
+                    }
                 }
             }
             Control::Agent(id, data) => {
@@ -657,7 +681,16 @@ impl<B: Backend> Actor<B> {
             sleep(Duration::from_millis(100)).await;
             return;
         };
-        // without a client that serves the agent, the program sees a closed socket.
+        let served = self.active.as_ref().is_some_and(|a| a.agent.is_some());
+        if served {
+            self.serve_agent(stream);
+        } else if self.agent_waiting.len() < AGENT_WAITING_MAX {
+            self.agent_waiting.push((stream, Instant::now()));
+        }
+    }
+
+    /// Opens a channel to the agent of the client for a connection to the socket of the agent.
+    fn serve_agent(&mut self, stream: UnixStream) {
         if let Some(a) = self.active.as_mut()
             && let Some(channels) = a.agent.as_mut()
         {

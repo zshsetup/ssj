@@ -49,6 +49,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const LOST_AFTER: Duration = Duration::from_secs(60);
 /// How long a finished session waits for the confirmation of its exit status.
 const EXIT_GRACE: Duration = Duration::from_secs(60);
+/// How long a program waits for the agent without a client, see `SessionConfig::agent_wait`.
+const AGENT_WAIT: Duration = Duration::from_secs(30);
 
 /// Reads one line of at most [`MAX_LINE`] bytes in a thread, so that the wait has a limit.
 pub(crate) fn read_line_with_timeout(
@@ -408,6 +410,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         hello_timeout: HELLO_TIMEOUT,
         lost_after: LOST_AFTER,
         exit_grace: EXIT_GRACE,
+        agent_wait: AGENT_WAIT,
     };
 
     let (events, mut events_rx) = tokio_mpsc::unbounded_channel();
