@@ -84,6 +84,8 @@ pub struct SshConfig {
     /// The patterns of `SendEnv`: `ssh` sends these variables to the host, and `ssj` sends them as
     /// well. A pattern that `ssj` would not take is left out.
     pub send_env: Vec<String>,
+    /// The forwards of the command line and the config.
+    pub forwards: Vec<crate::forward::Forward>,
     /// The first setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
     /// a session without a shell, going to the background, a tunnel, or a `RemoteCommand`.
     pub for_real_ssh: Option<&'static str>,
@@ -127,6 +129,8 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 out.send_env.push(value.to_owned());
             }
             "localforward" | "remoteforward" | "dynamicforward" => {
+                out.forwards
+                    .extend(crate::forward::parse_forward(key, value));
                 // `ssh -G` leaves the forwards out under `ClearAllForwardings yes`.
                 out.for_real_ssh = out.for_real_ssh.or(Some(match key {
                     "localforward" => "LocalForward",
@@ -147,6 +151,7 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
             }
         }
     }
+    out.forwards = crate::forward::without_echoes(out.forwards);
     out
 }
 

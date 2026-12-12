@@ -9,6 +9,7 @@ pub mod download;
 pub mod dropin;
 pub mod echo;
 pub mod edit;
+pub mod forward;
 pub mod install;
 pub mod log;
 pub mod netwatch;
