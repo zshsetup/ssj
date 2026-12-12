@@ -2668,6 +2668,27 @@ fn a_script_that_runs_ssj_as_ssh_is_skipped_for_the_real_ssh() {
 }
 
 #[test]
+fn the_shell_keeps_the_connection_of_the_login_and_nothing_else_of_it() {
+    // the stand-in for ssh runs the server here, so these are the variables of its "login".
+    let output = raw_command(
+        &fake_ssh(FAKE_SSH),
+        &[r#"echo "[$SSH_CONNECTION][$SSH_CLIENT][$SSH_ORIGINAL_COMMAND][$SSH_USER_AUTH]""#],
+    )
+    .env("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+    .env("SSH_CLIENT", "192.0.2.1 50000 22")
+    .env("SSH_ORIGINAL_COMMAND", "ssj-server --bootstrap")
+    .env("SSH_USER_AUTH", "/tmp/sshauth.gone")
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        text(&output.stdout),
+        "[192.0.2.1 50000 192.0.2.2 22][192.0.2.1 50000 22][][]\n"
+    );
+}
+
+#[test]
 fn n_gives_the_command_an_empty_input() {
     // the input stays open, and only `-n` lets `wc` see an end.
     let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])

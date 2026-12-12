@@ -70,7 +70,7 @@ The failures, by cause:
 
 | Cause | Tests |
 | ------------------------------------------------------------------------------ | ---------------------------------------------- |
-| The shell does not get `SSH_CONNECTION` or `SSH_USER_AUTH`: the server removes `SSH_*`, since the session outlives the connection that they describe | `hostkey-agent`, `authinfo`, `proxy-connect` |
+| The shell does not get `SSH_USER_AUTH`: sshd removes its file when the login that started the session ends | `authinfo` |
 | A user with a colon (`user:style`, BSD authentication styles) is not a valid destination | `proxy-connect` |
 | `-o ForwardAgent=PATH` reaches only the `ssh` of the login, not the agent forwarding of `ssj`, which takes `-A` and `SSH_AUTH_SOCK` | `agent`, `agent-restrict` |
 | A forced command, or `restrict`, in `authorized_keys` runs in place of the server, which then cannot start | `key-options`, `cert-userkey`, `agent-restrict` |
