@@ -1499,6 +1499,10 @@ them.
 - Validation on the server: names match `[A-Za-z_][A-Za-z0-9_]*`, values contain no NUL byte,
   and the limits are 64 variables, 256 bytes per name, 8 KiB per value, and 64 KiB in total. A
   violation rejects the whole set and the session start fails with a clear message.
+- The client keeps within these limits, so that a selection never fails the connection, as sshd
+  leaves out what it does not accept: it leaves out a variable that is not valid alone, and those
+  beyond the limits, which `SendEnv *` reaches easily. `TERM` comes first, then the variables that
+  a pattern names without a wildcard, then the others by name; `-v` names what was left out.
 - Loader and startup variables (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, and
   `SSH_*`) are never matched by a wildcard. They are accepted only when named exactly in
   `accept_env`.
