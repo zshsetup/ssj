@@ -755,7 +755,12 @@ pub(super) async fn connect_session(
         let ssh = crate::tunnel::ssh_config(&args).await;
         // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
         // real `ssh`, which makes a login of its own.
-        if let Some(setting) = ssh.as_ref().and_then(|c| c.for_real_ssh)
+        // `SessionType none` that the line does not ask for (`-N`, `-W`) comes from the config.
+        let session_type =
+            |c: &SshConfig| (c.no_session && !args.no_command).then_some("SessionType");
+        if let Some(setting) = ssh
+            .as_ref()
+            .and_then(|c| c.for_real_ssh.or_else(|| session_type(c)))
             && fresh
         {
             drop(spawned);
@@ -916,6 +921,7 @@ pub(super) async fn connect_session(
             watch.events
         },
         forwards,
+        stdio: args.stdio_forward.clone().map(crate::forward::stdio),
     };
     let result = run_session(
         Params {
@@ -993,6 +999,7 @@ pub(super) async fn connect_session(
             );
             255
         }
+        Ok(Finished::Forwarded) => 0,
         Ok(Finished::ForwardFailed(message)) => {
             say(&args, &format!("ssj: {message}"));
             255

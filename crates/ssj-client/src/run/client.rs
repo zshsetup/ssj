@@ -220,6 +220,8 @@ struct Client {
     /// connects end.
     connects: mpsc::UnboundedSender<(StreamId, Connected)>,
     connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
+    /// The stream of `-W`, and the task that writes it to stdout.
+    stdio: Option<(StreamId, tokio::task::JoinHandle<()>)>,
 }
 
 /// The socket to the target of a stream, or why it was not reached.
@@ -237,6 +239,12 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
     let net = Some(std::mem::replace(&mut io.net, mpsc::unbounded_channel().1));
     let answered = vec![false; params.remote.forwards.len()];
     let (connects, connects_rx) = mpsc::unbounded_channel();
+    // the stream of `-W` opens once, and goes on over every link.
+    let mut hub = Hub::new(Side::Client);
+    let stdio = io.stdio.take().and_then(|stdio| {
+        let id = hub.open(stdio.target, stdio.socket)?;
+        Some((id, stdio.written))
+    });
     Client {
         endpoint: None,
         params,
@@ -266,11 +274,12 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         chunk: vec![0u8; 16 * 1024],
         size,
         started: false,
-        hub: Hub::new(Side::Client),
+        hub,
         answered,
         held_exit: None,
         connects,
         connects_rx,
+        stdio,
     }
     .run()
     .await

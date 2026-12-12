@@ -161,7 +161,7 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
 - `-L`, `-R`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding"),
-  and `-N` a session that only carries them.
+  `-N` a session that only carries them, and `-W` one forward on stdin and stdout.
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
@@ -169,7 +169,7 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - `-Q` (what this `ssh` supports) and `-G` (the configuration of a host), which make no
   connection
 - `-s`: a subsystem such as `sftp`, which `sftp`, `scp`, and sshfs use
-- forwarding of stdio and tunnels: `-W -w`
+- tunnels: `-w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
 - and `-f -Z`
@@ -184,6 +184,7 @@ without a target, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `T
 | `-t`, `-tt`, `-T` | A terminal on the host (see "Running a command"). |
 | `-n` | Reads nothing from stdin. |
 | `-N` | Runs no command, for a session that only carries the forwards. |
+| `-W host:port` | Forwards stdin and stdout to a target that the host reaches, and runs no command. |
 | `-A`, `-a` | Agent forwarding, or none. |
 | `-v`, `-vv`, `-vvv`, `--log-file FILE` | Debug output. |
 | `-q`, `--quiet` | No lines about connecting, disconnecting, and detaching. |
@@ -438,6 +439,9 @@ network and a change of it, as the shell does: it waits, and no byte is lost or 
 
 - `ssj -N -L 8080:db:5432 host` runs no command, and keeps the forward until you end `ssj`
   (Ctrl-C), as `ssh -N` does.
+- `ssj -W db:5432 host` passes stdin and stdout to `db:5432`, and ends when that connection ends.
+  As `ProxyCommand ssj -W %h:%p jump` in your `ssh` configuration it gives any `ssh` a first hop
+  that survives a lost network: the `ssh` inside notices nothing of it.
 - `ssj -R 8080:localhost:3000 host` listens on port 8080 of the host and passes each connection to
   port 3000 of your machine. `-R 0:localhost:3000` prints the port that the host picked.
 - `ssj -D 1080 host` answers SOCKS 4, 4a, and 5 on port 1080, for a browser or for

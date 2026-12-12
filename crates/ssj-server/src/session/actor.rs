@@ -878,8 +878,9 @@ impl<B: Backend> Actor<B> {
 
     /// Passes a frame of the streams to the hub, and connects the streams that the client opens.
     fn on_stream_frame(&mut self, frame: StreamFrame) {
+        // the client refuses only streams of remote forwards, which the server does not retry.
         let opens = match self.hub.handle(frame) {
-            Ok(opens) => opens,
+            Ok(handled) => handled.opens,
             Err(_) => return self.violation(ErrorCode::Violation),
         };
         for (id, target) in opens {

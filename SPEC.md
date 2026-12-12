@@ -524,9 +524,9 @@ redraw.
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
   whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-W -w -X -Y -f -M -O -Z`. Such a connection does not
+  that are not in `ssj` yet: `-w -X -Y -f -M -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
-  owes its callers. The value of `-W -w -O` is no destination. The proposal has how `ssj`
+  owes its callers. The value of `-w -O` is no destination. The proposal has how `ssj`
   could take them over.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
   of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
@@ -1210,7 +1210,9 @@ Byte streams between the client and the server that survive a lost connection, f
 connections (`-L`, `-R`, and `-D`, see the proposal). `ssj_proto::stream` holds the frames and the
 state of the streams of one side (`Streams`), without IO. `ssj_net::streams::Hub` puts the local
 sockets around it, with a task that reads each socket and one that writes it, and both the session
-on the server and the client run one.
+on the server and the client run one. `Hub::handle` returns the streams that the other side opens
+and those of this side that it refused. A stream that is done in both directions lets its writer
+end the socket after the last byte, and a stream that failed stops both tasks.
 
 - Both sides send the same frames, inside `ClientFrame::Stream` and `ServerFrame::Stream`, since
   `-L` and `-D` streams start on the client and `-R` streams on the server. The client numbers its
@@ -1291,9 +1293,17 @@ on the server and the client run one.
   `--raw --no-command`, and the server runs `/bin/sh -c 'exec sleep 2147483647'` in place of the
   shell of the user, so that no startup file prints anything and the session ends as any other:
   when the client hangs up (Ctrl-C, `SIGTERM`, `SIGHUP`), or `ssjs kill` ends it. A lost
-  connection keeps it, and the forwards go on after the reconnect. `-N` with `--name` or
-  `--auto-attach` is an error. `SessionType none` in the config still runs the real `ssh`, since
-  the server starts before `ssh -G` answers.
+  connection keeps it, and the forwards go on after the reconnect. `-N` and `-W` with `--name` or
+  `--auto-attach` are an error. `SessionType none` from the config alone still runs the real
+  `ssh`, since the server starts before `ssh -G` answers (`SshConfig::no_session`).
+- `-W HOST:PORT` (or `-W PATH`) is a session of `-N` with one stream, which the client opens to
+  that target on stdin and stdout (`forward::Stdio`). `ssh -G` gets `-W` with the forwards, and
+  says as for `ssh` that the other forwards are off and `ExitOnForwardFailure` on, unless the
+  config turns them back. The stream writes into a pipe, from which a task of its own copies to
+  stdout, so that the last bytes are written after the hub let the stream go. Once the stream is
+  done in both directions and stdout took the rest, the client hangs up the session and exits
+  with 0. A refused stream ends it with 255 and `stdio forwarding failed: REASON`, as with `ssh`.
+  A bad target is `Bad stdio forwarding specification`, and a second `-W` an error.
 - The forwards are made by `ssj-server`, which runs as the user, and not by sshd, so the
   `AllowTcpForwarding`, `PermitOpen`, and `PermitListen` of sshd do not limit them: the user could
   make the same connections with any program on the host. `forwarding = false` in `server.toml`
@@ -1766,7 +1776,7 @@ UDP phase:
 
 ## Out of scope for v1
 
-- `-W`, `-w`, SOCKS on the host (`-R PORT`), and X11 forwarding.
+- `-w`, SOCKS on the host (`-R PORT`), and X11 forwarding.
 - `sftp` or `scp` replacements.
 - Windows client and server.
 

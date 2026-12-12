@@ -121,6 +121,8 @@ pub struct Args {
     /// `-N`: the session runs no command and only carries the forwards. It has no terminal and
     /// reads nothing from stdin.
     pub no_command: bool,
+    /// `-W`: the target that stdin and stdout are forwarded to, in a session of `no_command`.
+    pub stdio_forward: Option<ssj_proto::stream::Target>,
     /// How often `-t` was given: once for a terminal on the host with a command, twice also when
     /// the input is not a terminal.
     pub tty: u8,
@@ -200,6 +202,7 @@ impl Args {
             remote_command: None,
             raw: false,
             no_command: false,
+            stdio_forward: None,
             tty: 0,
             no_tty: false,
             null_input: false,
@@ -308,11 +311,10 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 11] = [
+pub const PASSED_ON: [(char, &str, bool); 10] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
     ('s', "subsystems such as sftp", false),
-    ('W', "forwarding of stdio", true),
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
     ('Y', "X11 forwarding", false),
@@ -493,8 +495,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     cli.ssh_options.apply(&mut args)?;
     if args.no_command && (args.name.is_some() || args.auto_attach) {
         return Err(
-            "-N cannot be combined with --name or --auto-attach, since a session without a \
-             terminal cannot be joined"
+            "-N and -W cannot be combined with --name or --auto-attach, since a session without \
+             a terminal cannot be joined"
                 .to_owned(),
         );
     }
@@ -683,6 +685,17 @@ impl SshOptions {
         args.forward_options = forwards;
         args.null_input = self.null_input;
         args.no_command = self.no_command;
+        if self.stdio_forward.len() > 1 {
+            return Err("stdio forward already specified".to_owned());
+        }
+        if let Some(spec) = self.stdio_forward.into_iter().next() {
+            let target = crate::forward::parse_stdio_target(&spec)
+                .ok_or_else(|| format!("Bad stdio forwarding specification '{spec}'"))?;
+            // as with `ssh`, `-W` runs no command, and `ssh -G` turns off the other forwards and
+            // turns on `ExitOnForwardFailure`, unless the config says otherwise.
+            args.forward_options.extend(["-W".to_owned(), spec]);
+            (args.stdio_forward, args.no_command) = (Some(target), true);
+        }
         Ok(())
     }
 }

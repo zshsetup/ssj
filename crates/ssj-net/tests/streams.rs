@@ -41,7 +41,7 @@ fn carry(from: &mut Hub, to: &mut Hub) -> usize {
     let mut moved = 0;
     while let Some(frame) = from.next_frame() {
         moved += 1;
-        for (id, target) in to.handle(frame).unwrap() {
+        for (id, target) in to.handle(frame).unwrap().opens {
             assert_eq!(
                 target,
                 Target::Tcp {

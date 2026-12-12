@@ -650,16 +650,16 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
             vec!["-L", "1:a:2", "-G", "host"],
             vec!["-L", "1:a:2", "-G", "host"],
         ),
-        // the value of -W, -w, and -O is no destination, and the line goes on.
+        // the value of -w and -O is no destination, and the line goes on.
         (
-            vec!["-W", "db:5432", "--transport=udp", "host", "top"],
-            vec!["-W", "db:5432", "host", "top"],
+            vec!["-w", "0:1", "--transport=udp", "host", "top"],
+            vec!["-w", "0:1", "host", "top"],
         ),
         (
             vec!["-NfR", "9000:x:1", "host"],
             vec!["-NfR", "9000:x:1", "host"],
         ),
-        (vec!["host", "-W", "a:1"], vec!["host", "-W", "a:1"]),
+        (vec!["host", "-w", "any"], vec!["host", "-w", "any"]),
         (vec!["-4X", "host"], vec!["-4X", "host"]),
         (vec!["-O", "check", "host"], vec!["-O", "check", "host"]),
         (vec!["-vG", "host", "ls"], vec!["-vG", "host", "ls"]),
@@ -712,6 +712,25 @@ fn the_forwards_go_only_to_ssh_g_which_merges_them_with_the_config() {
     );
     assert!(parsed.ssh_options.is_empty(), "{:?}", parsed.ssh_options);
     assert_eq!(parsed.destination, "host");
+}
+
+#[test]
+fn stdio_forward_makes_a_session_without_a_command_and_asks_ssh_g_about_it() {
+    use ssj_proto::stream::Target;
+    let parsed = args(&["-W", "db:5432", "host", "ignored"]).unwrap();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+    assert!(parsed.no_command);
+    let db = Target::Tcp {
+        host: "db".to_owned(),
+        port: 5432,
+    };
+    assert_eq!(parsed.stdio_forward, Some(db));
+    // `ssh -G` says what `-W` turns off and on, and what the config says against it.
+    assert_eq!(parsed.forward_options, ["-W", "db:5432"]);
+    let error = args(&["-W", "db", "host"]).unwrap_err();
+    assert_eq!(error, "Bad stdio forwarding specification 'db'");
+    assert!(args(&["-W", "a:1", "-W", "b:2", "host"]).is_err());
+    assert!(args(&["-W", "a:1", "--name", "work", "host"]).is_err());
 }
 
 #[test]

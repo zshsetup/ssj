@@ -220,7 +220,7 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
-  `-W -w -X -Y -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  `-w -X -Y -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
   not take yet (a `RemoteForward` without a target, `ForwardX11`, `SessionType`,
   `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`). Nothing is refused: an option moves
   from the real `ssh` to `ssj` when `ssj` does it, with its tests and the regress tests of
@@ -244,8 +244,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
 |---|---|
 | no command, stdin is a tty, or `-t` | existing pty session |
 | command, no tty | raw session (`pty = false`) |
-| `-L -R -D -W` | `exec` real ssh until forwarding (section 7) lands, then ssj |
-| `-N -M -O -f -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
+| `-L -R -D -W -N` | ssj (section 7) |
+| `-M -O -f -s -V -G -Q`, anything unparsed | `exec` real ssh unchanged |
 | remote has no `ssj-server` | real ssh (see below) |
 | a `ProxyCommand` on the way (`SSJ_PROXY_COMMAND`, see the spec) | session on the one ssh of the login, no reconnect |
 
@@ -409,8 +409,8 @@ missing or fails. Beyond a raw session it needs:
 - **On the server, a backend that connects** to `host:port` (or a socket) instead of
   spawning a process with pipes (`Backend` in `ssj-server`).
 - **`-W host:port`:** one stream to a TCP target on stdin and stdout, no
-  multiplexing. As `ProxyCommand ssj ssh -W %h:%p jump` it gives any `ssh` (and what
-  runs on it) a resumable first leg.
+  multiplexing. As `ProxyCommand ssj -W %h:%p jump` it gives any `ssh` (and what
+  runs on it) a resumable first leg. Done.
 - **`-D`:** SOCKS 4 and 5 on the client, then the same as `-L` with the target from
   the request.
 - **`-R`:** the server listens and, per connection it accepts, asks the client to
@@ -561,7 +561,8 @@ The two releases are independent.
    and a line with a forward that `ssj` does not make yet runs the real `ssh`.
 1. UDP forwards: QUIC datagrams, the stream frames with the age-bounded queue,
    associations, `--udp-forward`. Needs no raw sessions.
-1. `-W`: one byte-exact stream to a TCP target, on top of the raw sessions.
+1. `-W`: one byte-exact stream to a TCP target, on top of the raw sessions. Done, as a
+   session of `-N` with one stream of the forwards (see Forwards in the spec).
 1. `-L` and `-D`: streams per session, replay buffers in both directions, the
    connecting backend, SOCKS. Done (see Forwards in the spec).
 1. `-R`: streams that start on the server, `--udp-remote-forward`. Done for TCP and sockets,

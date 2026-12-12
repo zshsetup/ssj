@@ -61,9 +61,11 @@ pub enum Finished {
     /// The output of a session without a terminal could not be written (a closed pipe), and the
     /// session was hung up.
     OutputClosed,
-    /// The server could not listen for a remote forward, and `ExitOnForwardFailure` ended the
-    /// session.
+    /// The server could not listen for a remote forward or reach the target of `-W`, and the
+    /// session was hung up.
     ForwardFailed(String),
+    /// The stream of `-W` ended, and the session was hung up.
+    Forwarded,
 }
 
 /// Looks up the address of the server again.
@@ -197,6 +199,8 @@ pub struct Io {
     /// The connections that the listeners of the forwards took. A channel that never sends is
     /// fine.
     pub forwards: mpsc::Receiver<crate::forward::Accepted>,
+    /// The stream of `-W`, whose end ends the session.
+    pub stdio: Option<crate::forward::Stdio>,
 }
 
 /// Runs the client for a parsed command line and returns the exit code.

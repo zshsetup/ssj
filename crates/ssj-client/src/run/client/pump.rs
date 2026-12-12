@@ -33,6 +33,8 @@ const MOVE_TO_QUIC_AFTER: Duration = Duration::from_secs(1);
 /// A resize is sent when no newer one has come for this long.
 const RESIZE_QUIET: Duration = Duration::from_millis(50);
 const PING_EVERY: Duration = Duration::from_secs(1);
+/// Time stdout gets for the rest of the stream of `-W` once the stream is done.
+const STDOUT_PATIENCE: Duration = Duration::from_secs(10);
 /// Most output that is written to the terminal in one go.
 const OUTPUT_BATCH: usize = 256 * 1024;
 /// The client says that the server is silent after four round trips, but not sooner than this
@@ -136,6 +138,9 @@ impl Client {
             while let Some(frame) = self.hub.next_frame() {
                 link.send(ClientFrame::Stream(frame));
             }
+            if let Some(done) = self.stdio_ended(link).await {
+                return Ok(done);
+            }
             let room = self.input.free().min(self.chunk.len());
             if crate::log::take_terminal_lines() {
                 pump.redraw_at = Some(tokio::time::Instant::now() + REDRAW_AFTER_LOG);
@@ -217,6 +222,23 @@ impl Client {
                 return Ok(done);
             }
         }
+    }
+
+    /// Ends the session once the stream of `-W` is done in both directions and stdout took the
+    /// rest, as `ssh -W` ends with its channel.
+    async fn stdio_ended(&mut self, link: &mut Link) -> Option<Pumped> {
+        let (id, _) = self.stdio.as_ref()?;
+        if self.hub.is_open(*id) {
+            return None;
+        }
+        let (_, written) = self.stdio.take()?;
+        // a reader of stdout that stopped reading must not hold `ssj` forever.
+        if timeout(STDOUT_PATIENCE, written).await.is_err() {
+            vlog!(1, "stdout took no more of the stream of -W: leaving");
+        }
+        vlog!(1, "the stream of -W ended: ending the session");
+        link.send(ClientFrame::Hangup);
+        Some(Pumped::Done(Finished::Forwarded))
     }
 
     /// Connects a stream that the server opened for a remote forward to the target of the forward.
@@ -396,12 +418,20 @@ impl Client {
             }
             ServerFrame::Welcome(_) => return Err("the server sent a second welcome".to_owned()),
             ServerFrame::Stream(frame) => {
-                let opens = self
+                let handled = self
                     .hub
                     .handle(frame)
                     .map_err(|_| "the server broke the rules of the streams".to_owned())?;
-                for (id, target) in opens {
+                for (id, target) in handled.opens {
                     self.connect_stream(id, &target);
+                }
+                for (id, reason) in handled.refused {
+                    if self.stdio.as_ref().is_some_and(|(stdio, _)| *stdio == id) {
+                        link.send(ClientFrame::Hangup);
+                        let message = format!("stdio forwarding failed: {reason}");
+                        return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
+                    }
+                    vlog!(1, "forward: the host did not connect: {reason}");
                 }
             }
             ServerFrame::Listening { index, port } => {

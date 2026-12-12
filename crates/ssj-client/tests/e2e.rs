@@ -3144,6 +3144,7 @@ const FORWARD_SSH: &str = concat!(
     "    echo hostname localhost\n",
     "    while [ $# -gt 0 ]; do\n",
     "        if [ \"$1\" = -D ]; then echo \"dynamicforward $2\"; fi\n",
+    "        if [ \"$1\" = -W ]; then echo 'sessiontype none'; fi\n",
     "        if [ \"$1 $2\" = '-o ExitOnForwardFailure=yes' ]; then\n",
     "            echo 'exitonforwardfailure yes'\n",
     "        fi\n",
@@ -3359,5 +3360,47 @@ esac",
     assert!(
         streams[1..].iter().all(|l| l.contains("ControlPath=none")),
         "{logins}"
+    );
+}
+
+#[test]
+fn stdio_forwarding_carries_stdin_and_stdout_to_a_port_that_the_host_reaches() {
+    let echo = start_echo();
+    let ssh = fake_ssh(FORWARD_SSH);
+    let target = format!("127.0.0.1:{echo}");
+    let mut client = raw_command(&ssh, &["-W", &target]).spawn_locked().unwrap();
+    // more than the windows of the stream and the pipe to stdout, every byte value.
+    let sent: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let mut stdin = client.stdin.take().unwrap();
+    let writer = {
+        let sent = sent.clone();
+        std::thread::spawn(move || stdin.write_all(&sent))
+    };
+    // the end of stdin reaches the echo, which then closes, and that ends the stream and `ssj`.
+    let output = client.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        output.stdout == sent,
+        "{} bytes came back",
+        output.stdout.len()
+    );
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn stdio_forwarding_to_a_port_that_nobody_listens_on_ends_ssj_as_ssh() {
+    let ssh = fake_ssh(FORWARD_SSH);
+    let target = format!("127.0.0.1:{}", free_port());
+    let output = raw_command(&ssh, &["-W", &target])
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with("ssj: stdio forwarding failed: "),
+        "{stderr}"
     );
 }

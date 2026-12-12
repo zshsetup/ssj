@@ -150,6 +150,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         net,
         hangups: mpsc::unbounded_channel().1,
         forwards: mpsc::channel(1).1,
+        stdio: None,
     };
     let params = Params {
         connect: Connect {

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ssj_net::sockets::{listen_tcp, listen_unix};
 use ssj_net::streams::Socket;
-use ssj_proto::stream::{ListenAt, MAX_LISTENERS, Target};
+use ssj_proto::stream::{ListenAt, MAX_HOST_LEN, MAX_LISTENERS, MAX_TEXT_LEN, Target};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
@@ -62,6 +62,26 @@ pub fn parse_endpoint(text: &str) -> Option<Endpoint> {
         host: Some(host.to_owned()),
         port: port.parse().ok()?,
     })
+}
+
+/// Parses the target of `-W`: `HOST:PORT`, `[HOST]:PORT`, or the path of a socket.
+pub fn parse_stdio_target(text: &str) -> Option<Target> {
+    if text.starts_with('/') {
+        return (text.len() <= MAX_TEXT_LEN).then(|| Target::Unix(text.to_owned()));
+    }
+    let (host, port) = match text.strip_prefix('[') {
+        Some(rest) => rest.split_once("]:")?,
+        None => text
+            .rsplit_once(':')
+            .filter(|(host, _)| !host.contains(':'))?,
+    };
+    let port = port.parse().ok().filter(|port| *port != 0)?;
+    (1..=MAX_HOST_LEN)
+        .contains(&host.len())
+        .then(|| Target::Tcp {
+            host: host.to_owned(),
+            port,
+        })
 }
 
 /// Parses one line of `ssh -G` (its lowercase key and its value) when it names a forward.
@@ -305,4 +325,31 @@ async fn pass_on(
     };
     vlog!(1, "forward: to {target:?}");
     accepted.send((target, Box::new(socket))).await.is_ok()
+}
+
+/// Bytes of the stream of `-W` that wait between the hub and stdout.
+const STDIO_PIPE: usize = 64 * 1024;
+
+/// Container for the stream of `-W`: stdin and stdout as one socket.
+pub struct Stdio {
+    pub target: Target,
+    pub socket: Box<dyn Socket>,
+    /// Ends once stdout took the last byte of the stream, or failed.
+    pub written: tokio::task::JoinHandle<()>,
+}
+
+/// Makes the socket of `-W` for `target`. The stream writes into a pipe that a task of its own
+/// copies to stdout, so that the last bytes are written even after the hub let the stream go.
+pub fn stdio(target: Target) -> Stdio {
+    let (stream_side, ours) = tokio::io::duplex(STDIO_PIPE);
+    let written = tokio::spawn(async move {
+        let (mut ours, mut stdout) = (ours, tokio::io::stdout());
+        let _ = tokio::io::copy(&mut ours, &mut stdout).await;
+        let _ = tokio::io::AsyncWriteExt::flush(&mut stdout).await;
+    });
+    Stdio {
+        target,
+        socket: Box::new(tokio::io::join(tokio::io::stdin(), stream_side)),
+        written,
+    }
 }

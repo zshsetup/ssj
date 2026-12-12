@@ -156,6 +156,9 @@ pub struct SshOptions {
     /// Run no command: the session only carries the forwards
     #[arg(short = 'N')]
     pub no_command: bool,
+    /// Forward stdin and stdout to a host and port, or a socket, that the host reaches
+    #[arg(short = 'W', value_name = "HOST:PORT")]
+    pub stdio_forward: Vec<String>,
 }
 
 /// Container for the command line of `ssjs`.

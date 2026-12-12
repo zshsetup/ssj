@@ -122,8 +122,11 @@ pub struct SshConfig {
     /// reported.
     pub exit_on_forward_failure: bool,
     /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
-    /// a session without a shell, going to the background, a tunnel, or a `RemoteCommand`.
+    /// a subsystem, going to the background, a tunnel, or a `RemoteCommand`.
     pub for_real_ssh: Option<&'static str>,
+    /// `SessionType none`: no command runs. `ssj` makes such a session for `-N` and `-W`, which
+    /// it knows before the server starts. From the config alone the real `ssh` runs.
+    pub no_session: bool,
 }
 
 /// Reads the output of `ssh -G`: lines of a lowercase key and a value.
@@ -176,10 +179,11 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 }
             }
             "exitonforwardfailure" => out.exit_on_forward_failure = value == "yes",
+            "sessiontype" if value == "none" => out.no_session = true,
             _ => {
                 let setting = match (key, value) {
                     ("forwardx11", "yes") => Some("ForwardX11"),
-                    ("sessiontype", "none" | "subsystem") => Some("SessionType"),
+                    ("sessiontype", "subsystem") => Some("SessionType"),
                     ("forkafterauthentication", "yes") => Some("ForkAfterAuthentication"),
                     ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
                     ("remotecommand", command) if command != "none" => Some("RemoteCommand"),

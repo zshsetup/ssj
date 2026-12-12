@@ -54,14 +54,33 @@ struct Task {
     /// The socket ended its sending, which the stream hears after `held`.
     ended: bool,
     reader: JoinHandle<()>,
-    writer: JoinHandle<()>,
+    /// The writer, which is stopped with the task unless it was let go by [`Task::finish`].
+    writer: Option<JoinHandle<()>>,
+}
+
+impl Task {
+    /// Lets the writer shut the socket down after what it was given, and stops the reader.
+    fn finish(mut self) {
+        self.writer = None;
+    }
 }
 
 impl Drop for Task {
     fn drop(&mut self) {
         self.reader.abort();
-        self.writer.abort();
+        if let Some(writer) = &self.writer {
+            writer.abort();
+        }
     }
+}
+
+/// What [`Hub::handle`] found in a frame.
+#[derive(Debug, Default)]
+pub struct Handled {
+    /// Streams that the other side opens, with their targets.
+    pub opens: Vec<(StreamId, Target)>,
+    /// Streams of this side that the other side could not connect, with the reasons.
+    pub refused: Vec<(StreamId, String)>,
 }
 
 /// Manager for the streams of one side and their local sockets.
@@ -115,20 +134,30 @@ impl Hub {
     }
 
     /// Takes a frame of the other side. Returns the streams that the other side opens, for the
-    /// owner to connect and answer with [`Hub::connected`] or [`Hub::refuse`].
-    pub fn handle(&mut self, frame: StreamFrame) -> Result<Vec<(StreamId, Target)>, Violation> {
-        let mut opens = Vec::new();
+    /// owner to connect and answer with [`Hub::connected`] or [`Hub::refuse`], and those of this
+    /// side that the other side refused.
+    pub fn handle(&mut self, frame: StreamFrame) -> Result<Handled, Violation> {
+        let mut handled = Handled::default();
         for event in self.streams.handle(frame)? {
             match event {
-                StreamEvent::Open { id, target } => opens.push((id, target)),
+                StreamEvent::Open { id, target } => handled.opens.push((id, target)),
                 StreamEvent::Data { id, data } => self.pass_to_socket(id, Write::Data(data)),
                 StreamEvent::End(id) => self.pass_to_socket(id, Write::End),
                 StreamEvent::Room(id) => self.resume(id),
-                StreamEvent::Refused { id, .. } | StreamEvent::Closed(id) => self.drop_stream(id),
+                StreamEvent::Refused { id, reason } => {
+                    self.drop_stream(id);
+                    handled.refused.push((id, reason));
+                }
+                StreamEvent::Closed(id) => self.drop_stream(id),
                 StreamEvent::Opened(_) => {}
             }
         }
-        Ok(opens)
+        Ok(handled)
+    }
+
+    /// Whether the stream of `id` still runs.
+    pub fn is_open(&self, id: StreamId) -> bool {
+        self.streams.is_open(id)
     }
 
     /// Waits for the next event of a socket. It is safe to cancel.
@@ -167,7 +196,11 @@ impl Hub {
     pub fn next_frame(&mut self) -> Option<StreamFrame> {
         let frame = self.streams.next_frame();
         for id in self.streams.take_finished() {
-            self.drop_stream(id);
+            // the socket took all the data, and its writer ends it on its own.
+            if let Some(task) = self.tasks.remove(&id) {
+                task.finish();
+            }
+            self.early.remove(&id);
         }
         frame
     }
@@ -196,7 +229,12 @@ impl Hub {
             held: Vec::new(),
             ended: false,
             reader: tokio::spawn(read(id, read_half, paused, self.events.clone())),
-            writer: tokio::spawn(write(id, write_half, from_owner, self.events.clone())),
+            writer: Some(tokio::spawn(write(
+                id,
+                write_half,
+                from_owner,
+                self.events.clone(),
+            ))),
         };
         self.tasks.insert(id, task);
     }

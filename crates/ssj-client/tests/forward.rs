@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
-use ssj_client::forward::{Endpoint, Forward};
+use ssj_client::forward::{Endpoint, Forward, parse_stdio_target};
 use ssj_client::tunnel::parse_ssh_config;
+use ssj_proto::stream::Target;
 
 fn tcp(host: Option<&str>, port: u16) -> Endpoint {
     Endpoint::Tcp {
@@ -95,5 +96,26 @@ fn a_broken_forward_line_is_left_out() {
         "remoteforward x [h]:1\n",
     ] {
         assert_eq!(parse_ssh_config(line).forwards, [], "{line:?}");
+    }
+}
+
+#[test]
+fn the_target_of_stdio_forwarding_is_a_host_and_port_or_a_socket() {
+    let tcp = |host: &str, port| {
+        Some(Target::Tcp {
+            host: host.to_owned(),
+            port,
+        })
+    };
+    assert_eq!(parse_stdio_target("db:5432"), tcp("db", 5432));
+    assert_eq!(parse_stdio_target("[::1]:22"), tcp("::1", 22));
+    assert_eq!(
+        parse_stdio_target("/run/db.sock"),
+        Some(Target::Unix("/run/db.sock".to_owned()))
+    );
+    for bad in [
+        "db", ":22", "db:", "db:0", "db:70000", "::1:22", "[]:22", "[::1]22",
+    ] {
+        assert_eq!(parse_stdio_target(bad), None, "{bad:?}");
     }
 }

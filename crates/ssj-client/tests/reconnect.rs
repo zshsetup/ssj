@@ -452,6 +452,8 @@ struct Joining {
     attach: bool,
     hangup_detaches: bool,
     remote: Remote,
+    /// The stream of `-W`.
+    stdio: Option<ssj_client::forward::Stdio>,
 }
 
 fn start_client_inner(
@@ -466,6 +468,7 @@ fn start_client_inner(
         attach,
         hangup_detaches,
         remote,
+        stdio,
     } = joining;
     let (typed_tx, typed_rx) = tokio::io::duplex(1 << 20);
     let (shown_tx, shown_rx) = tokio::io::duplex(1 << 20);
@@ -488,6 +491,7 @@ fn start_client_inner(
         net: net_rx,
         hangups,
         forwards,
+        stdio,
     };
     let params = Params {
         identity,
@@ -1785,6 +1789,64 @@ async fn forwarded_connections_lose_no_byte_when_the_link_is_killed() {
         proxy.made.load(Ordering::Relaxed) >= 3,
         "the link was not killed"
     );
+}
+
+#[tokio::test]
+async fn the_stream_of_stdio_forwarding_loses_no_byte_when_the_link_is_killed_and_ends_ssj() {
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    let port = start_echo().await;
+    // stdin and stdout of `ssj`, as one socket.
+    let (socket, far) = tokio::io::duplex(64 * 1024);
+    let stdio = ssj_client::forward::Stdio {
+        target: ssj_proto::stream::Target::Tcp {
+            host: "127.0.0.1".to_owned(),
+            port,
+        },
+        socket: Box::new(socket),
+        written: tokio::spawn(async {}),
+    };
+    let dial = tcp_dial(&server, &client_id, proxy.addr);
+    let terminal = start_client_inner(
+        &server,
+        client_id,
+        vec![Tier::Stream { name: "tcp", dial }],
+        Duration::from_secs(8),
+        ssj_client::run::STREAM_DEAD_AFTER,
+        Joining {
+            stdio: Some(stdio),
+            ..Joining::default()
+        },
+    );
+    let data: Vec<u8> = (0..8_000_000_u32)
+        .map(|i| (i * 29 + i / 991) as u8)
+        .collect();
+    let program = tokio::spawn(send_through(far, data.clone()));
+    for pause in [30, 300] {
+        sleep(Duration::from_millis(pause)).await;
+        proxy.kill.send_modify(|generation| *generation += 1);
+    }
+    let back = timeout(Duration::from_secs(60), program)
+        .await
+        .expect("the stream hangs")
+        .unwrap();
+    assert!(
+        back == data,
+        "{} of {} bytes came back",
+        back.len(),
+        data.len()
+    );
+    assert!(
+        proxy.made.load(Ordering::Relaxed) >= 3,
+        "the link was not killed"
+    );
+    // the end of the stream in both directions ends the client, as with `ssh -W`.
+    let finished = timeout(Duration::from_secs(10), terminal.client)
+        .await
+        .expect("the client stays")
+        .unwrap();
+    assert_eq!(finished, Ok(Finished::Forwarded));
 }
 
 /// Starts an echo on a port of the loopback address, as the target of a forward, and returns the
