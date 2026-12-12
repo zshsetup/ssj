@@ -1270,6 +1270,9 @@ on the server and the client run one.
   The client reports the first answer: `Allocated port N for remote forward to HOST:PORT` for
   port 0 (unless `-q`), as `ssh` does, and a failure as a warning, or under
   `ExitOnForwardFailure yes` as the end of the session (the client hangs up, and ends with 255).
+  Under that setting the client holds the exit status of a command that ended before all the
+  answers came, and a failed forward still ends it with 255. Unlike with `ssh`, the command may
+  have run by then: the server starts it before the client asks for the listeners.
 - The server listens on the loopback addresses only, whatever address the client asks for, as
   sshd does with its default `GatewayPorts no`, and a socket file gets the mode 0600 and goes with
   the session. Each connection that it takes opens a stream with `Target::Forward(index)`, also
@@ -1279,7 +1282,7 @@ on the server and the client run one.
 - The forwards are made by `ssj-server`, which runs as the user, and not by sshd, so the
   `AllowTcpForwarding`, `PermitOpen`, and `PermitListen` of sshd do not limit them: the user could
   make the same connections with any program on the host. `forwarding = false` in `server.toml`
-  turns them off, and the regress test `cfgmatch`, which checks `PermitOpen`, fails.
+  turns them off, and the regress tests `cfgmatch` and `cfgmatchlisten`, which check them, fail.
 
 ### Surviving a server process restart (optional, later)
 

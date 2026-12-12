@@ -378,6 +378,16 @@ impl Client {
                 return Ok(Some(Pumped::Done(Finished::Detached)));
             }
             ServerFrame::Exit(status) => {
+                // under `ExitOnForwardFailure` a failed remote forward decides the end, as with
+                // `ssh`, even after a command that ended at once.
+                if self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a) {
+                    vlog!(
+                        1,
+                        "the command ended: waiting for the answers to the remote forwards"
+                    );
+                    self.held_exit = Some(exit_code(status));
+                    return Ok(None);
+                }
                 link.send(ClientFrame::Close);
                 return Ok(Some(Pumped::Done(Finished::Exited(exit_code(status)))));
             }
@@ -394,7 +404,13 @@ impl Client {
                     self.connect_stream(id, &target);
                 }
             }
-            ServerFrame::Listening { index, port } => self.on_listening(index, port),
+            ServerFrame::Listening { index, port } => {
+                self.on_listening(index, port);
+                if let Some(code) = self.held_exit.filter(|_| self.answered.iter().all(|a| *a)) {
+                    link.send(ClientFrame::Close);
+                    return Ok(Some(Pumped::Done(Finished::Exited(code))));
+                }
+            }
             ServerFrame::ListenFailed { index, reason } => {
                 if let Some(message) = self.on_listen_failed(index, &reason) {
                     link.send(ClientFrame::Hangup);
