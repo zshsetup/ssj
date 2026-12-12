@@ -52,11 +52,26 @@ the workspace root):
 
 The shell of a fresh session starts during the bootstrap:
 
-- After the pin line the client writes a second line, `SSJ START <hex>`, where the hex is a
-  `Hello::Start` frame (window size, selected environment, agent flag), the frame that the client
-  sends later anyway, decoded by the same code and under the same limits. A server that does not
-  find the line, or finds a broken one, ignores it, and the shell starts with the `Hello` as before.
-  Only a plain connect sends it, not `ssjs attach` and not a join of a running session.
+- After the pin line the client writes a second line, `SSJ START <hex> <hex>`. The first hex is
+  a `Hello::Start` frame (window size, selected environment, agent flag), the frame that the client
+  sends later anyway, decoded by the same code and under the same limits. The second is a
+  `Launch` in `postcard`: the program (the shell, a command of at most 32 KiB, or nothing) and
+  whether it gets a terminal. A server that does not find the line, or finds a broken one, ignores
+  it, and the shell starts with the `Hello` as before. Only a plain connect sends it, not
+  `ssjs attach` and not a join of a running session.
+- The client writes the line once `ssh -G` has answered, while the login runs. The launch is
+  decided from the line and the config (`launch::decide`), as `ssh` decides it: `-N`, `-W`, or
+  `SessionType none` run nothing; a command of the line or `RemoteCommand` runs with
+  `$SHELL -c`, and both at once end `ssj` with 255 and the message of `ssh`; `-T`, `-t`, `-tt`,
+  and else `RequestTTY` decide the terminal. The daemon takes the launch in place of its arguments
+  (`--raw`, `--no-command`, and the command in `--shell-arg`), which the login was started with
+  before the config was known. Without a start line those arguments stand.
+- The logins of `ssj` read the same config. Where `ssh -G` shows `RemoteCommand` or
+  `SessionType none`, every login gets `-o RemoteCommand=none` or `-o SessionType=default` before
+  the options of the user, and the login that started without them starts again
+  (`tunnel::login_overrides`; the relay gets those of the jump host). Without the setting the
+  options stay off, since an `ssh` older than it refuses them. `RequestTTY` needs nothing: the
+  logins pass `-T`.
 - The daemon starts the shell at once, with `accept_env` applied as for a `Hello`, and the shell
   runs its startup files while the client makes the handshake. What the shell prints waits in the
   replay buffer.
@@ -531,9 +546,9 @@ redraw.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
   of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
   target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
-  `ClearAllForwardings yes`), `ForwardX11 yes`,
-  `SessionType none` or `subsystem`, `ForkAfterAuthentication yes`, `Tunnel`, and
-  `RemoteCommand`. `ssh -G` answers while the login of `ssj` already runs, which is killed then.
+  `ClearAllForwardings yes`), `ForwardX11 yes`, `SessionType subsystem`,
+  `ForkAfterAuthentication yes`, and `Tunnel`. `ssh -G` answers while the login of `ssj` already
+  runs, which is killed then.
   `ssjs attach` has no line of `ssh` to pass on, and ignores these settings.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
   `PATH` that is not `ssj` (`real_ssh::find`), so a link `~/.local/bin/ssh` to `ssj` in front of
@@ -1294,8 +1309,8 @@ end the socket after the last byte, and a stream that failed stops both tasks.
   shell of the user, so that no startup file prints anything and the session ends as any other:
   when the client hangs up (Ctrl-C, `SIGTERM`, `SIGHUP`), or `ssjs kill` ends it. A lost
   connection keeps it, and the forwards go on after the reconnect. `-N` and `-W` with `--name` or
-  `--auto-attach` are an error. `SessionType none` from the config alone still runs the real
-  `ssh`, since the server starts before `ssh -G` answers (`SshConfig::no_session`).
+  `--auto-attach` are an error. `SessionType none` of the config makes the same session (see the
+  start line in the bootstrap).
 - `-W HOST:PORT` (or `-W PATH`) is a session of `-N` with one stream, which the client opens to
   that target on stdin and stdout (`forward::Stdio`). `ssh -G` gets `-W` with the forwards, and
   says as for `ssh` that the other forwards are off and `ExitOnForwardFailure` on, unless the

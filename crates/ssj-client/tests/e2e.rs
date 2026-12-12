@@ -3404,3 +3404,75 @@ fn stdio_forwarding_to_a_port_that_nobody_listens_on_ends_ssj_as_ssh() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_remote_command_of_the_config_runs_in_place_of_the_shell() {
+    let inner = transport_ssh("remotecommand read x; echo from-config:$x; exit 3\n", "");
+    // as the real `ssh`, which refuses a command of the line beside the one of its config, also
+    // the command of a login of `ssj`, unless the login turns the config off.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\n\
+case \" $* \" in *' -G '*|*' RemoteCommand=none '*) ;;\n\
+  *) echo 'Cannot execute command-line and remote command.' >&2; exit 255 ;;\n\
+esac\n\
+exec {} \"$@\"\n",
+        inner.display()
+    ));
+    let output = run_client_with(&ssh, &["-c", "echo wrong; exit 9"], "xyz\n", &[]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(text(&output.stdout), "from-config:xyz\n", "{output:?}");
+}
+
+#[test]
+fn a_remote_command_of_the_config_and_one_on_the_line_end_ssj_as_ssh() {
+    let ssh = transport_ssh("remotecommand uptime\n", "");
+    let output = raw_command(&ssh, &["ls"])
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert_eq!(
+        text(&output.stderr),
+        "ssj: Cannot execute command-line and remote command.\n"
+    );
+}
+
+#[test]
+fn request_tty_of_the_config_gives_a_command_a_terminal() {
+    for (config, shown) in [
+        ("remotecommand tty; exit 3\nrequesttty force\n", "/dev/"),
+        ("remotecommand tty; exit 3\n", "not a tty"),
+    ] {
+        let ssh = transport_ssh(config, "");
+        let output = run_client_with(&ssh, &[], "", &[]);
+        assert_eq!(output.status.code(), Some(3), "{config:?}: {output:?}");
+        assert!(
+            text(&output.stdout).contains(shown),
+            "{config:?}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn session_type_none_of_the_config_makes_a_session_that_runs_nothing() {
+    let ssh = transport_ssh("sessiontype none\n", "");
+    // the shell would print and end.
+    let shell = ["--server-arg", "--shell-arg", "--server-arg", "-c"];
+    let words = [
+        &shell[..],
+        &["--server-arg", "--shell-arg", "--server-arg", "echo ran"],
+    ]
+    .concat();
+    let mut client = raw_command(&ssh, &words).spawn_locked().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(client.try_wait().unwrap().is_none(), "ssj ended");
+    let status = Command::new("kill")
+        .arg(client.id().to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let output = client.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(129), "{output:?}");
+    assert_eq!(text(&output.stdout), "", "{output:?}");
+}

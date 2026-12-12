@@ -175,8 +175,8 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - and `-f -Z`
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: a `RemoteForward`
-without a target, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `Tunnel`, and
-`RemoteCommand`. `ssjs attach` ignores them.
+without a target, `ForwardX11 yes`, `SessionType subsystem`, `ForkAfterAuthentication`, and
+`Tunnel`. `ssjs attach` ignores them.
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
@@ -308,8 +308,11 @@ has no history: the shell shows its prompt again, and a full-screen program draw
   session.
 - `--name` and `--auto-attach` are refused with a command, since a session that runs already
   would not run it.
+- `RemoteCommand` of the ssh config runs as a command of the line does, and a line with a command
+  of its own is refused, as by `ssh`. `SessionType none` runs nothing, as `-N` does.
 
-A terminal on the host follows the rules of `ssh`:
+A terminal on the host follows the rules of `ssh`, and `RequestTTY` of the ssh config counts
+unless `-t` or `-T` is given:
 
 | Command line | Terminal on the host |
 | -------------------------------- | ------------------------------------------------------------ |

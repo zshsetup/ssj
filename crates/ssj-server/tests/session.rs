@@ -1661,6 +1661,10 @@ fn prestarted(script: &str) -> SessionConfig {
         size: WindowSize::new(30, 100).unwrap(),
         env: Env::default(),
         agent: false,
+        launch: ssj_proto::bootstrap::Launch {
+            program: ssj_proto::bootstrap::Program::Shell,
+            terminal: true,
+        },
     });
     cfg
 }

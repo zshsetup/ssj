@@ -3,6 +3,8 @@
 //! The output of the remote side also contains banners and output of shell startup files, which
 //! are not trusted. Only an exact, complete line is accepted.
 
+use serde::{Deserialize, Serialize};
+
 use crate::env::Env;
 use crate::frame::{ClientFrame, Hello, decode_client};
 use crate::types::{SessionId, SessionName, WindowSize};
@@ -14,8 +16,11 @@ pub const PIN_PREFIX: &str = "SSJ PIN ";
 /// Start of the optional second line that the client writes to the stdin of `ssj-server`: what a
 /// fresh session needs to start its shell at once.
 pub const START_PREFIX: &str = "SSJ START ";
-/// Longest second line the server reads: the hex of the largest frame, and the prefix.
-pub const MAX_START_LINE: usize = 2 * crate::frame::MAX_FRAME_LEN + 64;
+/// Longest command that a start line carries (see [`Program::Command`]).
+pub const MAX_COMMAND_LEN: usize = 32 * 1024;
+/// Longest second line the server reads: the hex of the largest frame, the hex of the largest
+/// [`Launch`], and the prefix.
+pub const MAX_START_LINE: usize = 2 * crate::frame::MAX_FRAME_LEN + 2 * (MAX_COMMAND_LEN + 16) + 64;
 /// First bytes of the stream when the `ssh` channel itself carries the session (`--stdio`). The
 /// client skips everything before it, since shell startup files may print text first.
 pub const SYNC_HEADER: &[u8] = b"\0SSJ_SYNC_STREAM\n";
@@ -343,10 +348,42 @@ pub struct Prestart {
     pub env: Env,
     /// The client offers its ssh agent, so the shell gets a socket for it.
     pub agent: bool,
+    pub launch: Launch,
 }
 
-/// Formats the line `SSJ START <hex of a Start hello frame>`, including the newline. `None` if the
-/// frame cannot be encoded.
+/// What a fresh session runs, and how, as the client knows it once `ssh -G` has answered. It
+/// takes the place of the arguments of the server, which the login was started with before.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launch {
+    pub program: Program,
+    /// Whether the program gets a terminal. Without one it runs on pipes (see `crate::pipes`).
+    pub terminal: bool,
+}
+
+/// The program of a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Program {
+    /// The shell of the user, with the arguments of the server (`-l` by default).
+    Shell,
+    /// A command that the shell runs (`$SHELL -c COMMAND`), as `ssh host COMMAND` does.
+    Command(String),
+    /// Nothing: the session only carries the forwards (`-N` and `-W` of `ssh`).
+    Nothing,
+}
+
+impl Launch {
+    /// Whether the line may carry it.
+    pub fn valid(&self) -> bool {
+        match &self.program {
+            Program::Command(command) => (1..=MAX_COMMAND_LEN).contains(&command.len()),
+            Program::Nothing => !self.terminal,
+            Program::Shell => true,
+        }
+    }
+}
+
+/// Formats the line `SSJ START <hex of a Start hello frame> <hex of the Launch>`, including the
+/// newline. `None` if the frame cannot be encoded, or the [`Launch`] is not valid.
 pub fn format_start(start: &Prestart) -> Option<String> {
     let mut frame = Vec::new();
     ClientFrame::Hello(Hello::Start {
@@ -356,7 +393,15 @@ pub fn format_start(start: &Prestart) -> Option<String> {
     })
     .encode(&mut frame)
     .ok()?;
-    let line = format!("{START_PREFIX}{}\n", hex::encode(frame));
+    if !start.launch.valid() {
+        return None;
+    }
+    let launch = postcard::to_extend(&start.launch, Vec::new()).ok()?;
+    let line = format!(
+        "{START_PREFIX}{} {}\n",
+        hex::encode(frame),
+        hex::encode(launch)
+    );
     debug_assert!(line.len() <= MAX_START_LINE);
     Some(line)
 }
@@ -366,15 +411,28 @@ pub fn format_start(start: &Prestart) -> Option<String> {
 pub fn parse_start(line: &[u8]) -> Result<Prestart, BootstrapError> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let hex = line
+    let fields = line
         .strip_prefix(START_PREFIX.as_bytes())
         .ok_or(BootstrapError::Malformed)?;
-    let frame = parse_hex(hex)?;
+    let mut fields = fields.split(|byte| *byte == b' ');
+    let (Some(frame), Some(launch), None) = (fields.next(), fields.next(), fields.next()) else {
+        return Err(BootstrapError::Malformed);
+    };
+    let (frame, launch) = (parse_hex(frame)?, parse_hex(launch)?);
+    let launch = match postcard::take_from_bytes::<Launch>(&launch) {
+        Ok((launch, [])) if launch.valid() => launch,
+        _ => return Err(BootstrapError::Malformed),
+    };
     match decode_client(&frame) {
         Ok(Some((ClientFrame::Hello(Hello::Start { size, env, agent }), used)))
             if used == frame.len() =>
         {
-            Ok(Prestart { size, env, agent })
+            Ok(Prestart {
+                size,
+                env,
+                agent,
+                launch,
+            })
         }
         _ => Err(BootstrapError::Malformed),
     }

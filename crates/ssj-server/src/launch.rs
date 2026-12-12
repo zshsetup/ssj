@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -13,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use ssj_proto::SessionId;
 use ssj_proto::bootstrap::{
-    MAX_START_LINE, Prestart, format_connect, format_pin, parse_connect, parse_pin, parse_start,
+    Launch, MAX_START_LINE, Prestart, Program, format_connect, format_pin, parse_connect,
+    parse_pin, parse_start,
 };
 use ssj_proto::control::{Reply, SessionState, format_reply};
 use tokio::net::UnixListener;
@@ -131,6 +133,40 @@ pub(crate) fn read_bootstrap_input(
         start_line,
         start,
     })
+}
+
+/// Returns the program of a new session, its arguments, and whether it runs without a terminal.
+/// The client decides them once `ssh -G` has answered, and sends them in the start line: that
+/// takes the place of the arguments of the server, which were set before. The arguments of the
+/// shell (`--shell-arg`) stay for the shell of the user.
+fn program_of(
+    args: &Args,
+    launch: Option<&Launch>,
+    shell: PathBuf,
+) -> (PathBuf, Vec<OsString>, bool) {
+    let shell_args = if args.shell_args.is_empty() {
+        vec!["-l".into()]
+    } else {
+        args.shell_args.clone()
+    };
+    let (program, raw) = match launch {
+        Some(launch) => (launch.program.clone(), !launch.terminal),
+        None if args.no_command => (Program::Nothing, true),
+        // the arguments of the server hold the command, if there is one.
+        None => (Program::Shell, args.raw),
+    };
+    match program {
+        Program::Shell => (shell, shell_args, raw),
+        // as `ssh host command` runs `$SHELL -c command`, without `-l`.
+        Program::Command(command) => (shell, vec!["-c".into(), command.into()], raw),
+        // without a command the session waits for its end with a program that does nothing, so
+        // that it ends as any other: when the client hangs up, or the session is killed. No shell
+        // of the user runs, as with `ssh -N`, so nothing of its startup files reaches the client.
+        Program::Nothing => {
+            let idle = ["-c", "exec sleep 2147483647"];
+            ("/bin/sh".into(), idle.map(OsString::from).to_vec(), raw)
+        }
+    }
 }
 
 fn fail(message: &str, code: u8) -> ExitCode {
@@ -381,20 +417,8 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         .clone()
         .or_else(|| std::env::var_os("SHELL").map(Into::into))
         .unwrap_or_else(|| "/bin/sh".into());
-    let shell_args = if args.shell_args.is_empty() {
-        vec!["-l".into()]
-    } else {
-        args.shell_args.clone()
-    };
-    // without a command the session waits for its end with a program that does nothing, so that
-    // it ends as any other: when the client hangs up, or the session is killed. No shell of the
-    // user runs, as with `ssh -N`, so nothing of its startup files reaches the client.
-    let (program, shell_args) = if args.no_command {
-        let idle = ["-c", "exec sleep 2147483647"];
-        ("/bin/sh".into(), idle.map(OsString::from).to_vec())
-    } else {
-        (shell, shell_args)
-    };
+    let launch = input.start.as_ref().map(|start| &start.launch);
+    let (program, shell_args, raw) = program_of(&args, launch, shell);
     let config = SessionConfig {
         id: id.clone(),
         template: SpawnTemplate {
@@ -403,7 +427,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
             env: base_env(),
             cwd: None,
         },
-        raw: args.raw,
+        raw,
         accept_env: settings.accept_env.clone(),
         replay_capacity: settings.replay_capacity,
         away_after: settings.away_after,
@@ -432,7 +456,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         state: std::sync::Mutex::new(SessionState::Disconnected),
         frontend: Mutex::new(frontend),
         commands: commands.clone(),
-        raw: args.raw,
+        raw,
     });
     tokio::spawn(serve_control(listener, context.clone()));
 

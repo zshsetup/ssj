@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use ssj_net::relay::{RelayKeys, random_secret};
-use ssj_proto::bootstrap::{CHOICE_EXIT_CODE, Connect, Prestart};
+use ssj_proto::bootstrap::{CHOICE_EXIT_CODE, Connect, Prestart, Program};
 use ssj_proto::control::{SessionInfo, SessionState};
 use ssj_proto::{Env, EnvFilter};
 use tokio::signal::unix::{SignalKind, signal};
@@ -28,7 +28,7 @@ use crate::install::{Decision, confirm, decide, install, interactive};
 use crate::relay::{self, Failure, Hop};
 use crate::status::{LineStatus, Status, TitleStatus};
 use crate::terminal::{RawMode, window_size};
-use crate::tunnel::{Held, Kind, SshConfig, ssh_config_of, with_held};
+use crate::tunnel::{Held, Kind, SshConfig, login_overrides, ssh_config_of, with_held};
 use crate::vlog;
 
 /// Returns the agent socket to forward, or `None` if the user did not ask for it or there is no
@@ -634,7 +634,14 @@ async fn finish_relay(
                 match install(&jump).await {
                     Ok(path) => {
                         eprintln!("ssj: installed {path}");
-                        started = relay::begin(args, &plan.hop, &plan.secret, plan.agent).await;
+                        started = relay::begin(
+                            args,
+                            &plan.hop,
+                            &plan.secret,
+                            plan.agent,
+                            &login_overrides(&plan.hop_config),
+                        )
+                        .await;
                     }
                     Err(message) => say(args, &format!("ssj: {message}")),
                 }
@@ -751,25 +758,55 @@ pub(super) async fn connect_session(
         let fingerprint = identity.fingerprint();
         // the login takes longer than `ssh -G`, and the server reads its input only after it, so
         // the login starts first and the input follows.
-        let spawned = spawn_server(&args, &first_arguments(&args, extra).0).ok();
+        let mut spawned = spawn_server(&args, &first_arguments(&args, extra).0).ok();
         let ssh = crate::tunnel::ssh_config(&args).await;
+        // a setting of the config that changes what a login runs needs an option against it on
+        // every login of `ssj`, and the login that started without it starts again.
+        let overrides = ssh.as_ref().map(login_overrides).unwrap_or_default();
+        let fixed;
+        let args = if overrides.is_empty() {
+            &args
+        } else {
+            vlog!(1, "the ssh config changes what a login runs: {overrides:?} for the logins");
+            drop(spawned.take());
+            let mut with = args.clone();
+            with.ssh_options.splice(0..0, overrides);
+            fixed = with;
+            &fixed
+        };
         // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
         // real `ssh`, which makes a login of its own.
-        // `SessionType none` that the line does not ask for (`-N`, `-W`) comes from the config.
-        let session_type =
-            |c: &SshConfig| (c.no_session && !args.no_command).then_some("SessionType");
-        if let Some(setting) = ssh
-            .as_ref()
-            .and_then(|c| c.for_real_ssh.or_else(|| session_type(c)))
+        if let Some(setting) = ssh.as_ref().and_then(|c| c.for_real_ssh)
             && fresh
         {
             drop(spawned);
             vlog!(1, "the ssh config sets {setting}, which ssj does not take: running ssh");
             return Err(crate::real_ssh::exec(&args.ssh_command, &args.ssh_words));
         }
+        // what a new session runs, with `RemoteCommand`, `SessionType`, and `RequestTTY` of the
+        // config. The start line takes it to the server, in place of the arguments of the login.
+        let launch = if fresh {
+            let input_terminal =
+                !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
+            match crate::launch::decide(args, ssh.as_ref(), input_terminal) {
+                Ok((launch, warning)) => {
+                    if let Some(warning) = warning {
+                        say(args, warning);
+                    }
+                    Some(launch)
+                }
+                Err(message) => {
+                    drop(spawned);
+                    exit_code.set(255);
+                    return Err(message);
+                }
+            }
+        } else {
+            None
+        };
         // beside the login, which has run a `ProxyCommand` on the way once, as `ssh` would. The
         // session stays on it; with `refuse` it ends here.
-        let proxied = match check_proxy_command(&args, ssh.as_ref()).await {
+        let proxied = match check_proxy_command(args, ssh.as_ref()).await {
             Ok(proxied) => proxied,
             Err(message) => {
                 drop(spawned);
@@ -782,10 +819,10 @@ pub(super) async fn connect_session(
             ssh.as_ref().and_then(|c| c.hostname.as_deref()),
             ssh.as_ref().is_some_and(|c| c.jump)
         );
-        let env = local_env(&args, ssh.as_ref())?;
+        let env = local_env(args, ssh.as_ref())?;
         // the listeners come before the session, so that a port in use can still end `ssj` with
         // `ExitOnForwardFailure`. What they take waits for the first link.
-        let (forwards, remote) = match listen_for_forwards(&args, ssh.as_ref()) {
+        let (forwards, remote) = match listen_for_forwards(args, ssh.as_ref()) {
             Ok(forwards) => forwards,
             Err(message) => {
                 exit_code.set(255);
@@ -793,42 +830,52 @@ pub(super) async fn connect_session(
                 return Err(message);
             }
         };
-        let (forward, socket) = agent_wanted(&args, ssh.as_ref());
+        let (forward, socket) = agent_wanted(args, ssh.as_ref());
         let agent = agent_socket(forward, socket);
         if forward && agent.is_none() {
             // the connection goes on, as the shell is useful without the agent
             say(
-                &args,
+                args,
                 "ssj: warning: no agent running (SSH_AUTH_SOCK is not set), so the agent is not forwarded",
             );
         }
-        let prestart = fresh.then(|| Prestart {
+        let prestart = launch.clone().map(|launch| Prestart {
             size: window_size(),
             env: env.clone(),
             agent: agent.is_some(),
+            launch,
         });
-        let plan = relay_plan(&args, ssh.as_ref()).await;
+        let plan = relay_plan(args, ssh.as_ref()).await;
         let beginning = async {
             match &plan {
-                Some(plan) => Some(relay::begin(&args, &plan.hop, &plan.secret, plan.agent).await),
+                Some(plan) => Some(
+                    relay::begin(
+                        args,
+                        &plan.hop,
+                        &plan.secret,
+                        plan.agent,
+                        &login_overrides(&plan.hop_config),
+                    )
+                    .await,
+                ),
                 None => None,
             }
         };
         let (connect, address, started) = tokio::join!(
             start_or_install(
-                &args,
+                args,
                 config,
                 &fingerprint,
                 extra,
                 prestart.as_ref(),
                 spawned
             ),
-            udp_address(&args, ssh.as_ref()),
+            udp_address(args, ssh.as_ref()),
             beginning
         );
         let (connect, held) = connect?;
         let (relayed, relay_ready) =
-            match finish_relay(&args, config, plan, started, ssh.as_ref(), &connect).await {
+            match finish_relay(args, config, plan, started, ssh.as_ref(), &connect).await {
                 Some((addr, keys, ready)) => (Some((addr, keys)), Some(ready)),
                 None => (None, None),
             };
@@ -840,7 +887,7 @@ pub(super) async fn connect_session(
             connect.udp
         );
         let mut tiers =
-            build_tiers(&args, &connect, ssh.as_ref(), address, relayed, &linked).await?;
+            build_tiers(args, &connect, ssh.as_ref(), address, relayed, &linked).await?;
         if proxied {
             tiers = without_new_logins(tiers);
         }
@@ -852,12 +899,13 @@ pub(super) async fn connect_session(
             tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
         );
         let ready = (connect, new, env, tiers, held_stream, agent, relay_ready, proxied);
-        Ok::<_, String>((ready, (forwards, remote)))
+        Ok::<_, String>((ready, (forwards, remote), launch))
     }
     .await;
     let (
         (connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied),
         (forwards, remote),
+        launch,
     ) = match prepared {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -866,6 +914,13 @@ pub(super) async fn connect_session(
         }
     };
 
+    // the client follows what the new session runs: on pipes without a terminal, and with no
+    // input for a session that runs nothing.
+    let mut args = args;
+    if let Some(launch) = &launch {
+        args.raw = !launch.terminal;
+        args.null_input |= launch.program == Program::Nothing;
+    }
     // the server says the name: it is not only the one the user typed (`ssjs attach host` joins a
     // session whose name the user may not remember).
     let session_name = connect.name.as_ref().map(|name| name.as_str().to_owned());

@@ -221,10 +221,12 @@ As implemented in 0.4.0, the shape differs from the plan below:
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
   `-w -X -Y -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
-  not take yet (a `RemoteForward` without a target, `ForwardX11`, `SessionType`,
-  `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`). Nothing is refused: an option moves
-  from the real `ssh` to `ssj` when `ssj` does it, with its tests and the regress tests of
-  OpenSSH that use it. A host without the server is installed as before (`auto_install`).
+  not take yet (a `RemoteForward` without a target, `ForwardX11`, `SessionType subsystem`,
+  `ForkAfterAuthentication`, and `Tunnel`). `RemoteCommand`, `SessionType none`, and
+  `RequestTTY` are in `ssj`: the start line carries what the session runs. Nothing is
+  refused: an option moves from the real `ssh` to `ssj` when `ssj` does it, with its tests and
+  the regress tests of OpenSSH that use it. A host without the server is installed as before
+  (`auto_install`).
 - `ssjs dropin enable|disable` makes and removes the link, without `SSJ_REAL_SSH`: the real
   `ssh` is the next one in the `PATH`.
 

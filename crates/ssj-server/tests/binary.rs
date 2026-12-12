@@ -1,5 +1,6 @@
 mod common;
 
+use ssj_proto::bootstrap::Program;
 use std::time::Duration;
 
 use common::*;
@@ -64,22 +65,37 @@ async fn bootstrap_prints_one_line_releases_the_pipe_and_leaves_a_working_daemon
 
 #[tokio::test]
 async fn the_daemon_starts_the_shell_from_the_start_line_before_a_client_connects() {
-    use ssj_proto::bootstrap::{Prestart, format_start};
+    run_from_the_start_line(
+        Program::Shell,
+        "echo early-marker; read x; echo got:$x; exit 3",
+    )
+    .await;
+}
+
+// the start line, which the client writes once `ssh -G` has answered, takes the place of the
+// arguments that the login was started with: here the `RemoteCommand` of a config.
+#[tokio::test]
+async fn the_command_of_the_start_line_runs_in_place_of_the_arguments_of_the_server() {
+    let command = "echo early-marker; read x; echo got:$x; exit 3";
+    run_from_the_start_line(Program::Command(command.to_owned()), "echo wrong; exit 9").await;
+}
+
+async fn run_from_the_start_line(program: Program, script: &str) {
+    use ssj_proto::bootstrap::{Launch, Prestart, format_start};
     let runtime = runtime_dir();
     let client = Identity::generate();
     let start = format_start(&Prestart {
         size: size(),
         env: Env::default(),
         agent: false,
+        launch: Launch {
+            program,
+            terminal: true,
+        },
     })
     .unwrap();
     let stdin = format!("{}{start}", format_pin(&client.fingerprint()));
-    let (status, stdout, stderr, _) = run_bootstrap(
-        &runtime,
-        &stdin,
-        free_range(),
-        "echo early-marker; read x; echo got:$x; exit 3",
-    );
+    let (status, stdout, stderr, _) = run_bootstrap(&runtime, &stdin, free_range(), script);
     assert!(status.success(), "{}", String::from_utf8_lossy(&stderr));
     let connect = ssj_proto::bootstrap::parse_connect(&stdout)
         .unwrap()

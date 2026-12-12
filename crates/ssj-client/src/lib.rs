@@ -11,6 +11,7 @@ pub mod echo;
 pub mod edit;
 pub mod forward;
 pub mod install;
+pub mod launch;
 pub mod log;
 pub mod netwatch;
 pub mod options;

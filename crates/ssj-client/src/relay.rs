@@ -108,17 +108,20 @@ pub struct Started {
 }
 
 /// Runs the relay on the jump host and returns once it has said its port. `agent` offers the
-/// agent of this machine to the jump host, for the login from there to the destination.
+/// agent of this machine to the jump host, for the login from there to the destination, and
+/// `overrides` are those of [`crate::tunnel::login_overrides`] for the jump host.
 pub async fn begin(
     args: &Args,
     hop: &Hop,
     secret: &[u8; 32],
     agent: bool,
+    overrides: &[String],
 ) -> Result<Started, Failure> {
     let command = remote_command(args, &["--relay".to_owned()]);
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
         .args(crate::tunnel::NO_FORWARDS)
+        .args(overrides)
         .args(&args.jump_options)
         .args(hop.port_args());
     if agent {

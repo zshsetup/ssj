@@ -27,6 +27,21 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(2);
 /// of the user, so that they win.
 pub const NO_FORWARDS: [&str; 2] = ["-o", "ClearAllForwardings=yes"];
 
+/// Returns the options for the logins of `ssj` against settings of the ssh config that change
+/// what a login runs: `RemoteCommand` would take the place of the command of `ssj`, and
+/// `SessionType none` would run none. An `ssh` older than these settings does not know the
+/// options either, so they go only where `ssh -G` shows the setting.
+pub fn login_overrides(config: &SshConfig) -> Vec<String> {
+    let mut options = Vec::new();
+    if config.remote_command.is_some() {
+        options.extend(["-o", "RemoteCommand=none"].map(str::to_owned));
+    }
+    if config.no_session {
+        options.extend(["-o", "SessionType=default"].map(str::to_owned));
+    }
+    options
+}
+
 /// Options for an `ssh` that logs in after the session has run: it goes past a shared connection
 /// (`ControlMaster`), whose TCP connection may have died with the network that was just lost. A
 /// master that has not noticed takes the new login and hangs it.
@@ -122,11 +137,14 @@ pub struct SshConfig {
     /// reported.
     pub exit_on_forward_failure: bool,
     /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
-    /// a subsystem, going to the background, a tunnel, or a `RemoteCommand`.
+    /// a subsystem, going to the background, or a tunnel.
     pub for_real_ssh: Option<&'static str>,
-    /// `SessionType none`: no command runs. `ssj` makes such a session for `-N` and `-W`, which
-    /// it knows before the server starts. From the config alone the real `ssh` runs.
+    /// `SessionType none`: no command runs, as with `-N`.
     pub no_session: bool,
+    /// `RemoteCommand`: the command that runs when the line has none.
+    pub remote_command: Option<String>,
+    /// `RequestTTY`, which `-t` and `-T` override.
+    pub request_tty: crate::launch::RequestTty,
 }
 
 /// Reads the output of `ssh -G`: lines of a lowercase key and a value.
@@ -180,13 +198,16 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
             }
             "exitonforwardfailure" => out.exit_on_forward_failure = value == "yes",
             "sessiontype" if value == "none" => out.no_session = true,
+            "remotecommand" if value != "none" => out.remote_command = Some(value.to_owned()),
+            "requesttty" => {
+                out.request_tty = crate::launch::RequestTty::parse(value).unwrap_or_default();
+            }
             _ => {
                 let setting = match (key, value) {
                     ("forwardx11", "yes") => Some("ForwardX11"),
                     ("sessiontype", "subsystem") => Some("SessionType"),
                     ("forkafterauthentication", "yes") => Some("ForkAfterAuthentication"),
                     ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
-                    ("remotecommand", command) if command != "none" => Some("RemoteCommand"),
                     _ => None,
                 };
                 out.for_real_ssh = out.for_real_ssh.or(setting);

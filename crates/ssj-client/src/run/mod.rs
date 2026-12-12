@@ -257,11 +257,15 @@ async fn session(mut args: Args) -> u8 {
     } else if args.command == Command::Connect {
         let input_terminal =
             !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
-        let (terminal, warning) = wants_terminal(&args, input_terminal);
-        if let Some(warning) = warning {
-            say(&args, warning);
-        }
-        args.raw = !terminal;
+        // a guess from the line alone, for the arguments of the login, which starts before `ssh -G`
+        // answers. The start line carries the decision with the config (see `crate::launch`).
+        args.raw = match crate::launch::decide(&args, None, input_terminal) {
+            Ok((launch, _)) => !launch.terminal,
+            Err(message) => {
+                eprintln!("ssj: {message}");
+                return 255;
+            }
+        };
     }
     if args.raw && !args.no_command {
         args.server_args.push("--raw".to_owned());
@@ -324,28 +328,6 @@ async fn session(mut args: Args) -> u8 {
                 1
             }
         },
-    }
-}
-
-/// Whether a new session gets a terminal on the host, by the rules of `ssh`: a shell does when
-/// the input is a terminal, a command only with `-t`, anything with `-tt`, and nothing with `-T`.
-/// The second value is the warning of `ssh` when `-t` is given without a terminal.
-fn wants_terminal(args: &Args, input_terminal: bool) -> (bool, Option<&'static str>) {
-    if args.no_tty {
-        return (false, None);
-    }
-    if args.tty >= 2 {
-        return (true, None);
-    }
-    let asked = args.tty == 1 || args.remote_command.is_none();
-    match (asked, input_terminal) {
-        (true, true) => (true, None),
-        (false, _) => (false, None),
-        (true, false) if args.tty == 1 => (
-            false,
-            Some("ssj: no terminal on the host, because stdin is not a terminal (-tt forces one)"),
-        ),
-        (true, false) => (false, None),
     }
 }
 

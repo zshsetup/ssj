@@ -1,6 +1,6 @@
 use ssj_client::cli::Transport;
 use ssj_client::tunnel::{
-    Kind, SshConfig, jump_in_config, login_options, parse_ssh_config, tier_order,
+    Kind, SshConfig, jump_in_config, login_options, login_overrides, parse_ssh_config, tier_order,
 };
 
 #[test]
@@ -145,7 +145,8 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         ("sessiontype subsystem\n", Some("SessionType")),
         // `-N` and `-W` make it, and the config alone is decided with the command line.
         ("sessiontype none\n", None),
-        ("remotecommand tmux attach\n", Some("RemoteCommand")),
+        // ssj runs the command of the config itself (see `ssj_client::launch`).
+        ("remotecommand tmux attach\n", None),
         ("remotecommand none\nforkafterauthentication no\n", None),
     ] {
         assert_eq!(parse_ssh_config(lines).for_real_ssh, setting, "{lines:?}");
@@ -185,5 +186,16 @@ fn a_login_after_the_session_ran_goes_past_a_shared_connection() {
             "-o",
             "ServerAliveInterval=5"
         ]
+    );
+}
+
+#[test]
+fn the_logins_of_ssj_turn_off_what_the_config_would_run_in_their_place() {
+    let overrides = |text: &str| login_overrides(&parse_ssh_config(text));
+    // an `ssh` before `RemoteCommand` and `SessionType` would refuse the options.
+    assert!(overrides("sessiontype default\nrequesttty auto\n").is_empty());
+    assert_eq!(
+        overrides("remotecommand tmux\nsessiontype none\n"),
+        ["-o", "RemoteCommand=none", "-o", "SessionType=default"]
     );
 }
