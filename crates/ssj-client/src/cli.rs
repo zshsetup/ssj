@@ -77,6 +77,8 @@ pub enum Command {
     Edit,
     /// Make `ssh` a link to this program, or remove the link.
     Dropin { enable: bool, dir: Option<PathBuf> },
+    /// Run the real `ssh` with these words, for a query (`-Q`, `-G`) that makes no connection.
+    Ssh(Vec<String>),
     /// Print the cached session names of a host, or of all hosts, for tab completion.
     Complete {
         host: Option<String>,
@@ -292,7 +294,7 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 }
 
 /// Options of `ssh` that `ssj` does not take, with what they are for.
-pub const NOT_TAKEN: [(char, &str); 16] = [
+pub const NOT_TAKEN: [(char, &str); 14] = [
     ('L', "port forwarding"),
     ('R', "port forwarding"),
     ('D', "port forwarding"),
@@ -306,8 +308,6 @@ pub const NOT_TAKEN: [(char, &str); 16] = [
     ('M', "connection sharing"),
     ('O', "connection sharing"),
     ('s', "subsystems"),
-    ('G', "printing the configuration"),
-    ('Q', "queries"),
     ('Z', "listing the keys"),
 ];
 
@@ -328,39 +328,52 @@ struct Line {
     destination: Option<String>,
     /// The words of the command on the host.
     command: Vec<String>,
+    /// Whether `-Q` or `-G` asks the real `ssh`, which answers without a connection.
+    query: bool,
+    /// The words without the long options of `ssj`, which `ssh` does not know: what a query passes
+    /// on.
+    ssh_words: Vec<String>,
 }
+
+/// The options of `ssh` that print something and make no connection, which the real `ssh`
+/// answers: `-Q` with what it takes (a query word), `-G` without a value.
+const QUERIES: [(char, bool); 2] = [('Q', true), ('G', false)];
 
 /// Splits the words of `ssj` into the options, the destination, and the command, as `ssh` does:
 /// options may stand before and after the destination, and the command begins at the first word
 /// after the destination that is no option, or after a `--`. The options come back in the forms
 /// `-xVALUE` and `--long=VALUE`, so that a value that starts with a dash stays a value.
 fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String> {
-    let mut options = Vec::new();
-    let mut destination: Option<String> = None;
+    let mut line = Line {
+        options: Vec::new(),
+        destination: None,
+        command: Vec::new(),
+        query: false,
+        ssh_words: Vec::new(),
+    };
+    // an option that `ssj` refuses is an error unless a query makes the line one for `ssh`.
+    let mut refused: Option<String> = None;
     let mut i = 0;
     while i < words.len() {
         let word = &words[i];
         i += 1;
         if word == "--" {
-            if destination.is_none() {
-                destination = words.get(i).cloned();
+            line.ssh_words.extend_from_slice(&words[i - 1..]);
+            if line.destination.is_none() {
+                line.destination = words.get(i).cloned();
                 i += 1;
             }
-            return Ok(Line {
-                options,
-                destination,
-                command: words.get(i..).unwrap_or_default().to_vec(),
-            });
+            line.command = words.get(i..).unwrap_or_default().to_vec();
+            break;
         }
         if !word.starts_with('-') || word == "-" {
-            if destination.is_some() {
-                return Ok(Line {
-                    options,
-                    destination,
-                    command: words[i - 1..].to_vec(),
-                });
+            if line.destination.is_some() {
+                line.ssh_words.extend_from_slice(&words[i - 1..]);
+                line.command = words[i - 1..].to_vec();
+                break;
             }
-            destination = Some(word.clone());
+            line.ssh_words.push(word.clone());
+            line.destination = Some(word.clone());
             continue;
         }
         if let Some(long) = word.strip_prefix("--") {
@@ -371,26 +384,33 @@ fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String>
                 .is_some_and(|arg| arg.get_action().takes_values());
             match words.get(i) {
                 Some(value) if takes_value && !long.contains('=') => {
-                    options.push(format!("--{name}={value}"));
+                    line.options.push(format!("--{name}={value}"));
                     i += 1;
                 }
-                _ => options.push(word.clone()),
+                _ => line.options.push(word.clone()),
             }
             continue;
         }
+        let first = i - 1;
         let cluster: Vec<char> = word[1..].chars().collect();
         for (at, letter) in cluster.iter().enumerate() {
-            if let Some((_, what)) = NOT_TAKEN.iter().find(|(c, _)| c == letter) {
-                return Err(format!(
-                    "-{letter} ({what}) is not supported; use ssh for it"
-                ));
+            let query = QUERIES.iter().find(|(c, _)| c == letter);
+            if query.is_some() {
+                line.query = true;
+            } else if let Some((_, what)) = NOT_TAKEN.iter().find(|(c, _)| c == letter) {
+                refused.get_or_insert_with(|| {
+                    format!("-{letter} ({what}) is not supported; use ssh for it")
+                });
             }
-            let takes_value = command
-                .get_arguments()
-                .find(|arg| arg.get_short() == Some(*letter))
-                .is_some_and(|arg| arg.get_action().takes_values());
+            let takes_value = match query {
+                Some((_, takes_value)) => *takes_value,
+                None => command
+                    .get_arguments()
+                    .find(|arg| arg.get_short() == Some(*letter))
+                    .is_some_and(|arg| arg.get_action().takes_values()),
+            };
             if !takes_value {
-                options.push(format!("-{letter}"));
+                line.options.push(format!("-{letter}"));
                 continue;
             }
             let rest: String = cluster[at + 1..].iter().collect();
@@ -404,15 +424,15 @@ fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String>
             } else {
                 rest
             };
-            options.push(format!("-{letter}{value}"));
+            line.options.push(format!("-{letter}{value}"));
             break;
         }
+        line.ssh_words.extend_from_slice(&words[first..i]);
     }
-    Ok(Line {
-        options,
-        destination,
-        command: Vec::new(),
-    })
+    match refused {
+        Some(message) if !line.query => Err(message),
+        _ => Ok(line),
+    }
 }
 
 /// Parses the arguments of `ssj`, which follow the grammar of `ssh`: options, the destination,
@@ -424,7 +444,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         options,
         destination,
         command: remote,
+        query,
+        ssh_words,
     } = split_line(&command, &words)?;
+    if query {
+        // the real `ssh` answers; of the options of `ssj` only the `ssh` command counts.
+        let mut args = Args::blank();
+        if let Some(value) = options
+            .iter()
+            .find_map(|o| o.strip_prefix("--ssh-command="))
+        {
+            args.ssh_command = crate::options::parse_ssh_command(value)?;
+        }
+        args.command = Command::Ssh(ssh_words);
+        return Ok(args);
+    }
     let mut line = vec!["ssj".to_owned()];
     line.extend(options);
     if let Some(destination) = destination {

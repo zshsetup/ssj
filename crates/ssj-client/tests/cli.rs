@@ -655,6 +655,35 @@ fn an_option_of_ssh_that_ssj_does_not_take_says_what_it_is_for() {
 }
 
 #[test]
+fn a_query_goes_to_the_real_ssh_without_the_options_of_ssj() {
+    use ssj_client::cli::Command;
+    let words = |line: &[&str]| -> Vec<String> { line.iter().map(|w| (*w).to_owned()).collect() };
+    for (line, passed) in [
+        (vec!["-Q", "cipher"], vec!["-Q", "cipher"]),
+        (vec!["-Qkex"], vec!["-Qkex"]),
+        // the long options are those of ssj, which ssh does not know.
+        (
+            vec!["--transport", "udp", "-G", "-p", "22", "host"],
+            vec!["-G", "-p", "22", "host"],
+        ),
+        (vec!["host", "-G", "--relay=none"], vec!["host", "-G"]),
+        // an option that ssj refuses is the business of ssh in a query.
+        (
+            vec!["-L", "1:a:2", "-G", "host"],
+            vec!["-L", "1:a:2", "-G", "host"],
+        ),
+        (vec!["-vG", "host", "ls"], vec!["-vG", "host", "ls"]),
+    ] {
+        let parsed = args(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        assert_eq!(parsed.command, Command::Ssh(words(&passed)), "{line:?}");
+    }
+    let replaced = args(&["--ssh-command", "ssh -F cfg", "-G", "host"]).unwrap();
+    assert_eq!(replaced.ssh_command, ["ssh", "-F", "cfg"]);
+    // the query word belongs to -Q and is no destination.
+    assert!(args(&["-Q"]).is_err());
+}
+
+#[test]
 fn send_env_is_kept_for_the_session_to_add_to_the_patterns_of_ssh() {
     let parsed = args(&["--send-env", "LC_THEME", "--send-env", "EDITOR", "host"]).unwrap();
     assert_eq!(parsed.send_env_add, ["LC_THEME", "EDITOR"]);

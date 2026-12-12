@@ -38,3 +38,19 @@ fn executable(file: &Path) -> bool {
 pub fn same_file(file: &Path, me: &Path) -> bool {
     file.canonicalize().is_ok_and(|real| real == me)
 }
+
+/// Replaces this process with `ssh_command` and `words`, and returns the exit code of `ssh` (255)
+/// only when that fails.
+pub fn exec(ssh_command: &[String], words: &[String]) -> u8 {
+    use std::os::unix::process::CommandExt;
+    let Some((program, first)) = ssh_command.split_first() else {
+        eprintln!("ssj: the ssh command is empty");
+        return 255;
+    };
+    let err = std::process::Command::new(program)
+        .args(first)
+        .args(words)
+        .exec();
+    eprintln!("ssj: cannot run {program}: {err}");
+    255
+}

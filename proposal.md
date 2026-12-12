@@ -219,7 +219,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
   `ssj connect`. The commands for the sessions moved to `ssjs` (or `ssj-sessions`), the same
   program under another name, which the release archive has as links.
 - An option of `ssh` that `ssj` does not take is an error that names what it is for, never an
-  `exec` of the real `ssh`. A host without the server is installed as before (`auto_install`).
+  `exec` of the real `ssh`. Only the queries `-Q` and `-G`, which make no connection, go to the
+  real `ssh`. A host without the server is installed as before (`auto_install`).
 - `ssjs dropin enable|disable` makes and removes the link, without `SSJ_REAL_SSH`: the real
   `ssh` is the next one in the `PATH`.
 

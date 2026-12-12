@@ -2613,6 +2613,30 @@ fn ssj_as_ssh_runs_the_ssh_behind_it_in_the_path() {
 }
 
 #[test]
+fn a_query_is_answered_by_the_ssh_behind_ssj_in_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let names = linked_names();
+    let real = std::env::temp_dir().join(format!("ssjt-query-{}", std::process::id()));
+    std::fs::create_dir_all(&real).unwrap();
+    let script = real.join("ssh");
+    std::fs::write(&script, "#!/bin/sh\necho \"real: $*\"\nexit 3\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new(names.join("ssh"))
+        .env(
+            "PATH",
+            format!("{}:{}:/usr/bin:/bin", names.display(), real.display()),
+        )
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["--transport", "udp", "-G", "-p", "22", "host"])
+        .output()
+        .unwrap();
+    // the words of ssh only, and the exit code of the real one.
+    assert_eq!(text(&output.stdout), "real: -G -p 22 host\n", "{output:?}");
+    assert_eq!(output.status.code(), Some(3));
+    let _ = std::fs::remove_dir_all(&real);
+}
+
+#[test]
 fn n_gives_the_command_an_empty_input() {
     // the input stays open, and only `-n` lets `wc` see an end.
     let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])
