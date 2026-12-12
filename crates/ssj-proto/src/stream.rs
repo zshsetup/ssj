@@ -437,6 +437,16 @@ impl Streams {
         Ok(events)
     }
 
+    /// Whether [`Streams::next_frame`] has a frame.
+    pub fn has_frames(&self) -> bool {
+        !self.control.is_empty()
+            || self.streams.values().any(|s| {
+                s.due_ack().is_some()
+                    || s.sent < s.end()
+                    || (s.ending && !s.end_sent && s.sent == s.end())
+            })
+    }
+
     /// The next frame to send: answers and acknowledgements first, then the data of the streams
     /// in turn, then their ends.
     pub fn next_frame(&mut self) -> Option<StreamFrame> {
