@@ -176,8 +176,9 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - and `-Z`
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: a `RemoteForward`
-without a target, `ForwardX11 yes`, `SessionType subsystem`, `ForkAfterAuthentication` without
-`-f` on the line, and `Tunnel`. `ssjs attach` ignores them.
+without a target, `ForwardX11 yes`, `ControlMaster yes` or `ask` (as `-M`; `auto` stays with
+`ssj`), `SessionType subsystem`, `ForkAfterAuthentication` without `-f` on the line, and `Tunnel`.
+`ssjs attach` ignores them.
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |

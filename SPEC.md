@@ -546,10 +546,11 @@ redraw.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
   of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
   target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
-  `ClearAllForwardings yes`), `ForwardX11 yes`, `SessionType subsystem`,
-  `ForkAfterAuthentication yes` without `-f` on the line, and `Tunnel`. `ssh -G` answers while
-  the login of `ssj` already runs, which is killed then. `ssjs attach` has no line of `ssh` to
-  pass on, and ignores these settings.
+  `ClearAllForwardings yes`), `ForwardX11 yes`, `ControlMaster yes` or `ask` (which is `-M`:
+  the `ssh` of the line is to be the master that `ssh -O` asks; `auto` only uses one),
+  `SessionType subsystem`, `ForkAfterAuthentication yes` without `-f` on the line, and `Tunnel`.
+  `ssh -G` answers while the login of `ssj` already runs, which is killed then. `ssjs attach` has
+  no line of `ssh` to pass on, and ignores these settings.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
   `PATH` that is not `ssj` (`real_ssh::find`), so a link `~/.local/bin/ssh` to `ssj` in front of
   the real one does not call itself. An `ssh` is `ssj` when it resolves to this program, or when

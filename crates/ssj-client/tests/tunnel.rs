@@ -141,6 +141,10 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         // and the dynamic ones.
         ("localforward 1 [a]:2\ndynamicforward 1080\n", None),
         ("forwardx11 yes\n", Some("ForwardX11")),
+        // `-o ControlMaster=yes` is `-M`, as `ssh -fN -o ControlMaster=yes` and `-O check` use it.
+        ("controlmaster true\n", Some("ControlMaster")),
+        ("controlmaster ask\n", Some("ControlMaster")),
+        ("controlmaster auto\ncontrolmaster false\n", None),
         ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
         ("sessiontype subsystem\n", Some("SessionType")),
         // `-N` and `-W` make it, and the config alone is decided with the command line.

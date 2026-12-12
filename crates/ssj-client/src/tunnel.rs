@@ -136,8 +136,8 @@ pub struct SshConfig {
     /// `ExitOnForwardFailure yes`: a forward that cannot listen ends `ssj`, and is not only
     /// reported.
     pub exit_on_forward_failure: bool,
-    /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11,
-    /// a subsystem, or a tunnel.
+    /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11, the
+    /// master of shared connections, a subsystem, or a tunnel.
     pub for_real_ssh: Option<&'static str>,
     /// `ForkAfterAuthentication yes`. `ssj` goes to the background only for `-f`, which it knows
     /// before its threads run (see [`crate::background`]). From the config alone the real `ssh`
@@ -210,6 +210,9 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
             _ => {
                 let setting = match (key, value) {
                     ("forwardx11", "yes") => Some("ForwardX11"),
+                    // `-M` as a setting: the `ssh` of the line is to be the master, which a
+                    // client of `-O` asks. `auto` only shares a master where there is one.
+                    ("controlmaster", "true" | "ask") => Some("ControlMaster"),
                     ("sessiontype", "subsystem") => Some("SessionType"),
                     ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
                     _ => None,
