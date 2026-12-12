@@ -37,35 +37,39 @@ How a run works:
 - Each test runs alone, with `make t-exec LTESTS=NAME`.
 
 | Result | Meaning |
-| ------------- | ------------------------------------------------------------------------- |
+| ------------ | ------------------------------------------------------------------------------- |
 | `pass` | the test passed with `ssj` as `ssh` |
-| `fail` | the test failed, and `ssj` took every option that it was given |
-| `unsupported` | the test failed after `ssj` refused an option of `ssh` (`-L`, `-N`, `-O`, ...) |
+| `fail` | the test failed |
 | `timeout` | the test did not end within `TEST_TIMEOUT` |
-| `passed-on` | the test passed, and ran `ssh` only with `-s`, which `ssj` passes to the real `ssh` |
+| `passed-on` | the test passed, and `ssj` passed each of its calls on to the real `ssh` |
 | `not-client` | the test never ran `ssh`: it is about `sshd`, `ssh-keygen`, `sftp`, ... |
 | `skipped` | the test skipped itself (no `sudo`, no PKCS#11 library, ...) |
 
-The queries `-Q` and `-G`, which `ssj` passes to the real `ssh`, and the `-V` with which `ssj`
-tells itself from the real one, are not counted as calls. Calls with `-s` (`sftp`, `scp`) go to the
-real `ssh` as well, and `results.tsv` counts them apart from the calls of `ssj`.
+For an option or a setting that it does not take yet (see "OPTIONS FOR THE REAL SSH" in
+`man ssj`), `ssj` runs the real `ssh` in its own process. The real `ssh` in the image is a script
+that notes such a call when its process is one of a call of `ssj`, and `results.tsv` counts these
+calls apart. The queries `-Q` and `-G`, and the `-V` with which `ssj` tells itself from the real
+one, are not counted as calls.
 
 ## Results
 
 OpenSSH 10.6p2, `ssj` 0.4.0 (protocol 4), on Linux arm64:
 
-| Result | Tests | Share of the 57 tests that ran `ssh` |
-| ------------- | ----: | -----------------------------------: |
-| `pass` | 36 | 63% |
-| `fail` | 10 | 18% |
-| `unsupported` | 11 | 19% |
+| Result | Tests | Share of the 55 tests that ran `ssj` |
+| ------------ | ----: | -----------------------------------: |
+| `pass` | 49 | 89% |
+| `fail` | 6 | 11% |
 | `timeout` | 0 | 0% |
+| `passed-on` | 2 | |
 | `not-client` | 28 | |
 | `skipped` | 12 | |
 
 The tests that pass include `connect`, `exit-status`, `exit-status-signal`, `stderr-data`,
 `stderr-after-eof`, `broken-pipe`, `yes-head`, `transfer`, `rekey`, `try-ciphers`, `kextype`,
-`keytype`, `cert-hostkey`, `integrity`, `percent`, `scp3`, and `proxyjump`.
+`keytype`, `cert-hostkey`, `integrity`, `envpass`, `agent`, `percent`, `scp3`, and `proxyjump`.
+Some of them, such as `forwarding`, `dynamic-forward`, and `multiplex`, make calls that `ssj`
+passes on to the real `ssh` beside its own. The two that are `passed-on`, `sftp-uri` and
+`match-subsystem`, only run subsystems.
 
 ### Known limits
 
@@ -74,15 +78,7 @@ The failures, by cause:
 | Cause | Tests |
 | ------------------------------------------------------------------------------ | ---------------------------------------------- |
 | The shell does not get `SSH_USER_AUTH`: sshd removes its file when the login that started the session ends | `authinfo` |
-| A forced command, or `restrict`, in `authorized_keys` runs in place of the server, which then cannot start | `key-options`, `cert-userkey`, `agent-restrict` |
+| A forced command, or `restrict`, in `authorized_keys` or `ForceCommand` in `sshd_config` runs in place of the server, which then cannot start | `key-options`, `cert-userkey`, `agent-restrict`, `forcecommand` |
+| A command keeps running when its connection ends, so the `ChannelTimeout` of sshd does not end it | `channel-timeout` |
 
-The refused options, by test:
-
-| Option | Tests |
-| -------------------------------- | ------------------------------------------------------------------------- |
-| `-L`, `-R` (port forwarding) | `forwarding`, `cfgmatch`, `cfgmatchlisten`, `forward-control` |
-| `-N` (a connection without a command) | `dynamic-forward`, `channel-timeout`, `connection-timeout` |
-| `-O` (connection sharing) | `multiplex` |
-
-`ssh-tty` would need `-O` as well, and skips itself here anyway: it takes the `t` in
-`/home/tester` for a tab.
+`ssh-tty` skips itself here: it takes the `t` in `/home/tester` for a tab.
