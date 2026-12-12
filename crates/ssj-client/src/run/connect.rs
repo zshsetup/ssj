@@ -62,7 +62,15 @@ fn local_env(args: &Args, ssh: Option<&SshConfig>) -> Result<Env, String> {
         .map_err(|e| format!("--send-env: {e:?}"))?;
     let vars = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    selected_env(vars, &filter)
+    let (env, left_out) = selected_env(vars, &filter);
+    if !left_out.is_empty() {
+        vlog!(
+            1,
+            "not sent, beyond what a session takes: {}",
+            left_out.join(", ")
+        );
+    }
+    Ok(env)
 }
 
 /// The patterns of the variables to send: what `ssh` sends for the destination (`from_ssh`), or
@@ -87,15 +95,37 @@ fn send_patterns(
 /// The variables that `filter` selects, and always `TERM`: the shell needs the terminal type
 /// whatever else the user sends, as with `ssh`, which sends it with the request for the terminal.
 /// Without it the shell takes the terminal for a dumb one and draws its prompt wrongly.
+///
+/// What `Env` does not take is left out instead of failing the connection, as sshd leaves out
+/// what it does not accept: a variable that is not valid alone, and those beyond the limits of
+/// count and size (`SendEnv *` selects all). `TERM` comes first, then the variables that a pattern
+/// names without a wildcard, then the others by name. Returns the left out names too.
 fn selected_env(
     vars: impl IntoIterator<Item = (String, String)>,
     filter: &EnvFilter,
-) -> Result<Env, String> {
-    let vars = vars
+) -> (Env, Vec<String>) {
+    let named = |name: &str| filter.patterns().iter().any(|pattern| pattern == name);
+    let mut vars: Vec<(String, String)> = vars
         .into_iter()
         .filter(|(name, _)| name == "TERM" || filter.matches(name))
         .collect();
-    Env::new(vars).map_err(|e| format!("the selected environment is not valid: {e:?}"))
+    vars.sort_by(|(a, _), (b, _)| {
+        let rank = |name: &str| (name != "TERM", !named(name));
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    let (mut kept, mut left_out, mut total) = (Vec::new(), Vec::new(), 0);
+    for (name, value) in vars {
+        let size = name.len() + value.len();
+        let fits = kept.len() < Env::MAX_VARS && total + size <= Env::MAX_TOTAL;
+        if fits && Env::new(vec![(name.clone(), value.clone())]).is_ok() {
+            total += size;
+            kept.push((name, value));
+        } else {
+            left_out.push(name);
+        }
+    }
+    let env = Env::new(kept).expect("each variable is valid and the whole is within the limits");
+    (env, left_out)
 }
 
 async fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -945,7 +975,7 @@ mod tests {
     }
 
     fn names(filter: Vec<String>) -> Vec<String> {
-        let env = selected_env(vars(), &EnvFilter::new(filter).unwrap()).unwrap();
+        let (env, _) = selected_env(vars(), &EnvFilter::new(filter).unwrap());
         env.iter().map(|(name, _)| name.to_owned()).collect()
     }
 
@@ -981,7 +1011,23 @@ mod tests {
 
     #[test]
     fn the_default_selection_does_not_send_a_variable_twice() {
-        let env = selected_env(vars(), &EnvFilter::default_patterns()).unwrap();
+        let (env, _) = selected_env(vars(), &EnvFilter::default_patterns());
         assert_eq!(env.len(), 2);
+    }
+
+    #[test]
+    fn send_env_of_all_sends_what_fits_and_the_named_variables_first() {
+        let mut many: Vec<(String, String)> = (0..100)
+            .map(|n| (format!("V{n:03}"), "x".to_owned()))
+            .collect();
+        many.push(("Z_NAMED".to_owned(), "1".to_owned()));
+        many.push(("BAD-NAME".to_owned(), "1".to_owned()));
+        many.push(("TERM".to_owned(), "xterm".to_owned()));
+        let filter = EnvFilter::new(texts(&["*", "Z_NAMED"])).unwrap();
+        let (env, left_out) = selected_env(many, &filter);
+        let kept: Vec<&str> = env.iter().map(|(name, _)| name).collect();
+        assert_eq!(kept.len(), Env::MAX_VARS);
+        assert_eq!(&kept[..3], ["TERM", "Z_NAMED", "V000"]);
+        assert!(left_out.contains(&"BAD-NAME".to_owned()) && left_out.contains(&"V099".to_owned()));
     }
 }
