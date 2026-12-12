@@ -1,0 +1,29 @@
+name: OpenSSH regress
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: openssh-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regress:
+    name: OpenSSH regress tests with ssj as ssh
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      # builds OpenSSH and ssj in containers, and runs every test of LTESTS
+      - run: tests/openssh/run.sh
+        env:
+          TEST_TIMEOUT: "300"
+      - name: Add the summary to the run
+        if: always()
+        run: cat target/openssh-regress/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: openssh-regress
+          path: target/openssh-regress
+      - run: python3 tests/openssh/check_failures.py target/openssh-regress/results.tsv tests/openssh/known-failures

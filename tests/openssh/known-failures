@@ -1,0 +1,16 @@
+# Regress tests of OpenSSH that fail with ssj as ssh, by cause. check_failures.py fails a run when
+# another test fails or does not end in time. See "Known limits" in the README.
+
+# the shell does not get SSH_USER_AUTH: sshd removes its file when the login that started the
+# session ends
+authinfo
+# a forced command in authorized_keys or ForceCommand in sshd_config runs in place of the server
+key-options
+cert-userkey
+agent-restrict
+forcecommand
+# a command keeps running when its connection ends, so the ChannelTimeout of sshd does not end it
+channel-timeout
+# ssj-server makes the forwards, so the PermitOpen and PermitListen of sshd do not limit them
+cfgmatch
+cfgmatchlisten
