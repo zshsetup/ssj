@@ -2944,11 +2944,12 @@ echo $$ >> "$SSJ_TEST_LOGINS"
 exec sh -c "$*"
 "#;
 
-/// Builds `ssj connect DESTINATION COMMAND` through [`PROXY_SSH`].
+/// Builds `ssj DESTINATION WORDS...` through [`PROXY_SSH`], where the words are options and the
+/// command.
 ///
 /// `SSJ_PROXY_COMMAND` is set to `policy`, or unset. Returns the command and the file of the
 /// logins.
-fn proxied_command(destination: &str, policy: Option<&str>, command: &str) -> (Command, PathBuf) {
+fn proxied_command(destination: &str, policy: Option<&str>, words: &[&str]) -> (Command, PathBuf) {
     let ssh = fake_ssh(PROXY_SSH);
     let logins = ssh.with_file_name("logins");
     let port = free_port();
@@ -2966,7 +2967,8 @@ fn proxied_command(destination: &str, policy: Option<&str>, command: &str) -> (C
         .args(["--port-range", &port_range(port)])
         .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
         .args(["--detached-timeout", "10"])
-        .args([destination, command])
+        .arg(destination)
+        .args(words)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2984,7 +2986,7 @@ fn logins(file: &Path) -> Vec<String> {
 
 /// Runs `echo hi` through [`proxied_command`] and returns the output and the number of logins.
 fn proxied_echo(destination: &str, policy: Option<&str>) -> (Output, usize) {
-    let (mut client, file) = proxied_command(destination, policy, "echo hi");
+    let (mut client, file) = proxied_command(destination, policy, &["echo hi"]);
     let output = client.spawn_locked().unwrap().wait_with_output().unwrap();
     (output, logins(&file).len())
 }
@@ -3004,8 +3006,25 @@ fn a_host_behind_a_proxy_command_runs_on_the_one_login() {
 
 #[test]
 fn a_lost_connection_through_a_proxy_command_ends_the_client_and_not_the_session() {
+    // with a terminal the session can be joined again, and without one nothing can join it.
+    for (terminal, hint) in [
+        (true, "ssjs attach me@proxied "),
+        (false, "without a terminal nothing can join it again"),
+    ] {
+        lose_the_proxied_connection(terminal, hint);
+    }
+}
+
+/// Starts a command through [`proxied_command`], kills the `ssh` of its login, and checks that
+/// the client ends as `ssh` would and says `hint`, with no second login.
+fn lose_the_proxied_connection(terminal: bool, hint: &str) {
     use std::io::Read;
-    let (mut client, file) = proxied_command("me@proxied", None, "echo hi; sleep 30");
+    let words: &[&str] = if terminal {
+        &["-tt", "echo hi; sleep 30"]
+    } else {
+        &["echo hi; sleep 30"]
+    };
+    let (mut client, file) = proxied_command("me@proxied", None, words);
     let mut child = client.spawn_locked().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let mut seen = Vec::new();
@@ -3044,18 +3063,15 @@ fn a_lost_connection_through_a_proxy_command_ends_the_client_and_not_the_session
         .read_to_string(&mut stderr)
         .unwrap();
     assert_eq!(status.code(), Some(255), "{stderr:?}");
-    assert!(
-        stderr.contains("[connection lost; the session keeps running"),
-        "{stderr:?}"
-    );
-    assert!(stderr.contains("ssjs attach me@proxied "), "{stderr:?}");
+    assert!(stderr.contains("[connection lost; the "), "{stderr:?}");
+    assert!(stderr.contains(hint), "{stderr:?}");
     // no second login, which would have run the command again.
     assert_eq!(logins(&file).len(), 1, "{stderr:?}");
 }
 
 #[test]
 fn a_jump_host_behind_a_proxy_command_counts_as_well() {
-    let (mut client, file) = proxied_command("me@behind", Some("refuse"), "echo hi");
+    let (mut client, file) = proxied_command("me@behind", Some("refuse"), &["echo hi"]);
     let output = client.spawn_locked().unwrap().wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr:?}");
@@ -3080,7 +3096,7 @@ fn refuse_makes_a_proxy_command_an_error() {
 fn allow_reconnects_through_the_proxy_command() {
     use std::io::Read;
     let (mut client, file) =
-        proxied_command("me@proxied", Some("allow"), "echo hi; sleep 2; echo bye");
+        proxied_command("me@proxied", Some("allow"), &["echo hi; sleep 2; echo bye"]);
     let mut child = client.spawn_locked().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let mut seen = Vec::new();
