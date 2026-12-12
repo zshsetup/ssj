@@ -365,3 +365,80 @@ async fn accept_env_of_the_file_decides_which_client_variables_reach_the_shell()
         "the file replaces the default list: {shown}"
     );
 }
+
+// a client of a master asks for a session through it: the session of the master asks the server
+// for another one beside it, which starts as one of a login would, without a login.
+#[tokio::test]
+async fn a_session_asks_the_server_for_another_beside_it() {
+    use ssj_proto::bootstrap::{Launch, parse_connect};
+    let runtime = runtime_dir();
+    let client = Identity::generate();
+    // two ports: the session beside the first takes the next one of the same range.
+    let (port, next) = (free_port(), free_port());
+    let range = (port.min(next), port.max(next));
+    let launched = launch(&runtime, &client, range, "read x; exit 0");
+    let (mut tx, mut rx, _conn) = open(&client, &launched.connect).await.unwrap();
+    let start = Hello::Start {
+        size: size(),
+        env: Env::default(),
+        agent: false,
+    };
+    send(&mut tx, ClientFrame::Hello(start.clone())).await;
+    let launch = Launch {
+        program: Program::Command("echo sibling-$((6*7)); exit 5".to_owned()),
+        terminal: true,
+    };
+    let spawn = ClientFrame::Spawn {
+        request: 7,
+        size: size(),
+        env: Env::default(),
+        launch,
+    };
+    send(&mut tx, spawn).await;
+    let line = spawned(&mut rx, 7)
+        .await
+        .expect("the server started no session");
+    // the frame has the line without its newline.
+    let line = format!("{line}\n");
+    let connect = parse_connect(line.as_bytes())
+        .unwrap()
+        .expect("a connect line");
+    assert!(connect.new);
+    assert_ne!(connect.id, launched.connect.id);
+    // the client of the first session is the one that may connect.
+    let (mut tx, mut rx, _conn) = open(&client, &connect).await.unwrap();
+    send(&mut tx, ClientFrame::Hello(start)).await;
+    let (output, exit) = read_until(&mut rx, |_| false).await;
+    assert!(output.contains("sibling-42"), "{output}");
+    assert_eq!(exit, Some(ExitStatus::Code(5)));
+}
+
+/// Reads frames until the answer for the session of `request`: its connect line, or `None`.
+async fn spawned(rx: &mut quinn::RecvStream, request: u32) -> Option<String> {
+    use ssj_proto::{ServerFrame, decode_server};
+    let mut buf = Vec::new();
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let mut chunk = [0u8; 4096];
+            let n = rx.read(&mut chunk).await.ok()??;
+            buf.extend_from_slice(&chunk[..n]);
+            while let Some((frame, used)) = decode_server(&buf).unwrap() {
+                buf.drain(..used);
+                match frame {
+                    ServerFrame::Spawned {
+                        request: r,
+                        connect,
+                    } if r == request => {
+                        return Some(connect);
+                    }
+                    ServerFrame::SpawnFailed { request: r, reason } if r == request => {
+                        panic!("{reason}")
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out")
+}

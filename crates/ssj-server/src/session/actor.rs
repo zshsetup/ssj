@@ -106,6 +106,9 @@ pub(super) struct Actor<B: Backend> {
     /// The connections that they take, with the index of their forward.
     forwarded: mpsc::Sender<(u32, Box<dyn Socket>)>,
     forwarded_rx: mpsc::Receiver<(u32, Box<dyn Socket>)>,
+    /// The answers for the sessions that clients of a master asked for, as they come.
+    spawned: mpsc::UnboundedSender<ServerFrame>,
+    spawned_rx: mpsc::UnboundedReceiver<ServerFrame>,
     /// Answers to `Listen` that wait to be sent on this connection.
     listen_answers: VecDeque<ServerFrame>,
     /// Whether a client ever completed its handshake.
@@ -177,6 +180,7 @@ enum Event {
     StreamSocket(StreamId, SocketEvent),
     StreamConnected(StreamId, Connected),
     Forwarded(u32, Box<dyn Socket>),
+    Spawned(ServerFrame),
 }
 
 impl<B: Backend> Actor<B> {
@@ -194,6 +198,7 @@ impl<B: Backend> Actor<B> {
         let (control_tx, control_rx) = mpsc::channel(64);
         let (connects, connects_rx) = mpsc::unbounded_channel();
         let (forwarded, forwarded_rx) = mpsc::channel(FORWARDED_QUEUE);
+        let (spawned, spawned_rx) = mpsc::unbounded_channel();
         let mut actor = Self {
             backend,
             output: ReplayBuffer::new(config.replay_capacity),
@@ -227,6 +232,8 @@ impl<B: Backend> Actor<B> {
             listeners: HashMap::new(),
             forwarded,
             forwarded_rx,
+            spawned,
+            spawned_rx,
             listen_answers: VecDeque::new(),
             ever_connected: false,
             input_end: None,
@@ -401,6 +408,7 @@ impl<B: Backend> Actor<B> {
             (id, event) = self.hub.event() => Event::StreamSocket(id, event),
             Some((id, socket)) = self.connects_rx.recv() => Event::StreamConnected(id, socket),
             Some((index, socket)) = self.forwarded_rx.recv() => Event::Forwarded(index, socket),
+            Some(answer) = self.spawned_rx.recv() => Event::Spawned(answer),
         }
     }
 
@@ -433,6 +441,8 @@ impl<B: Backend> Actor<B> {
                 // with too many streams the connection is closed, as the client does.
                 let _ = self.hub.open(Target::Forward(index), socket);
             }
+            // it goes with the answers for the listeners, which wait for a connected client.
+            Event::Spawned(answer) => self.listen_answers.push_back(answer),
             Event::AgentWaitOver => {
                 // the program sees a closed socket, as without a client.
                 let now = Instant::now();
@@ -542,6 +552,7 @@ impl<B: Backend> Actor<B> {
             Control::Unlisten(index) => {
                 self.listeners.remove(&index);
             }
+            Control::Spawn(request, prestart) => self.spawn_sibling(request, prestart),
             Control::Close => return self.on_gone(true),
             Control::Lost => return self.on_gone(false),
             Control::Ping => {
@@ -898,6 +909,25 @@ impl<B: Backend> Actor<B> {
                 let _ = connects.send((id, ssj_net::sockets::connect(&target).await));
             });
         }
+    }
+
+    /// Starts a session beside this one for a client of the master of the client, in a thread of
+    /// its own, since a start waits for the new process. The answer comes as an event.
+    fn spawn_sibling(&mut self, request: u32, prestart: ssj_proto::bootstrap::Prestart) {
+        let Some(siblings) = self.config.siblings.clone() else {
+            let reason = "this server does not start sessions for a master".to_owned();
+            self.listen_answers
+                .push_back(ServerFrame::SpawnFailed { request, reason });
+            return;
+        };
+        let spawned = self.spawned.clone();
+        tokio::task::spawn_blocking(move || {
+            let answer = match (siblings.0)(prestart) {
+                Ok(connect) => ServerFrame::Spawned { request, connect },
+                Err(reason) => ServerFrame::SpawnFailed { request, reason },
+            };
+            let _ = spawned.send(answer);
+        });
     }
 
     /// Listens for the remote forward of `index`, unless it does already, and returns the answer

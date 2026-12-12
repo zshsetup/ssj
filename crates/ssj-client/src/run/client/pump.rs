@@ -458,6 +458,8 @@ impl Client {
                     return Ok(Some(Pumped::Done(Finished::Exited(code))));
                 }
             }
+            ServerFrame::Spawned { request, connect } => self.answer_spawn(request, Ok(connect)),
+            ServerFrame::SpawnFailed { request, reason } => self.answer_spawn(request, Err(reason)),
             ServerFrame::ListenFailed { index, reason } => {
                 if self.answer_added(index, Err(&reason)) {
                     return Ok(None);

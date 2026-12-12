@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use ssj_proto::SessionId;
 use ssj_proto::bootstrap::{
-    Launch, MAX_START_LINE, Prestart, Program, format_connect, format_pin, parse_connect,
-    parse_pin, parse_start,
+    Launch, MAX_START_LINE, Prestart, Program, format_connect, format_pin, format_start,
+    parse_connect, parse_pin, parse_start,
 };
 use ssj_proto::control::{Reply, SessionState, format_reply};
 use tokio::net::UnixListener;
@@ -32,7 +32,7 @@ use crate::control_socket::{SocketFile, agent_path, control_dir, ensure_private_
 use crate::daemon;
 use crate::frontend::Frontend;
 use crate::session::{
-    Session, SessionCommand, SessionConfig, SessionEnd, SessionEvent, SpawnTemplate,
+    Session, SessionCommand, SessionConfig, SessionEnd, SessionEvent, Siblings, SpawnTemplate,
 };
 
 /// Longest line the bootstrap accepts from stdin or from the daemon.
@@ -330,6 +330,62 @@ pub fn run_parent(args: &Args) -> ExitCode {
     }
 }
 
+/// Starts a session beside this one for a client of the master that the client of this one is
+/// (`ClientFrame::Spawn`), as the process that `ssh` starts does for a login: a daemon with the
+/// arguments of this one, a new id, and no name, which gets the pin of the client and a start
+/// line. Returns its `SSJ CONNECT` line.
+fn spawn_sibling(prestart: &Prestart, pin: &[u8; 32]) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|err| format!("cannot find the server: {err}"))?;
+    let id = daemon::random_session_id().map_err(|err| format!("no session id: {err}"))?;
+    let start = format_start(prestart).ok_or("the start cannot be sent")?;
+    let mut child = Command::new(exe)
+        .args(sibling_args(std::env::args_os().skip(1), &id))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("cannot start the server process: {err}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let input = format!("{}{start}", format_pin(pin));
+    if stdin.write_all(input.as_bytes()).is_err() {
+        let _ = child.kill();
+        return Err("the server process did not start".to_owned());
+    }
+    drop(stdin);
+    let stdout = child.stdout.take().expect("piped");
+    let connect = read_line_with_timeout(stdout, START_TIMEOUT)
+        .and_then(|line| parse_connect(&line).ok().flatten());
+    let Some(mut connect) = connect else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("the server process did not start".to_owned());
+    };
+    // the daemon runs on, detached; its exit is not waited for.
+    std::thread::spawn(move || child.wait());
+    connect.new = true;
+    Ok(format_connect(&connect).trim_end().to_owned())
+}
+
+/// The arguments of a daemon for a session beside the one of `own`: the same, with another id,
+/// and without the name and the choice of a session to join, which are the business of the first.
+fn sibling_args(own: impl Iterator<Item = OsString>, id: &str) -> Vec<OsString> {
+    let mut args = Vec::new();
+    let mut own = own.peekable();
+    while let Some(word) = own.next() {
+        let text = word.to_string_lossy();
+        match text.as_ref() {
+            "--session-id" | "--name" => {
+                own.next();
+            }
+            "--reuse" | "--choose" => {}
+            _ if text.starts_with("--session-id=") || text.starts_with("--name=") => {}
+            _ => args.push(word),
+        }
+    }
+    args.extend(["--session-id".into(), id.into()]);
+    args
+}
+
 fn report_child_failure(child: &mut std::process::Child) -> ExitCode {
     let mut message = Vec::new();
     if let Some(stderr) = child.stderr.take() {
@@ -460,6 +516,10 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         exit_grace: EXIT_GRACE,
         agent_wait: AGENT_WAIT,
         forwarding: settings.forwarding,
+        // the client of the session is the master of its clients, and so the one to connect.
+        siblings: Some(Siblings(Arc::new(move |prestart| {
+            spawn_sibling(&prestart, &pin)
+        }))),
     };
 
     let (events, mut events_rx) = tokio_mpsc::unbounded_channel();

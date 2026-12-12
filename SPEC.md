@@ -1350,6 +1350,14 @@ passes `-O` on to it, ask it unchanged. The protocol is version 4 without extens
   after the request, close-on-exec once they are in). The master reads a packet exactly, and not
   a byte after it, since a plain read of those bytes would drop the descriptors. The end of the
   stream closes the talk, and `ssh` ends with 0.
+- A session beside the one of the master starts without a login: `ClientFrame::Spawn` carries
+  what the start line of a login would (size, environment, and `Launch`), and the session of the
+  server starts a daemon as the process that `ssh` starts does (`SessionConfig::siblings`): its
+  own arguments with a new id and without the name, the pin of its client, and the start line.
+  `ServerFrame::Spawned` answers with the `SSJ CONNECT` line of the new session, which only the
+  client of the master may join, and `SpawnFailed` with the reason. The answer waits for a link
+  as those of the listeners do; a link that is lost meanwhile fails the request, since the
+  server forgets the answers of a link.
 - A new session through the master is refused (`MUX_S_FAILURE`), and `ssh` then makes a
   connection of its own. Until sessions through it work, `-M` and `ControlMaster yes` run the real
   `ssh` (see the proposal for the steps).

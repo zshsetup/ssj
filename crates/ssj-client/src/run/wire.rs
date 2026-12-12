@@ -187,6 +187,7 @@ pub(super) fn client_frame_name(frame: &ClientFrame) -> String {
         ClientFrame::Stream(frame) => stream_frame_name(frame),
         ClientFrame::Listen { index, .. } => format!("listen for remote forward {index}"),
         ClientFrame::Unlisten { index } => format!("stop listening for remote forward {index}"),
+        ClientFrame::Spawn { request, .. } => format!("spawn session {request}"),
     }
 }
 
@@ -215,6 +216,8 @@ pub(super) fn server_frame_name(frame: &ServerFrame) -> String {
         ServerFrame::ListenFailed { index, .. } => {
             format!("cannot listen for remote forward {index}")
         }
+        ServerFrame::Spawned { request, .. } => format!("spawned session {request}"),
+        ServerFrame::SpawnFailed { request, .. } => format!("did not spawn session {request}"),
     }
 }
 

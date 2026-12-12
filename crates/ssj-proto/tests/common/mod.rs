@@ -79,6 +79,15 @@ pub fn client_frames() -> Vec<ClientFrame> {
             at: ListenAt::Unix("/tmp/app.sock".to_owned()),
         },
         ClientFrame::Unlisten { index: 63 },
+        ClientFrame::Spawn {
+            request: 1,
+            size: WindowSize::new(24, 80).unwrap(),
+            env: Env::new(vec![("TERM".to_owned(), "xterm".to_owned())]).unwrap(),
+            launch: ssj_proto::bootstrap::Launch {
+                program: ssj_proto::bootstrap::Program::Command("cat data".to_owned()),
+                terminal: false,
+            },
+        },
     ]
 }
 
@@ -124,6 +133,14 @@ pub fn server_frames() -> Vec<ServerFrame> {
         ServerFrame::ListenFailed {
             index: 1,
             reason: "address in use".to_owned(),
+        },
+        ServerFrame::Spawned {
+            request: 1,
+            connect: "SSJ CONNECT p4 0123456789ab 60001 aa".to_owned(),
+        },
+        ServerFrame::SpawnFailed {
+            request: 2,
+            reason: "too many sessions".to_owned(),
         },
     ]
 }

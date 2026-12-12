@@ -123,6 +123,20 @@ pub struct SessionConfig {
     pub agent_wait: Duration,
     /// Whether the client may open streams to targets of the server (`forwarding` in the file).
     pub forwarding: bool,
+    /// Starts a session beside this one for a client of a master, and returns its `SSJ CONNECT`
+    /// line (see [`ClientFrame::Spawn`](ssj_proto::ClientFrame::Spawn)). `None` refuses them.
+    pub siblings: Option<Siblings>,
+}
+
+/// Container for what starts a session beside another one: from what the start line of a login
+/// would carry to the connect line of the new session, or why it did not start.
+#[derive(Clone)]
+pub struct Siblings(pub std::sync::Arc<dyn Fn(Prestart) -> Result<String, String> + Send + Sync>);
+
+impl std::fmt::Debug for Siblings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Siblings")
+    }
 }
 
 /// Why the session ended.
@@ -183,6 +197,7 @@ enum Control {
     Stream(StreamFrame),
     Listen(u32, ListenAt),
     Unlisten(u32),
+    Spawn(u32, Prestart),
     Lost,
     Violation(ErrorCode),
 }

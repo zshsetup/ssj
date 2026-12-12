@@ -147,6 +147,23 @@ async fn read_connection(
                     send(Control::Listen(index, at)).await;
                 }
                 (ClientFrame::Unlisten { index }, true) => send(Control::Unlisten(index)).await,
+                (
+                    ClientFrame::Spawn {
+                        request,
+                        size,
+                        env,
+                        launch,
+                    },
+                    true,
+                ) => {
+                    let prestart = ssj_proto::bootstrap::Prestart {
+                        size,
+                        env,
+                        agent: false,
+                        launch,
+                    };
+                    send(Control::Spawn(request, prestart)).await;
+                }
                 // inflated above, and refused before the hello.
                 (ClientFrame::Compressed(_), _) => {
                     return send(Control::Violation(ErrorCode::BadHello)).await;

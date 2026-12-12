@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use ssj_proto::ClientFrame;
+use ssj_proto::bootstrap::{Connect, parse_connect};
 use ssj_proto::stream::{ListenAt, MAX_LISTENERS, StreamId, Target};
 use tokio::sync::oneshot;
 
@@ -25,7 +26,13 @@ pub(super) struct Added {
     waiting: HashMap<u32, (u32, bool, oneshot::Sender<Reply>)>,
     /// The streams of the forwards of stdio through the master, with whom to tell their end.
     streams: Vec<(StreamId, oneshot::Sender<()>)>,
+    /// The sessions that the server starts for clients of the master, by request.
+    spawns: HashMap<u32, Spawning>,
+    next_spawn: u32,
 }
+
+/// Where the connection data of a session through the master goes.
+type Spawning = oneshot::Sender<Result<Connect, String>>;
 
 impl Client {
     /// The index of the first forward of the master.
@@ -47,8 +54,13 @@ impl Client {
         }
     }
 
-    /// Asks the server on a new link for the listeners of the forwards of the master as well.
-    pub(super) fn listen_again(&self, link: &Link) {
+    /// Asks the server on a new link for the listeners of the forwards of the master as well. A
+    /// session that a client waits for is not asked for again: the server forgets the answers of
+    /// a link, and the client makes a connection of its own.
+    pub(super) fn listen_again(&mut self, link: &Link) {
+        for (_, spawning) in self.added.spawns.drain() {
+            let _ = spawning.send(Err("the connection of the master was lost".to_owned()));
+        }
         for (added, forward) in self.added.forwards.iter().enumerate() {
             if let Some((at, _)) = forward {
                 let index = u32::try_from(self.first_added() + added).expect("below the limit");
@@ -98,6 +110,23 @@ impl Client {
                 self.added.waiting.insert(index, (id, any_port, reply));
                 link.send(ClientFrame::Listen { index, at });
             }
+            Command::Spawn {
+                size,
+                env,
+                launch,
+                reply,
+            } => {
+                let request = self.added.next_spawn;
+                self.added.next_spawn = request.wrapping_add(1);
+                vlog!(1, "master: asking the server for a session ({launch:?})");
+                self.added.spawns.insert(request, reply);
+                link.send(ClientFrame::Spawn {
+                    request,
+                    size,
+                    env,
+                    launch,
+                });
+            }
             Command::OpenStream {
                 target,
                 socket,
@@ -133,6 +162,19 @@ impl Client {
             }
         }
         None
+    }
+
+    /// Passes the answer of the server for a session through the master to the client.
+    pub(super) fn answer_spawn(&mut self, request: u32, answer: Result<String, String>) {
+        let Some(spawning) = self.added.spawns.remove(&request) else {
+            return;
+        };
+        // the frame has the line without its newline, which the parser wants.
+        let answer = answer.and_then(|line| match parse_connect(format!("{line}\n").as_bytes()) {
+            Ok(Some(connect)) => Ok(connect),
+            _ => Err("the server answered with a broken connect line".to_owned()),
+        });
+        let _ = spawning.send(answer);
     }
 
     /// Tells the clients of the master whose streams have ended.

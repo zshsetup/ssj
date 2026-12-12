@@ -102,6 +102,7 @@ fn start_server_full(
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
         forwarding: true,
+        siblings: None,
         slow_client,
         live_backlog,
         compress,
@@ -2074,7 +2075,9 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
     commands.send(open).await.unwrap();
     let back = send_through(far, b"stdio through the master".to_vec()).await;
     assert_eq!(back, b"stdio through the master");
-    let told = timeout(Duration::from_secs(20), end).await.expect("the end is not told");
+    let told = timeout(Duration::from_secs(20), end)
+        .await
+        .expect("the end is not told");
     assert!(told.is_err(), "the end is told by dropping the sender");
 
     commands.send(Command::Terminate).await.unwrap();

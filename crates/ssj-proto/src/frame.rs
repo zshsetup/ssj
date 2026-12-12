@@ -131,6 +131,15 @@ pub enum ClientFrame {
     Unlisten {
         index: u32,
     },
+    /// Asks the server for another session beside this one, without a login, for a client of a
+    /// master (`ssh -S PATH host cmd`): it starts what the start line of a login would start, and
+    /// answers with [`ServerFrame::Spawned`] or [`ServerFrame::SpawnFailed`] for `request`.
+    Spawn {
+        request: u32,
+        size: WindowSize,
+        env: Env,
+        launch: crate::bootstrap::Launch,
+    },
 }
 
 /// Frame that the server sends.
@@ -173,6 +182,16 @@ pub enum ServerFrame {
         index: u32,
         reason: String,
     },
+    /// The session of [`ClientFrame::Spawn`] runs: its `SSJ CONNECT` line, as a login prints it.
+    Spawned {
+        request: u32,
+        connect: String,
+    },
+    /// The session of [`ClientFrame::Spawn`] did not start.
+    SpawnFailed {
+        request: u32,
+        reason: String,
+    },
 }
 
 /// The index of [`ServerFrame::Output`], which is also the first byte of its body.
@@ -195,6 +214,7 @@ impl Frame for ClientFrame {
             Self::Stream(frame) => frame.valid(),
             Self::Listen { index, at } => *index < MAX_LISTENERS && at.valid(),
             Self::Unlisten { index } => *index < MAX_LISTENERS,
+            Self::Spawn { launch, .. } => launch.valid(),
             _ => true,
         }
     }
@@ -208,6 +228,9 @@ impl Frame for ServerFrame {
             Self::Gap(skipped) => *skipped > 0,
             Self::Stream(frame) => frame.valid(),
             Self::ListenFailed { reason, .. } => reason.len() <= MAX_TEXT_LEN,
+            Self::Spawned { connect: text, .. } | Self::SpawnFailed { reason: text, .. } => {
+                text.len() <= MAX_TEXT_LEN
+            }
             _ => true,
         }
     }

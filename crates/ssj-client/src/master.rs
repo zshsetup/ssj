@@ -45,6 +45,14 @@ pub enum Command {
         target: Target,
         reply: oneshot::Sender<Reply>,
     },
+    /// A session through the master: the server starts it beside this one, and `reply` gets its
+    /// connection data.
+    Spawn {
+        size: ssj_proto::WindowSize,
+        env: ssj_proto::Env,
+        launch: ssj_proto::bootstrap::Launch,
+        reply: oneshot::Sender<Result<ssj_proto::bootstrap::Connect, String>>,
+    },
     /// A forward of stdio through the master: a stream to `target` on `socket`. `ended` is told
     /// when the stream is gone.
     OpenStream {
@@ -61,6 +69,7 @@ impl std::fmt::Debug for Command {
             Self::OpenRemote { at, target, .. } => write!(f, "OpenRemote({at:?}, {target:?})"),
             Self::CloseRemote { at, target, .. } => write!(f, "CloseRemote({at:?}, {target:?})"),
             Self::OpenStream { target, .. } => write!(f, "OpenStream({target:?})"),
+            Self::Spawn { launch, .. } => write!(f, "Spawn({launch:?})"),
         }
     }
 }

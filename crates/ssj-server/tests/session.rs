@@ -41,6 +41,7 @@ fn config(script: &str) -> SessionConfig {
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
         forwarding: true,
+        siblings: None,
         slow_client: ssj_server::session::SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,
@@ -181,7 +182,9 @@ impl Client {
                 Some(
                     frame @ (ServerFrame::Stream(_)
                     | ServerFrame::Listening { .. }
-                    | ServerFrame::ListenFailed { .. }),
+                    | ServerFrame::ListenFailed { .. }
+                    | ServerFrame::Spawned { .. }
+                    | ServerFrame::SpawnFailed { .. }),
                 ) => seen.forwards.push(frame),
             }
         }
@@ -2023,4 +2026,31 @@ async fn a_remote_forward_keeps_its_port_and_opens_a_stream_for_each_connection(
             target: Target::Forward(3)
         })]
     );
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_start_others_refuses_a_spawn_and_goes_on() {
+    let harness = start(config("read x; echo got:$x"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let launch = ssj_proto::bootstrap::Launch {
+        program: ssj_proto::bootstrap::Program::Shell,
+        terminal: true,
+    };
+    let spawn = ClientFrame::Spawn {
+        request: 3,
+        size: WindowSize::new(24, 80).unwrap(),
+        env: Env::default(),
+        launch,
+    };
+    client.send(spawn).await;
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    let reason = "this server does not start sessions for a master".to_owned();
+    assert_eq!(
+        seen.forwards,
+        [ServerFrame::SpawnFailed { request: 3, reason }]
+    );
+    client.send(ClientFrame::Input(b"x\n".to_vec())).await;
+    let seen = client.read_until(|s| contains(&s.output, "got:x")).await;
+    assert!(!seen.closed);
 }
