@@ -517,8 +517,11 @@ redraw.
   prints it (`ssh -G -L ...`). Scripts, and the regress tests of OpenSSH, ask `ssh -Q` before
   they connect.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
-  `PATH` that is not itself (`real_ssh::find`, which compares the paths with every link
-  resolved), so a link `~/.local/bin/ssh` to `ssj` in front of the real one does not call itself.
+  `PATH` that is not `ssj` (`real_ssh::find`), so a link `~/.local/bin/ssh` to `ssj` in front of
+  the real one does not call itself. An `ssh` is `ssj` when it resolves to this program, or when
+  it answers `-V` with `ssj VERSION`: that catches a copy of the binary and a script that runs it,
+  which would otherwise run `ssj` again without end. The probe makes no connection, takes about 5
+  ms, and an `ssh` that does not answer within 2 seconds counts as a real one.
 - `ssjs dropin enable [--dir DIR]` makes that link (`DIR` is `~/.local/bin` by default), and
   `disable` removes it (`dropin.rs`). Both touch only a link to `ssj` (this program, or another
   file named `ssj`, such as the build before an upgrade); any other file named `ssh` there is an

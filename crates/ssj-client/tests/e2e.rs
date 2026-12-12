@@ -2637,6 +2637,37 @@ fn a_query_is_answered_by_the_ssh_behind_ssj_in_the_path() {
 }
 
 #[test]
+fn a_script_that_runs_ssj_as_ssh_is_skipped_for_the_real_ssh() {
+    use std::os::unix::fs::PermissionsExt;
+    // a wrapper, as a test harness or a person writes one: no link, so only its answer to -V
+    // shows that it is ssj, and running it as ssh would run ssj again without end.
+    let root = std::env::temp_dir().join(format!("ssjt-wrapped-{}", std::process::id()));
+    let (wrapper, real) = (root.join("wrapper"), root.join("real"));
+    for (dir, script) in [
+        (
+            &wrapper,
+            format!("#!/bin/sh\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_ssj")),
+        ),
+        (&real, "#!/bin/sh\necho \"real: $*\"\n".to_owned()),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("ssh"), script).unwrap();
+        std::fs::set_permissions(dir.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = Command::new(wrapper.join("ssh"))
+        .env(
+            "PATH",
+            format!("{}:{}:/usr/bin:/bin", wrapper.display(), real.display()),
+        )
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["-G", "host"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&output.stdout), "real: -G host\n", "{output:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn n_gives_the_command_an_empty_input() {
     // the input stays open, and only `-n` lets `wc` see an end.
     let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])
