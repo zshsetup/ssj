@@ -98,6 +98,7 @@ fn start_server_full(
         hello_timeout: Duration::from_secs(5),
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
+        agent_wait: Duration::from_secs(30),
         slow_client,
         live_backlog,
         compress,

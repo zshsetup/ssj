@@ -71,6 +71,7 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         hello_timeout: Duration::from_secs(5),
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
+        agent_wait: Duration::from_secs(30),
         slow_client: SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,

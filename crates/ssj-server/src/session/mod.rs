@@ -116,6 +116,10 @@ pub struct SessionConfig {
     /// status was on its way. The client confirms the status with a close, and without it the
     /// session cannot know that the status arrived.
     pub exit_grace: Duration,
+    /// How long a connection to the socket of the agent waits for a client that serves the agent:
+    /// a program that asks for the agent while the client starts, or reconnects, gets it when the
+    /// client is back, and a closed socket after this time.
+    pub agent_wait: Duration,
 }
 
 /// Why the session ended.
