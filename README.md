@@ -160,13 +160,15 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
+- `-Q` (what this `ssh` supports) and `-G` (the configuration of a host) make no connection:
+  the real `ssh` answers them, without the options of `ssj`.
 
 The others are an error that says what they are for. Run `ssh` for them:
 
 - port forwarding: `-L -R -D -g -W -w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
-- and `-N -f -s -G -Q -Z`
+- and `-N -f -s -Z`
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |

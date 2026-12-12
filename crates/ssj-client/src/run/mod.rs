@@ -264,6 +264,7 @@ async fn session(mut args: Args) -> u8 {
     }
     match args.command.clone() {
         Command::Complete { host, connected } => complete(host.as_deref(), connected),
+        Command::Ssh(words) => crate::real_ssh::exec(&args.ssh_command, &words),
         Command::Dropin { enable, dir } => crate::dropin::run(enable, dir.as_deref()),
         Command::Connect => {
             // a name or `auto_attach` may mean a session that runs already; the server decides,
