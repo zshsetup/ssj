@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::real_ssh::{all_in, same_file};
+use crate::real_ssh::{all_in, is_ssj, same_file};
 
 /// Returns the directory of the link when none is given: `~/.local/bin`.
 pub fn default_dir() -> Result<PathBuf, String> {
@@ -20,7 +20,7 @@ pub fn default_dir() -> Result<PathBuf, String> {
 pub fn enable(dir: &Path, me: &Path, path: &OsStr) -> Result<Vec<String>, String> {
     let link = dir.join("ssh");
     let real = all_in(path)
-        .find(|file| !same_file(file, me))
+        .find(|file| !is_ssj(file, me))
         .ok_or("there is no other ssh in PATH, and ssj needs it for its connections")?;
     let mut said = Vec::new();
     if link.symlink_metadata().is_ok() {
@@ -49,10 +49,7 @@ pub fn enable(dir: &Path, me: &Path, path: &OsStr) -> Result<Vec<String>, String
             dir.display(),
             real.parent().unwrap_or(&real).display()
         ));
-    } else if all_in(path)
-        .next()
-        .is_some_and(|first| !same_file(&first, me))
-    {
+    } else if all_in(path).next().is_some_and(|first| !is_ssj(&first, me)) {
         // the link does nothing where the real one comes first in PATH.
         said.push(format!(
             "note: {} comes before {} in PATH, so ssh is still the real one",

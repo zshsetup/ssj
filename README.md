@@ -203,7 +203,8 @@ ssjs dropin disable   # removes the link again
 - `enable` refuses when there is no other `ssh` in the `PATH`, and says so when the directory
   is not in the `PATH` or comes after the real `ssh`.
 - Neither touches a file that is not a link to `ssj`.
-- `ssj` runs the real `ssh` for its own connection: the next `ssh` in the `PATH` after itself.
+- `ssj` runs the real `ssh` for its own connection: the first `ssh` in the `PATH` that is not
+  `ssj`, which also skips a copy of `ssj` or a script that runs it (they answer `-V` as `ssj`).
 - An option of `ssh` that `ssj` does not take is an error, never a silent change of meaning.
 - `ssh host` and `ssh -tt host cmd` get a terminal; `ssh host cmd` and `git` get none, so every
   byte passes unchanged (see "Running a command").
