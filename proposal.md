@@ -416,6 +416,35 @@ missing or fails. Beyond a raw session it needs:
 - **`-R`:** the server listens and, per connection it accepts, asks the client to
   open the stream to the local target: the first streams that start on the server.
 
+#### Frames (draft)
+
+The same frames go both ways, in `ClientFrame` and `ServerFrame`, since `-L` and `-D`
+streams start on the client and `-R` streams on the server:
+
+| Frame | Meaning |
+|---|---|
+| `Listen(index, endpoint)` | client: listen for the `-R` forward `index` (sent on every connection, as `InputEnd`) |
+| `Listening(index, port)` / `ListenFailed(index, reason)` | server: the answer, with the port that `-R 0` got |
+| `StreamOpen(id, target)` | open stream `id` to a target (`-L`, `-D`) or for forward `index` (`-R`) |
+| `StreamOpened(id)` / `StreamRefused(id, reason)` | the connect worked, or why not |
+| `StreamData(id, bytes)` | the next bytes of the stream; the offset is counted, not sent |
+| `StreamAck(id, received)` | bytes of the stream received in all; frees the replay buffer |
+| `StreamEof(id)` | the writer is done (half-close) |
+| `StreamClose(id)` | both sides are done, or the stream failed |
+
+- The client numbers its streams even, the server odd, so neither waits for the other.
+- A stream outlives the connection: each side keeps what the other has not acked, at
+  most a window per stream (the flow control, 256 KiB to start) and a cap for the
+  session. A full window stops reading from the local socket, so the app sees
+  backpressure, not loss.
+- After a reconnect each side sends a `StreamAck` for every open stream, and the other
+  sends again from there. A stream whose bytes are gone (it cannot happen within the
+  window) is closed, so it fails, never corrupts.
+- The forwards end with the client (exit, detach, give-up time); `-R` listeners close
+  with the last connection of the client, as `ssh` closes them with the session.
+- `-N` is a session without a process: the server starts no shell, and the session
+  carries the forwards until the client ends it.
+
 ### UDP forwards
 
 ```
