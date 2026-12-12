@@ -1,7 +1,7 @@
-//! The master of shared connections (`--master`, later `-M` and `ControlMaster yes`): a control
-//! socket at the `ControlPath` that speaks the protocol of `ssh` (see [`crate::mux`]), so that
-//! any `ssh`, the real one or `ssj`, asks it with `-O check`, `exit`, `stop`, `forward`, and
-//! `cancel`, and runs sessions and forwards of stdio through it.
+//! The master of shared connections (`-M`, `ControlMaster yes`): a control socket at the
+//! `ControlPath` that speaks the protocol of `ssh` (see [`crate::mux`]), so that any `ssh`, the
+//! real one or `ssj`, asks it with `-O check`, `exit`, `stop`, `forward`, and `cancel`, and runs
+//! sessions and forwards of stdio through it.
 //!
 //! The local and the dynamic forwards of `-O forward` listen here, beside those of the command
 //! line. A remote forward, a forward of stdio, a new session, and the end of the master need the

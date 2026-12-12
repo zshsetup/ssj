@@ -14,3 +14,10 @@ channel-timeout
 # ssj-server makes the forwards, so the PermitOpen and PermitListen of sshd do not limit them
 cfgmatch
 cfgmatchlisten
+# the master of -M is ssj, whose forwards the PermitOpen and AllowTcpForwarding of sshd do not
+# limit, and whose session the UnusedConnectionTimeout of sshd does not end
+forward-control
+connection-timeout
+# the master of -M is ssj, which has no SSH connection whose algorithms -O conninfo could name, and
+# which refuses -O proxy
+multiplex

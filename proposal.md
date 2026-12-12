@@ -220,7 +220,7 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
-  `-w -X -Y -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  `-w -X -Y -O -Z`. So does a setting of the ssh config that `ssj` does
   not take yet (a `RemoteForward` without a target, `ForwardX11`, `ControlMaster yes`,
   `SessionType subsystem`,
   `ForkAfterAuthentication`, and `Tunnel`). `RemoteCommand`, `SessionType none`, and
@@ -334,13 +334,14 @@ without the master noticing.
    `mux`), tested with the real `ssh -O`.
 1. Sessions through the master (`MUX_C_NEW_SESSION`, `MUX_C_NEW_STDIO_FWD`): the descriptors of
    the client over the socket (`SCM_RIGHTS`), and a frame that asks the server for a sibling
-   session over the live connection, without a login (`ClientFrame::Spawn`). Done, with the
-   hidden `--master`.
+   session over the live connection, without a login (`ClientFrame::Spawn`). Done.
 1. `-O conninfo` and `-O chaninfo` (the `info` extension): done, with what the master has. The
    regress test `multiplex` reads the key exchange, the cipher, and the compression of SSH from
    it, which a master of `ssj` does not have, so it fails with an `ssj` master in any case.
+1. `-M` and `ControlMaster yes` go to `ssj`. Done; `multiplex`, `forward-control`, and
+   `connection-timeout` are known failures (see the spec).
 1. `-O proxy` (the client speaks the connection protocol of SSH to the master: channels, `exec`,
-   `pty-req`, `env`, and the exit status). Then `-M` and `ControlMaster yes` go to `ssj`.
+   `pty-req`, `env`, and the exit status), if a tool needs it.
 1. `ControlPersist`, with `-f`.
 
 ## 7. Forwarding: `-L`, `-R`, `-D`, `-W`, and UDP

@@ -165,10 +165,9 @@ pub struct SshOptions {
     /// Run the subsystem that the command names, such as sftp
     #[arg(short = 's')]
     pub subsystem: bool,
-    /// Be the master of the clients of the control socket (-S, ControlPath). `-M` runs the real
-    /// ssh until the master answers `-O proxy` and `-O conninfo`
-    #[arg(long, hide = true)]
-    pub master: bool,
+    /// Be the master of the clients of the control socket (-S, ControlPath)
+    #[arg(short = 'M', action = clap::ArgAction::Count)]
+    pub master: u8,
     /// The process of `-f` that waits in the foreground for this one
     #[arg(long, hide = true, value_name = "PID")]
     pub foreground_pid: Option<u32>,

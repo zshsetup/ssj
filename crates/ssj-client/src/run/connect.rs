@@ -815,7 +815,7 @@ pub(super) async fn connect_session(
         let ssh = crate::tunnel::ssh_config(&args).await;
         // a setting of the config that changes what a login runs needs an option against it on
         // every login of `ssj`, and the login that started without it starts again.
-        // with `--master` on the line the logins have their options already.
+        // with `-M` on the line the logins have their options already.
         let overrides = ssh
             .as_ref()
             .map(|c| {
@@ -851,12 +851,9 @@ pub(super) async fn connect_session(
         // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
         // real `ssh`, which makes a login of its own.
         let fork = |c: &SshConfig| (c.fork && !args.fork).then_some("ForkAfterAuthentication");
-        // `ControlMaster yes` is `-M`, which runs the real `ssh` until the master of `ssj`
-        // answers all of `-O` (`--master` runs it).
-        let master = |c: &SshConfig| (c.control_master && !args.master).then_some("ControlMaster");
         if let Some(setting) = ssh
             .as_ref()
-            .and_then(|c| c.for_real_ssh.or_else(|| fork(c)).or_else(|| master(c)))
+            .and_then(|c| c.for_real_ssh.or_else(|| fork(c)))
             && fresh
         {
             drop(spawned);
@@ -1070,7 +1067,7 @@ pub(super) async fn connect_session(
         control: None,
     };
     let mut io = io;
-    // `--master`: the master of the clients of the `ControlPath`, beside the session.
+    // `-M`: the master of the clients of the `ControlPath`, beside the session.
     let master = master.and_then(|path| {
         let socket = match crate::master::bind(&path) {
             Ok(socket) => socket,

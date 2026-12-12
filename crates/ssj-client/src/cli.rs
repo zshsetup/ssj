@@ -125,8 +125,7 @@ pub struct Args {
     pub fork: bool,
     /// `-s`: the command names a subsystem, which the server runs as sshd would.
     pub subsystem: bool,
-    /// `--master`: `ssj` is the master of the clients of the control socket (see
-    /// [`crate::master`]). `-M` runs the real `ssh` for now.
+    /// `-M`: `ssj` is the master of the clients of the control socket (see [`crate::master`]).
     pub master: bool,
     /// The process of `-f` that waits in the foreground, when this is the one that goes to the
     /// background.
@@ -325,13 +324,12 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 8] = [
+pub const PASSED_ON: [(char, &str, bool); 7] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
     ('Y', "X11 forwarding", false),
-    ('M', "connection sharing", false),
     ('O', "connection sharing", true),
     ('Z', "listing the keys", false),
 ];
@@ -700,7 +698,7 @@ impl SshOptions {
         args.no_command = self.no_command;
         (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
         args.subsystem = self.subsystem;
-        args.master = self.master;
+        args.master = self.master > 0;
         if self.stdio_forward.len() > 1 {
             return Err("stdio forward already specified".to_owned());
         }

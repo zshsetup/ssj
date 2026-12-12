@@ -3716,7 +3716,7 @@ case \" $* \" in *' -G '*|*ssj-server*) exec {} \"$@\" ;; esac\n\
 exec ssh -F /dev/null \"$@\"\n",
         inner.display()
     ));
-    let mut master = raw_command(&ssh, &["-N", "--master", "-S", &ctl_text])
+    let mut master = raw_command(&ssh, &["-N", "-M", "-S", &ctl_text])
         .spawn_locked()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);

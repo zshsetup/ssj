@@ -166,6 +166,8 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-f` goes to the background once the session runs, after any password, as `ssh -f` does.
 - `-s` runs a subsystem, so that `sftp`, `scp`, and sshfs through `ssj` survive a lost network (see
   "Subsystems").
+- `-M` makes `ssj` the master of shared connections, which `ssh -O` and `ssh -S` use (see "Shared
+  connections").
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
@@ -174,12 +176,12 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
   connection
 - tunnels: `-w`
 - X11 forwarding: `-X -Y`
-- connection sharing: `-M -O`
+- the commands for a master: `-O`, which the real `ssh` sends to the master, also to one of `ssj`
 - and `-Z`
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: a `RemoteForward`
-without a target, `ForwardX11 yes`, `ControlMaster yes` or `ask` (as `-M`; `auto` stays with
-`ssj`), `ForkAfterAuthentication` without `-f` on the line, and `Tunnel`.
+without a target, `ForwardX11 yes`, `ForkAfterAuthentication` without `-f` on the line, and
+`Tunnel`.
 `ssjs attach` ignores them.
 
 | Option | What it does |
@@ -481,6 +483,23 @@ transfer survives a lost network as a command does.
 - A subsystem that `ssj-server` does not find goes to the real `ssh`, which asks sshd, and so does
   one of a host that allows only SFTP (`ForceCommand internal-sftp`), where `ssj-server` cannot
   run.
+
+### Shared connections
+
+`ssj -M -S PATH host` (or `ControlMaster yes` and `ControlPath` in your `ssh` configuration) is a
+master as with `ssh`: it listens on `PATH` and speaks the protocol of the control socket of
+`ssh`, so that the real `ssh` and `ssj` use it unchanged.
+
+- `ssh -S PATH host cmd` runs its session through the master, without a login, and the session
+  survives a lost network as the one of the master does.
+- `ssh -S PATH -O check`, `exit`, `stop`, `forward`, `cancel`, and `conninfo` work, and so does
+  `ssh -S PATH -W host:port`. `-O proxy` is refused, and `conninfo` names the session and its
+  transport, since there is no connection of SSH whose algorithms it could name.
+- The forwards of the master are made by `ssj-server`, so the `PermitOpen` and
+  `AllowTcpForwarding` of sshd do not limit them, and its `UnusedConnectionTimeout` does not end
+  the master.
+- `ControlMaster auto` makes no master of `ssj`: the logins of `ssj` use one of `ssh` as before
+  (see "Transports").
 
 ### Agent forwarding
 

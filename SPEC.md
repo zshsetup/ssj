@@ -539,16 +539,15 @@ redraw.
   options, and so gets the output and the exit code of `ssh`. These are the queries `-Q` and
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), and
-  the options that are not in `ssj` yet: `-w -X -Y -M -O -Z`. Such a connection does not
+  the options that are not in `ssj` yet: `-w -X -Y -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
   owes its callers. The value of `-w -O` is no destination. The proposal has how `ssj`
   could take them over.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
   of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
   target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
-  `ClearAllForwardings yes`), `ForwardX11 yes`, `ControlMaster yes` or `ask` (which is `-M`:
-  the `ssh` of the line is to be the master that `ssh -O` asks; `auto` only uses one),
-  `ForkAfterAuthentication yes` without `-f` on the line, and `Tunnel`.
+  `ClearAllForwardings yes`), `ForwardX11 yes`, `ForkAfterAuthentication yes` without `-f` on
+  the line, and `Tunnel`.
   `ssh -G` answers while the login of `ssj` already runs, which is killed then. `ssjs attach` has
   no line of `ssh` to pass on, and ignores these settings.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
@@ -1338,13 +1337,13 @@ passes `-O` on to it, ask it unchanged. The protocol is version 4. Its hello nam
   `-O chaninfo` (`channels`) counts the streams of the forwards, the forwards of the clients, and
   the sessions of the clients.
 
-The master runs with the hidden `--master`. `-M` and `ControlMaster yes` or `ask` still run the
-real `ssh`, until the master answers `-O proxy` (the client speaks the connection protocol of SSH
-to the master), which the regress test `multiplex` asks for. `multiplex` also reads the algorithms
-of SSH from `-O conninfo`, which a master of `ssj` does not have. With the switch
-the tests `forward-control` and `connection-timeout` become known failures: they check limits of
-sshd (`PermitOpen`, `AllowTcpForwarding`, `UnusedConnectionTimeout`), which a master in
-`ssj-server` does not follow, as with `cfgmatch`.
+`-M` (`-MM` too, without the question) and `ControlMaster yes` or `ask` make the master;
+`ControlMaster auto` does not, and the logins of `ssj` use a master of `ssh` as before. Three
+regress tests are known failures: `multiplex` reads the algorithms of SSH from `-O conninfo`,
+which a master of `ssj` does not have, and asks for `-O proxy` (the client speaks the connection
+protocol of SSH to the master), which is refused; `forward-control` and `connection-timeout`
+check limits of sshd (`PermitOpen`, `AllowTcpForwarding`, `UnusedConnectionTimeout`), which a
+master in `ssj-server` does not follow, as with `cfgmatch`.
 
 - The socket is bound under a name of its own and linked to the path once it is ready, as `ssh`
   does, so a socket at the path, of another master or a stale one, is never taken over

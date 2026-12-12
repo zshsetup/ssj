@@ -655,7 +655,7 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
             vec!["-w", "0:1", "--transport=udp", "host", "top"],
             vec!["-w", "0:1", "host", "top"],
         ),
-        (vec!["-fNM", "host"], vec!["-fNM", "host"]),
+        (vec!["-fNw", "0:0", "host"], vec!["-fNw", "0:0", "host"]),
         (vec!["host", "-w", "any"], vec!["host", "-w", "any"]),
         (vec!["-4X", "host"], vec!["-4X", "host"]),
         (vec!["-O", "check", "host"], vec!["-O", "check", "host"]),
@@ -755,15 +755,12 @@ fn the_line_of_sftp_names_a_subsystem_for_the_session() {
 
 #[test]
 fn master_is_taken_and_o_goes_to_the_real_ssh() {
-    let parsed = args(&["--master", "-fN", "-S", "/tmp/ctl", "host"]).unwrap();
-    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
-    assert!(parsed.master && parsed.fork);
-    // `-M` runs the real ssh until the master answers all of `-O`.
-    let parsed = args(&["-fNM", "-S", "/tmp/ctl", "host"]).unwrap();
-    let words = ["-fNM", "-S", "/tmp/ctl", "host"]
-        .map(str::to_owned)
-        .to_vec();
-    assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));
+    // `-MM` asks before each client, which ssj does not; both make it the master.
+    for line in [&["-fNM", "-S", "/tmp/ctl", "host"][..], &["-MMfN", "host"]] {
+        let parsed = args(line).unwrap();
+        assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+        assert!(parsed.master && parsed.fork);
+    }
     // `ssh -O` speaks the protocol of the socket, which an `ssj` master answers.
     let parsed = args(&["-S", "/tmp/ctl", "-O", "check", "host"]).unwrap();
     let words = ["-S", "/tmp/ctl", "-O", "check", "host"]

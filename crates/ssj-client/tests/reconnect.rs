@@ -2064,7 +2064,10 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
     // `-O conninfo` hears from the session what it runs over.
     let (reply, described) = oneshot::channel();
     commands.send(Command::Describe { reply }).await.unwrap();
-    let description = timeout(Duration::from_secs(20), described).await.unwrap().unwrap();
+    let description = timeout(Duration::from_secs(20), described)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(description.transport.as_deref(), Some("tcp"));
     assert_eq!(description.session, "abcdef012345");
 
