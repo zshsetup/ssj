@@ -914,6 +914,15 @@ pub(super) async fn connect_session(
             );
             0
         }
+        Ok(Finished::Lost) if args.raw => {
+            // only its own client may join a session without a terminal, and that client ends.
+            say(
+                &args,
+                "[connection lost; the command keeps running on the host, but without a terminal \
+                 nothing can join it again]",
+            );
+            255
+        }
         Ok(Finished::Lost) => {
             // as `ssh` ends when its connection is gone, but the session is still there.
             let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();

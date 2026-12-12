@@ -403,7 +403,10 @@ has no side effects. So for such a host the session runs on the `ssh` of the log
     status 255 (as `ssh` does) and the line
     `[connection lost; the session keeps running, and the ProxyCommand runs again with: ssjs attach HOST ID]`;
     the session keeps running on the server, and `ssjs attach` joins it with one more run of the
-    command, by the choice of the user. UDP is left out as for every jump host (`auto`); a
+    command, by the choice of the user. A command without a terminal, which only its own client
+    may join, gets
+    `[connection lost; the command keeps running on the host, but without a terminal nothing can join it again]`
+    instead. UDP is left out as for every jump host (`auto`); a
     `--transport udp` that asks for it is kept, and it never runs the command.
   - `refuse`: an error (exit status 1) that names the host and suggests `ProxyJump`; the login
     that began beside the check is ended. Killed with `SIGKILL`, `ssh` cannot end the command
