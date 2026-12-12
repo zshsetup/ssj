@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::env::Env;
-use crate::stream::StreamFrame;
+use crate::stream::{ListenAt, MAX_LISTENERS, MAX_TEXT_LEN, StreamFrame};
 use crate::types::WindowSize;
 
 /// Largest value of the length field.
@@ -119,6 +119,13 @@ pub enum ClientFrame {
     InputEnd(u64),
     /// A frame of a forwarded connection (see [`crate::stream`]).
     Stream(StreamFrame),
+    /// Asks the server to listen for the remote forward (`-R`) of this index, below
+    /// [`crate::stream::MAX_LISTENERS`]. It is sent again on every connection, and the server
+    /// answers each time.
+    Listen {
+        index: u32,
+        at: ListenAt,
+    },
 }
 
 /// Frame that the server sends.
@@ -151,6 +158,16 @@ pub enum ServerFrame {
     AgentClose(u32),
     /// A frame of a forwarded connection (see [`crate::stream`]).
     Stream(StreamFrame),
+    /// The server listens for the remote forward of this index, on this port (0 for a socket).
+    Listening {
+        index: u32,
+        port: u16,
+    },
+    /// The server cannot listen for the remote forward of this index.
+    ListenFailed {
+        index: u32,
+        reason: String,
+    },
 }
 
 /// The index of [`ServerFrame::Output`], which is also the first byte of its body.
@@ -171,6 +188,7 @@ impl Frame for ClientFrame {
         match self {
             Self::Input(data) | Self::Compressed(data) | Self::Agent(_, data) => chunk(data),
             Self::Stream(frame) => frame.valid(),
+            Self::Listen { index, at } => *index < MAX_LISTENERS && at.valid(),
             _ => true,
         }
     }
@@ -183,6 +201,7 @@ impl Frame for ServerFrame {
             // a gap of nothing would be a frame that does nothing.
             Self::Gap(skipped) => *skipped > 0,
             Self::Stream(frame) => frame.valid(),
+            Self::ListenFailed { reason, .. } => reason.len() <= MAX_TEXT_LEN,
             _ => true,
         }
     }

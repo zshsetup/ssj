@@ -61,6 +61,9 @@ pub enum Finished {
     /// The output of a session without a terminal could not be written (a closed pipe), and the
     /// session was hung up.
     OutputClosed,
+    /// The server could not listen for a remote forward, and `ExitOnForwardFailure` ended the
+    /// session.
+    ForwardFailed(String),
 }
 
 /// Looks up the address of the server again.
@@ -158,6 +161,8 @@ pub struct Params {
     /// The session has no terminal: the output is records of stdout and stderr (see
     /// `ssj_proto::pipes`), and the end of the input is passed on.
     pub raw: bool,
+    /// The remote forwards, which the server listens for.
+    pub remote: crate::forward::Remote,
 }
 
 /// What the first line of a session names besides its id.

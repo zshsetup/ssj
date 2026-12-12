@@ -180,6 +180,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         announce: None,
         reconnect: true,
         raw: false,
+        remote: Default::default(),
     };
     let client = tokio::spawn(run_session(params, io));
     // nobody reads the terminal here, so keep it from filling up.

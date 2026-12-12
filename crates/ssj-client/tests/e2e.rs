@@ -2642,7 +2642,7 @@ fn a_forward_of_the_ssh_config_runs_the_real_ssh_with_the_line() {
     let ssh = fake_ssh(concat!(
         "#!/bin/sh\n",
         "case \" $* \" in *' -G '*)\n",
-        "    printf 'hostname localhost\\nremoteforward 8080 [localhost]:80\\n'; exit 0 ;;\n",
+        "    printf 'hostname localhost\\nremoteforward 8080 [socks]:0\\n'; exit 0 ;;\n",
         "esac\n",
         "echo \"real: $*\"\n",
     ));
@@ -3136,17 +3136,21 @@ fn an_unknown_proxy_command_policy_is_an_error() {
     assert!(stderr.contains("SSJ_PROXY_COMMAND must be"), "{stderr:?}");
 }
 
-/// The `ssh` of [`FAKE_SSH`], which prints the forwards of `-L` and `-D` for `-G` as the real one
-/// does, and refuses a login that would make the forwards as well.
+/// The `ssh` of [`FAKE_SSH`], which prints the forwards of `-L`, `-R`, and `-D` for `-G` as the
+/// real one does, and refuses a login that would make the forwards as well.
 const FORWARD_SSH: &str = concat!(
     "#!/bin/sh\n",
     "case \" $* \" in *' -G '*)\n",
     "    echo hostname localhost\n",
     "    while [ $# -gt 0 ]; do\n",
     "        if [ \"$1\" = -D ]; then echo \"dynamicforward $2\"; fi\n",
-    "        if [ \"$1\" = -L ]; then\n",
+    "        if [ \"$1 $2\" = '-o ExitOnForwardFailure=yes' ]; then\n",
+    "            echo 'exitonforwardfailure yes'\n",
+    "        fi\n",
+    "        case \"$1\" in -L) key=localforward ;; -R) key=remoteforward ;; *) key= ;; esac\n",
+    "        if [ -n \"$key\" ]; then\n",
     "            echo \"$2\" | (IFS=: read -r port host to;\n",
-    "                echo \"localforward $port [$host]:$to\")\n",
+    "                echo \"$key $port [$host]:$to\")\n",
     "        fi\n",
     "        shift\n",
     "    done\n",
@@ -3217,6 +3221,14 @@ fn a_local_forward_reaches_a_port_that_the_host_reaches() {
 }
 
 #[test]
+fn a_remote_forward_reaches_a_port_that_the_client_reaches() {
+    // the host and the client are the same machine here, so the port of the host is local too.
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    through_forward(&["-R", &forward], port, echoes);
+}
+
+#[test]
 fn a_dynamic_forward_reaches_what_socks_names() {
     use std::io::Read;
     let (echo, port) = (start_echo(), free_port());
@@ -3231,4 +3243,31 @@ fn a_dynamic_forward_reaches_what_socks_names() {
         assert_eq!(answer, [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
         echoes(socket);
     });
+}
+
+#[test]
+fn a_local_forward_that_cannot_listen_ends_ssj_as_ssh_with_exit_on_forward_failure() {
+    // the port is taken on both loopback addresses, so the forward listens on neither.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let _taken_too = std::net::TcpListener::bind(("::1", port));
+    let ssh = fake_ssh(FORWARD_SSH);
+    let forward = format!("{port}:127.0.0.1:1");
+    let output = raw_command(
+        &ssh,
+        &["-L", &forward, "-oExitOnForwardFailure=yes", "echo ran"],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert!(text(&output.stderr).contains(&format!("cannot listen on port {port}")));
+    assert!(!text(&output.stdout).contains("ran"), "{output:?}");
+    // without the setting it is a warning, and the command runs.
+    let output = raw_command(&ssh, &["-L", &forward, "echo ran"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(text(&output.stdout), "ran\n", "{output:?}");
+    assert!(text(&output.stderr).contains("ssj: warning: cannot listen on port"));
 }

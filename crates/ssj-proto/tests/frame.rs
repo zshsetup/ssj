@@ -2,7 +2,7 @@ mod common;
 
 use common::{client_frames, server_frames};
 use ssj_proto::frame::{MAX_DATA_LEN, MAX_FRAME_LEN};
-use ssj_proto::stream::{MAX_HOST_LEN, MAX_TEXT_LEN, StreamFrame, Target};
+use ssj_proto::stream::{ListenAt, MAX_HOST_LEN, MAX_LISTENERS, MAX_TEXT_LEN, StreamFrame, Target};
 use ssj_proto::{ClientFrame, DecodeError, ServerFrame, decode_client, decode_server};
 
 /// Feeds `stream` in chunks of `step` bytes, like a socket would, and collects all frames.
@@ -203,7 +203,32 @@ fn encoding_bad_data_leaves_the_buffer_unchanged() {
         assert!(ClientFrame::Stream(frame).encode(&mut out).is_err());
         assert_eq!(out, b"keep");
     }
-    for frame in [ServerFrame::Output(vec![]), ServerFrame::Gap(0)] {
+    for at in [
+        ListenAt::Unix(String::new()),
+        ListenAt::Tcp {
+            host: Some("h".repeat(MAX_HOST_LEN + 1)),
+            port: 1,
+        },
+    ] {
+        let mut out = b"keep".to_vec();
+        assert!(
+            ClientFrame::Listen { index: 0, at }
+                .encode(&mut out)
+                .is_err()
+        );
+        assert_eq!(out, b"keep");
+    }
+    let unix = ListenAt::Unix("/s".to_owned());
+    let too_far = ClientFrame::Listen {
+        index: MAX_LISTENERS,
+        at: unix,
+    };
+    assert!(too_far.encode(&mut Vec::new()).is_err());
+    let failed = ServerFrame::ListenFailed {
+        index: 0,
+        reason: "r".repeat(MAX_TEXT_LEN + 1),
+    };
+    for frame in [ServerFrame::Output(vec![]), ServerFrame::Gap(0), failed] {
         let mut out = b"keep".to_vec();
         assert!(frame.encode(&mut out).is_err());
         assert_eq!(out, b"keep");

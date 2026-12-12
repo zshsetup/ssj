@@ -11,7 +11,7 @@ use quinn::Endpoint;
 use ssj_net::streams::Hub;
 use ssj_proto::compress::Compressor;
 use ssj_proto::pipes::Parser;
-use ssj_proto::stream::Side;
+use ssj_proto::stream::{Side, StreamId};
 use ssj_proto::{ClientFrame, ExitStatus, Hello, ReplayBuffer, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -211,7 +211,16 @@ struct Client {
     status_blocked_since: Option<Instant>,
     /// The streams of the forwards, which outlive the links.
     hub: Hub,
+    /// Remote forwards that the server has answered for, so that each is reported once.
+    answered: Vec<bool>,
+    /// The sockets to the local targets of the streams that the server opens, as their
+    /// connects end.
+    connects: mpsc::UnboundedSender<(StreamId, Connected)>,
+    connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
 }
+
+/// The socket to the target of a stream, or why it was not reached.
+type Connected = Result<Box<dyn ssj_net::streams::Socket>, String>;
 
 /// Runs one session until it ends, and returns how it ended.
 pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
@@ -223,6 +232,8 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
     let compress = params.compress;
     let mut io = io;
     let net = Some(std::mem::replace(&mut io.net, mpsc::unbounded_channel().1));
+    let answered = vec![false; params.remote.forwards.len()];
+    let (connects, connects_rx) = mpsc::unbounded_channel();
     Client {
         endpoint: None,
         params,
@@ -253,6 +264,9 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         size,
         started: false,
         hub: Hub::new(Side::Client),
+        answered,
+        connects,
+        connects_rx,
     }
     .run()
     .await

@@ -46,6 +46,30 @@ pub enum Target {
     Forward(u32),
 }
 
+/// Where the server listens for a remote forward (`-R`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ListenAt {
+    /// A port, and the address that the client asks for (`None` for the default one).
+    Tcp {
+        host: Option<String>,
+        port: u16,
+    },
+    Unix(String),
+}
+
+impl ListenAt {
+    /// Whether the frame that carries it may be sent.
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Tcp { host, .. } => host.as_ref().is_none_or(|h| h.len() <= MAX_HOST_LEN),
+            Self::Unix(path) => (1..=MAX_TEXT_LEN).contains(&path.len()),
+        }
+    }
+}
+
+/// Remote forwards of a session at once.
+pub const MAX_LISTENERS: u32 = 64;
+
 /// Frame of a stream, which both sides send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamFrame {

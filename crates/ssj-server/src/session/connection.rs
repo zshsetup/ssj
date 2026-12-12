@@ -143,6 +143,9 @@ async fn read_connection(
                 (ClientFrame::AgentClose(id), true) => send(Control::AgentClose(id)).await,
                 (ClientFrame::InputEnd(offset), true) => send(Control::InputEnd(offset)).await,
                 (ClientFrame::Stream(frame), true) => send(Control::Stream(frame)).await,
+                (ClientFrame::Listen { index, at }, true) => {
+                    send(Control::Listen(index, at)).await;
+                }
                 // inflated above, and refused before the hello.
                 (ClientFrame::Compressed(_), _) => {
                     return send(Control::Violation(ErrorCode::BadHello)).await;

@@ -1,15 +1,12 @@
 //! The forwards of a connection (`-L`, `-R`, `-D`, and their settings in the ssh config), as
 //! `ssh -G` prints them once it has merged the command line, `-o`, and the config.
 
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use socket2::{Domain, Socket as Socket2, Type};
+use ssj_net::sockets::{listen_tcp, listen_unix};
 use ssj_net::streams::Socket;
-use ssj_proto::stream::Target;
+use ssj_proto::stream::{ListenAt, MAX_LISTENERS, Target};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
@@ -168,7 +165,7 @@ pub fn listen(forwards: &[Forward], rules: ListenRules) -> (mpsc::Receiver<Accep
                         tokio::spawn(accept_tcp(listener, target.clone(), accepted.clone()));
                     }
                 }),
-            Endpoint::Unix(path) => listen_unix(path, rules).map(|listener| {
+            Endpoint::Unix(path) => listen_unix(path, rules.unlink, rules.mask).map(|listener| {
                 tokio::spawn(accept_unix(listener, target.clone(), accepted.clone()));
             }),
         };
@@ -177,6 +174,48 @@ pub fn listen(forwards: &[Forward], rules: ListenRules) -> (mpsc::Receiver<Accep
         }
     }
     (receiver, failures)
+}
+
+/// Container for the remote forwards (`-R`) of a connection, which the server listens for.
+#[derive(Debug, Clone, Default)]
+pub struct Remote {
+    /// Where the server listens, and the target of what comes in. The index of a forward in the
+    /// list is its number in the frames.
+    pub forwards: Vec<(ListenAt, Target)>,
+    /// Whether a forward that the server cannot listen for ends `ssj` (`ExitOnForwardFailure`).
+    pub exit_on_failure: bool,
+    /// Whether the port of a forward of port 0 is left unsaid (`-q`).
+    pub quiet: bool,
+}
+
+/// Returns the remote forwards that have a target, and a message for each that cannot be made.
+/// Those without a target (SOCKS on the server) run the real `ssh`.
+pub fn remote(forwards: &[Forward]) -> (Vec<(ListenAt, Target)>, Vec<String>) {
+    let (mut remote, mut failures) = (Vec::new(), Vec::new());
+    for forward in forwards {
+        let Forward::Remote {
+            listen,
+            target: Some(target),
+        } = forward
+        else {
+            continue;
+        };
+        let at = match listen {
+            Endpoint::Tcp { host, port } => ListenAt::Tcp {
+                host: host.clone(),
+                port: *port,
+            },
+            Endpoint::Unix(path) => ListenAt::Unix(path.to_string_lossy().into_owned()),
+        };
+        match target_of(target) {
+            Some(_) if remote.len() >= MAX_LISTENERS as usize => {
+                failures.push(format!("too many remote forwards for {}", show(listen)));
+            }
+            Some(target) if at.valid() => remote.push((at, target)),
+            _ => failures.push(format!("cannot forward {} of the host", show(listen))),
+        }
+    }
+    (remote, failures)
 }
 
 /// Returns the target of a stream for an endpoint of a forward.
@@ -195,7 +234,7 @@ fn target_of(endpoint: &Endpoint) -> Option<Target> {
 }
 
 /// Writes an endpoint as `ssh` does in its messages.
-fn show(endpoint: &Endpoint) -> String {
+pub fn show(endpoint: &Endpoint) -> String {
     match endpoint {
         Endpoint::Tcp {
             host: Some(host),
@@ -204,64 +243,6 @@ fn show(endpoint: &Endpoint) -> String {
         Endpoint::Tcp { host: None, port } => format!("port {port}"),
         Endpoint::Unix(path) => path.display().to_string(),
     }
-}
-
-/// Binds a TCP port on the addresses of `host`: the loopback ones without a host, and all of them
-/// for `*`, an empty host, or `GatewayPorts`. With port 0 the system picks one, the same on all
-/// the addresses.
-fn listen_tcp(host: Option<&str>, port: u16, gateway_ports: bool) -> io::Result<Vec<TcpListener>> {
-    let addresses: Vec<IpAddr> = match host {
-        None if !gateway_ports => vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
-        None | Some("" | "*") => vec![Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()],
-        Some("localhost") => vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
-        Some(host) => (host, port)
-            .to_socket_addrs()?
-            .map(|address| address.ip())
-            .collect(),
-    };
-    let (mut listeners, mut port, mut last_error) = (Vec::new(), port, None);
-    for ip in addresses {
-        match bind_tcp(SocketAddr::new(ip, port)) {
-            Ok(listener) => {
-                port = listener.local_addr()?.port();
-                listeners.push(listener);
-            }
-            Err(err) => last_error = Some(err),
-        }
-    }
-    match (listeners.is_empty(), last_error) {
-        (true, Some(err)) => Err(err),
-        (true, None) => Err(io::Error::other("no address")),
-        (false, _) => Ok(listeners),
-    }
-}
-
-/// Binds one address. A listener on an IPv6 address takes no IPv4 connections, so that it does
-/// not collide with the one on the IPv4 address.
-fn bind_tcp(address: SocketAddr) -> io::Result<TcpListener> {
-    let socket = Socket2::new(Domain::for_address(address), Type::STREAM, None)?;
-    if address.is_ipv6() {
-        socket.set_only_v6(true)?;
-    }
-    socket.set_reuse_address(true)?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&address.into())?;
-    socket.listen(128)?;
-    TcpListener::from_std(socket.into())
-}
-
-/// Binds a socket file, and gives it the mode that the mask leaves.
-fn listen_unix(path: &Path, rules: ListenRules) -> io::Result<UnixListener> {
-    if rules.unlink {
-        match std::fs::remove_file(path) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-            _ => {}
-        }
-    }
-    let listener = UnixListener::bind(path)?;
-    let mode = 0o666 & !rules.mask;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-    Ok(listener)
 }
 
 async fn accept_tcp(

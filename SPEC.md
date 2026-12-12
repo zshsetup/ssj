@@ -517,13 +517,14 @@ redraw.
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
   whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-R -W -w -X -Y -N -f -M -O -Z`. Such a connection does not
+  that are not in `ssj` yet: `-W -w -X -Y -N -f -M -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
-  owes its callers. The value of `-R -D -W -w -O` is no destination. The proposal has how `ssj`
+  owes its callers. The value of `-W -w -O` is no destination. The proposal has how `ssj`
   could take them over.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
-  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): `RemoteForward` (which `ssh -G`
-  leaves out under `ClearAllForwardings yes`), `ForwardX11 yes`,
+  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
+  target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
+  `ClearAllForwardings yes`), `ForwardX11 yes`,
   `SessionType none` or `subsystem`, `ForkAfterAuthentication yes`, `Tunnel`, and
   `RemoteCommand`. `ssh -G` answers while the login of `ssj` already runs, which is killed then.
   `ssjs attach` has no line of `ssh` to pass on, and ignores these settings.
@@ -1234,13 +1235,14 @@ on the server and the client run one.
   connection calls `reconnect` on both sides after the `Welcome`, and the stream frames take turns
   with the output, so that neither waits for the other.
 
-### Local and dynamic forwards (`-L` and `-D`)
+### Forwards (`-L`, `-R`, and `-D`)
 
-- `-L`, `-D`, and `-g` only reach `ssh -G`, which merges them with `LocalForward`,
-  `DynamicForward`, and `GatewayPorts` of the config, and `ssj` reads the forwards from its
-  output (`forward::parse_forward`). Every `ssh` that `ssj` runs to log in, to a jump host or to
-  the destination, gets `-o ClearAllForwardings=yes` before the options of the user
-  (`tunnel::NO_FORWARDS`), so that it makes none of them. `ssjs attach` makes the forwards of the config as well.
+- `-L`, `-R`, `-D`, and `-g` only reach `ssh -G`, which merges them with `LocalForward`,
+  `RemoteForward`, `DynamicForward`, and `GatewayPorts` of the config, and `ssj` reads the
+  forwards from its output (`forward::parse_forward`). Every `ssh` that `ssj` runs to log in, to
+  a jump host or to the destination, gets `-o ClearAllForwardings=yes` before the options of the
+  user (`tunnel::NO_FORWARDS`), so that it makes none of them. `ssjs attach` makes the forwards
+  of the config as well.
 - The client listens before the session starts. Without an address a forward listens on
   `127.0.0.1` and `::1`, and with `GatewayPorts yes`, `*`, or an empty address on all of them;
   the IPv6 socket takes no IPv4 connections. With port 0 the system picks one, the same on every
@@ -1248,7 +1250,7 @@ on the server and the client run one.
   `StreamLocalBindUnlink yes` removes a file in its way first.
 - A forward listens if one of its addresses works. One that cannot listen is a warning
   (`ssj: warning: cannot listen on port 8080: ...`), and with `ExitOnForwardFailure yes` ends
-  `ssj` with 1 before the session starts.
+  `ssj` with 255 before the session starts, as it ends `ssh`.
 - A connection to a dynamic forward names its target over SOCKS (`socks::request`): versions 4,
   4a, and 5, the `CONNECT` command, and no authentication, as with `ssh`. It has 30 seconds for
   its request. The client answers with success at once, as `ssh` does, and a target that the
@@ -1260,6 +1262,24 @@ on the server and the client run one.
 - Connections that come while the client reconnects wait, at most 64, and their streams open on
   the next connection. The forwards end with the client: open connections are cut when the session
   ends, and `ssj` does not wait for them as `ssh` does.
+- A remote forward has the index of its place among the remote forwards, below 64. On every
+  connection, after the `Welcome`, the client sends `ClientFrame::Listen { index, at }` for each,
+  and the server answers each with `ServerFrame::Listening { index, port }` or
+  `ServerFrame::ListenFailed { index, reason }`. The first `Listen` of an index makes the
+  listener, and the later ones get the same port, so `-R 0` keeps the port that the system picked.
+  The client reports the first answer: `Allocated port N for remote forward to HOST:PORT` for
+  port 0 (unless `-q`), as `ssh` does, and a failure as a warning, or under
+  `ExitOnForwardFailure yes` as the end of the session (the client hangs up, and ends with 255).
+- The server listens on the loopback addresses only, whatever address the client asks for, as
+  sshd does with its default `GatewayPorts no`, and a socket file gets the mode 0600 and goes with
+  the session. Each connection that it takes opens a stream with `Target::Forward(index)`, also
+  while no client is connected, and the client connects it to the target of that forward. The
+  listeners live as long as the session, and a client without the forward refuses its streams.
+- A remote forward without a target (`-R PORT`, SOCKS on the host) runs the real `ssh`.
+- The forwards are made by `ssj-server`, which runs as the user, and not by sshd, so the
+  `AllowTcpForwarding`, `PermitOpen`, and `PermitListen` of sshd do not limit them: the user could
+  make the same connections with any program on the host. `forwarding = false` in `server.toml`
+  turns them off, and the regress test `cfgmatch`, which checks `PermitOpen`, fails.
 
 ### Surviving a server process restart (optional, later)
 
@@ -1728,7 +1748,7 @@ UDP phase:
 
 ## Out of scope for v1
 
-- Port forwarding other than `-L` and `-D`, and X11 forwarding.
+- `-W`, `-w`, SOCKS on the host (`-R PORT`), and X11 forwarding.
 - `sftp` or `scp` replacements.
 - Windows client and server.
 
