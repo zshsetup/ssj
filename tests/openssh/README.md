@@ -30,7 +30,8 @@ How a run works:
 
 - `regress.sh` replaces the `ssh` of the build with a script that counts its calls and runs
   `ssj` under the name `ssh`. `ssj` tells by the answer to `-V` that the script is itself, and
-  runs the real `ssh` after it in the `PATH`.
+  runs the real `ssh` after it in the `PATH`, which the image installs in `/usr/local/bin`, where
+  a shell on the host finds it too.
 - `ssj-server` is installed for the user of the tests, who is also the user on the host, and
   `auto_install` is `never`.
 - Each test runs alone, with `make t-exec LTESTS=NAME`.
@@ -39,13 +40,15 @@ How a run works:
 | ------------- | ------------------------------------------------------------------------- |
 | `pass` | the test passed with `ssj` as `ssh` |
 | `fail` | the test failed, and `ssj` took every option that it was given |
-| `unsupported` | the test failed after `ssj` refused an option of `ssh` (`-L`, `-N`, `-O`, `-s`, ...) |
+| `unsupported` | the test failed after `ssj` refused an option of `ssh` (`-L`, `-N`, `-O`, ...) |
 | `timeout` | the test did not end within `TEST_TIMEOUT` |
+| `passed-on` | the test passed, and ran `ssh` only with `-s`, which `ssj` passes to the real `ssh` |
 | `not-client` | the test never ran `ssh`: it is about `sshd`, `ssh-keygen`, `sftp`, ... |
 | `skipped` | the test skipped itself (no `sudo`, no PKCS#11 library, ...) |
 
 The queries `-Q` and `-G`, which `ssj` passes to the real `ssh`, and the `-V` with which `ssj`
-tells itself from the real one, are not counted as calls.
+tells itself from the real one, are not counted as calls. Calls with `-s` (`sftp`, `scp`) go to the
+real `ssh` as well, and `results.tsv` counts them apart from the calls of `ssj`.
 
 ## Results
 
@@ -71,11 +74,7 @@ The failures, by cause:
 | Cause | Tests |
 | ------------------------------------------------------------------------------ | ---------------------------------------------- |
 | The shell does not get `SSH_USER_AUTH`: sshd removes its file when the login that started the session ends | `authinfo` |
-| A user with a colon (`user:style`, BSD authentication styles) is not a valid destination | `proxy-connect` |
-| `-o ForwardAgent=PATH` reaches only the `ssh` of the login, not the agent forwarding of `ssj`, which takes `-A` and `SSH_AUTH_SOCK` | `agent`, `agent-restrict` |
 | A forced command, or `restrict`, in `authorized_keys` runs in place of the server, which then cannot start | `key-options`, `cert-userkey`, `agent-restrict` |
-| The output of `LocalCommand` goes into the channel of the protocol | `localcommand`, `host-expand` |
-| The `Banner` of `sshd`, which `ssh` prints on stderr, is not shown | `banner` |
 
 The refused options, by test:
 
@@ -84,7 +83,6 @@ The refused options, by test:
 | `-L`, `-R` (port forwarding) | `forwarding`, `cfgmatch`, `cfgmatchlisten`, `forward-control` |
 | `-N` (a connection without a command) | `dynamic-forward`, `channel-timeout`, `connection-timeout` |
 | `-O` (connection sharing) | `multiplex` |
-| `-s` (subsystems) | `sftp-uri`, `forcecommand`, `match-subsystem` |
 
 `ssh-tty` would need `-O` as well, and skips itself here anyway: it takes the `t` in
 `/home/tester` for a tab.

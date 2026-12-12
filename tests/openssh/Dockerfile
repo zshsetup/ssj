@@ -13,3 +13,8 @@ WORKDIR /home/tester
 RUN git clone --depth 1 --branch "$OPENSSH_TAG" https://github.com/openssh/openssh-portable.git \
     && cd openssh-portable && autoreconf && ./configure --without-zlib-version-check \
     && make -j"$(nproc)" && make regress-prep regress-binaries
+# the real ssh where a system has it, also in the PATH of a session: regress.sh puts a wrapper for
+# ssj in place of the one of the build
+USER root
+RUN install -m 755 /home/tester/openssh-portable/ssh /usr/local/bin/ssh
+USER tester
