@@ -1153,9 +1153,13 @@ connection.
 
 ### Agent forwarding (`-A`)
 
-Opt-in: `-A` / `--forward-agent` on the command line, or `forward_agent = true` in `client.toml`
-(`--no-forward-agent` overrides the file). Without it nothing of the agent is offered, and the
-server makes no socket. The client needs `SSH_AUTH_SOCK` and stops with a message if it is not set.
+Opt-in: `-A` / `--forward-agent` on the command line, `forward_agent = true` in `client.toml`, or
+`ForwardAgent` other than `no` in what `ssh -G` reports for the destination, which includes
+`-o ForwardAgent=...`. `-a` / `--no-forward-agent` overrides the file and the ssh config, and
+`-A` forwards `SSH_AUTH_SOCK` whatever the ssh config names. Without any of them nothing of the agent
+is offered, and the server makes no socket. The agent is `SSH_AUTH_SOCK`, or the socket that
+`ForwardAgent` names, as `ssh` resolves it (a path, `~/`, or `$VARIABLE`); without one the
+client warns and connects without it.
 
 - `Hello::Start` carries a flag `agent`. When set, the server makes a socket
   `<control dir>/<session id>.agent` (mode 0600, in the private control directory) before it starts

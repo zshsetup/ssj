@@ -147,7 +147,9 @@ fn word_byte(b: u8) -> bool {
 fn valid_user(user: &str) -> bool {
     (1..=MAX_USER).contains(&user.len())
         && !user.starts_with(['-', '.', ':'])
-        && user.bytes().all(|b| word_byte(b) || matches!(b, b'+' | b':'))
+        && user
+            .bytes()
+            .all(|b| word_byte(b) || matches!(b, b'+' | b':'))
 }
 
 /// A host name, an alias from the `ssh` configuration, or an IPv4 address.
