@@ -12,7 +12,7 @@ use ssj_net::streams::Socket;
 use ssj_proto::stream::Target;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::mpsc;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::vlog;
 
@@ -118,6 +118,8 @@ pub type Accepted = (Target, Box<dyn Socket>);
 const ACCEPTED_QUEUE: usize = 64;
 /// Pause after a listener failed to take a connection.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// Time a connection to a dynamic forward gets to send its SOCKS request.
+const SOCKS_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Rules for the listeners of the forwards, from `ssh -G`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,19 +142,24 @@ impl Default for ListenRules {
     }
 }
 
-/// Starts the listeners of the local forwards (`-L`). Returns the connections that they take, and
-/// a message for each forward that cannot listen. A forward listens if one of its addresses
-/// works, as with `ssh`.
+/// Starts the listeners of the local and the dynamic forwards (`-L` and `-D`). Returns the
+/// connections that they take, and a message for each forward that cannot listen. A forward
+/// listens if one of its addresses works, as with `ssh`.
 pub fn listen(forwards: &[Forward], rules: ListenRules) -> (mpsc::Receiver<Accepted>, Vec<String>) {
     let (accepted, receiver) = mpsc::channel(ACCEPTED_QUEUE);
     let mut failures = Vec::new();
     for forward in forwards {
-        let Forward::Local { listen, target } = forward else {
-            continue;
-        };
-        let Some(target) = target_of(target) else {
-            failures.push(format!("{} has no host to forward to", show(listen)));
-            continue;
+        // `None` is a dynamic forward, whose connections name their targets.
+        let (listen, target) = match forward {
+            Forward::Local { listen, target } => match target_of(target) {
+                Some(target) => (listen, Some(target)),
+                None => {
+                    failures.push(format!("{} has no host to forward to", show(listen)));
+                    continue;
+                }
+            },
+            Forward::Dynamic { listen } => (listen, None),
+            Forward::Remote { .. } => continue,
         };
         let started = match listen {
             Endpoint::Tcp { host, port } => listen_tcp(host.as_deref(), *port, rules.gateway_ports)
@@ -257,38 +264,64 @@ fn listen_unix(path: &Path, rules: ListenRules) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-async fn accept_tcp(listener: TcpListener, target: Target, accepted: mpsc::Sender<Accepted>) {
+async fn accept_tcp(
+    listener: TcpListener,
+    target: Option<Target>,
+    accepted: mpsc::Sender<Accepted>,
+) {
     loop {
         let Ok((socket, from)) = listener.accept().await else {
             // out of file descriptors, most likely: a moment may free some.
             sleep(ACCEPT_PAUSE).await;
             continue;
         };
-        vlog!(1, "forward: connection from {from} to {target:?}");
+        vlog!(1, "forward: connection from {from}");
         let _ = socket.set_nodelay(true);
-        if accepted
-            .send((target.clone(), Box::new(socket)))
-            .await
-            .is_err()
-        {
+        if !pass_on(socket, target.clone(), &accepted).await {
             return;
         }
     }
 }
 
-async fn accept_unix(listener: UnixListener, target: Target, accepted: mpsc::Sender<Accepted>) {
+async fn accept_unix(
+    listener: UnixListener,
+    target: Option<Target>,
+    accepted: mpsc::Sender<Accepted>,
+) {
     loop {
         let Ok((socket, _)) = listener.accept().await else {
             sleep(ACCEPT_PAUSE).await;
             continue;
         };
-        vlog!(1, "forward: connection to {target:?}");
-        if accepted
-            .send((target.clone(), Box::new(socket)))
-            .await
-            .is_err()
-        {
+        vlog!(1, "forward: connection to a socket");
+        if !pass_on(socket, target.clone(), &accepted).await {
             return;
         }
     }
+}
+
+/// Passes a connection to the client with its target, or with the target that it names over
+/// SOCKS. Returns whether the client still takes connections.
+async fn pass_on(
+    mut socket: impl Socket,
+    target: Option<Target>,
+    accepted: &mpsc::Sender<Accepted>,
+) -> bool {
+    let Some(target) = target else {
+        // the request may be slow, and the listener goes on meanwhile.
+        let sender = accepted.clone();
+        tokio::spawn(async move {
+            match timeout(SOCKS_TIMEOUT, crate::socks::request(&mut socket)).await {
+                Ok(Ok(target)) => {
+                    vlog!(1, "forward: SOCKS to {target:?}");
+                    let _ = sender.send((target, Box::new(socket))).await;
+                }
+                Ok(Err(err)) => vlog!(1, "forward: SOCKS failed: {err}"),
+                Err(_) => vlog!(1, "forward: no SOCKS request in time"),
+            }
+        });
+        return !accepted.is_closed();
+    };
+    vlog!(1, "forward: to {target:?}");
+    accepted.send((target, Box::new(socket))).await.is_ok()
 }

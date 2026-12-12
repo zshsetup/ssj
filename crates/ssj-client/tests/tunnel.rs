@@ -134,10 +134,8 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         // ssj makes the local forwards itself.
         ("localforward 8080 [localhost]:80\n", None),
         ("remoteforward 9000 [localhost]:22\n", Some("RemoteForward")),
-        (
-            "localforward 1 [a]:2\ndynamicforward 1080\n",
-            Some("DynamicForward"),
-        ),
+        // and the dynamic ones.
+        ("localforward 1 [a]:2\ndynamicforward 1080\n", None),
         ("forwardx11 yes\n", Some("ForwardX11")),
         ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
         ("sessiontype none\n", Some("SessionType")),

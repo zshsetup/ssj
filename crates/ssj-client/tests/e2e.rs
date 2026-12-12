@@ -3136,13 +3136,14 @@ fn an_unknown_proxy_command_policy_is_an_error() {
     assert!(stderr.contains("SSJ_PROXY_COMMAND must be"), "{stderr:?}");
 }
 
-/// The `ssh` of [`FAKE_SSH`], which prints the forwards of `-L` for `-G` as the real one does, and
-/// refuses a login that would make the forwards as well.
+/// The `ssh` of [`FAKE_SSH`], which prints the forwards of `-L` and `-D` for `-G` as the real one
+/// does, and refuses a login that would make the forwards as well.
 const FORWARD_SSH: &str = concat!(
     "#!/bin/sh\n",
     "case \" $* \" in *' -G '*)\n",
     "    echo hostname localhost\n",
     "    while [ $# -gt 0 ]; do\n",
+    "        if [ \"$1\" = -D ]; then echo \"dynamicforward $2\"; fi\n",
     "        if [ \"$1\" = -L ]; then\n",
     "            echo \"$2\" | (IFS=: read -r port host to;\n",
     "                echo \"localforward $port [$host]:$to\")\n",
@@ -3160,29 +3161,31 @@ const FORWARD_SSH: &str = concat!(
     "exec sh -c \"$*\"\n",
 );
 
-#[test]
-fn a_local_forward_reaches_a_port_that_the_host_reaches() {
-    use std::io::Read;
-    use std::net::{TcpListener, TcpStream};
-    // the target on the host: an echo of one line.
-    let echo = TcpListener::bind("127.0.0.1:0").unwrap();
-    let echo_port = echo.local_addr().unwrap().port();
+/// Starts an echo on a port of the loopback address, as the target on the host, and returns the
+/// port.
+fn start_echo() -> u16 {
+    let echo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = echo.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for mut socket in echo.incoming().flatten() {
             let mut copy = socket.try_clone().unwrap();
             std::thread::spawn(move || std::io::copy(&mut socket, &mut copy));
         }
     });
-    let port = free_port();
-    let forward = format!("{port}:127.0.0.1:{echo_port}");
+    port
+}
+
+/// Runs `ssj` with a forward of `option` through [`FORWARD_SSH`], connects to the local `port`
+/// of the forward, lets `talk` use the connection, and checks that `ssj` ends well.
+fn through_forward(option: &[&str], port: u16, talk: impl FnOnce(&mut std::net::TcpStream)) {
     // the command waits for a byte on stdin, so the session lasts until the test is done.
     let ssh = fake_ssh(FORWARD_SSH);
-    let mut client = raw_command(&ssh, &["-L", &forward, "head -c1"])
+    let mut client = raw_command(&ssh, &[option, &["head -c1"]].concat())
         .spawn_locked()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut socket = loop {
-        match TcpStream::connect(("127.0.0.1", port)) {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
             Ok(socket) => break socket,
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Err(err) => panic!("nothing listens on {port}: {err}"),
@@ -3191,11 +3194,41 @@ fn a_local_forward_reaches_a_port_that_the_host_reaches() {
     socket
         .set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();
+    talk(&mut socket);
+    client.stdin.take().unwrap().write_all(b"x").unwrap();
+    let output = client.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+/// Sends a line over the connection, and checks that the echo sends it back.
+fn echoes(socket: &mut std::net::TcpStream) {
+    use std::io::Read;
     socket.write_all(b"through the forward\n").unwrap();
     let mut back = [0u8; 20];
     socket.read_exact(&mut back).unwrap();
     assert_eq!(&back, b"through the forward\n");
-    client.stdin.take().unwrap().write_all(b"x").unwrap();
-    let output = client.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
+fn a_local_forward_reaches_a_port_that_the_host_reaches() {
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    through_forward(&["-L", &forward], port, echoes);
+}
+
+#[test]
+fn a_dynamic_forward_reaches_what_socks_names() {
+    use std::io::Read;
+    let (echo, port) = (start_echo(), free_port());
+    let forward = port.to_string();
+    through_forward(&["-D", &forward], port, |socket| {
+        // SOCKS 5 without authentication, to a host name.
+        socket.write_all(&[5, 1, 0]).unwrap();
+        let request = [&[5, 1, 0, 3, 9][..], b"localhost", &echo.to_be_bytes()].concat();
+        socket.write_all(&request).unwrap();
+        let mut answer = [0u8; 12];
+        socket.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        echoes(socket);
+    });
 }
