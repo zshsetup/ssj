@@ -133,7 +133,9 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
     for (lines, setting) in [
         // ssj makes the local forwards itself.
         ("localforward 8080 [localhost]:80\n", None),
-        ("remoteforward 9000 [localhost]:22\n", Some("RemoteForward")),
+        ("remoteforward 9000 [localhost]:22\n", None),
+        // a remote forward without a target answers SOCKS on the host, which ssj does not.
+        ("remoteforward 9000 [socks]:0\n", Some("RemoteForward")),
         // and the dynamic ones.
         ("localforward 1 [a]:2\ndynamicforward 1080\n", None),
         ("forwardx11 yes\n", Some("ForwardX11")),

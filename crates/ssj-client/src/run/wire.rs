@@ -185,6 +185,7 @@ pub(super) fn client_frame_name(frame: &ClientFrame) -> String {
         ClientFrame::AgentClose(id) => format!("agent close {id}"),
         ClientFrame::InputEnd(offset) => format!("input end at {offset}"),
         ClientFrame::Stream(frame) => stream_frame_name(frame),
+        ClientFrame::Listen { index, .. } => format!("listen for remote forward {index}"),
     }
 }
 
@@ -207,6 +208,12 @@ pub(super) fn server_frame_name(frame: &ServerFrame) -> String {
         ServerFrame::Agent(id, data) => format!("agent {id} {} bytes", data.len()),
         ServerFrame::AgentClose(id) => format!("agent close {id}"),
         ServerFrame::Stream(frame) => stream_frame_name(frame),
+        ServerFrame::Listening { index, port } => {
+            format!("listening for remote forward {index} on port {port}")
+        }
+        ServerFrame::ListenFailed { index, .. } => {
+            format!("cannot listen for remote forward {index}")
+        }
     }
 }
 

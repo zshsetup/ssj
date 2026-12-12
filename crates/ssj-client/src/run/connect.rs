@@ -698,23 +698,37 @@ async fn finish_relay(
     Some((addr, RelayKeys::client(&plan.secret), ready))
 }
 
-/// Starts the listeners of the forwards of the command line and the config. A forward that cannot
-/// listen is a warning, and with `ExitOnForwardFailure` the end.
+/// Starts the listeners of the forwards of the command line and the config, and returns them with
+/// the remote forwards, which the server listens for. A forward that cannot be made is a warning,
+/// and with `ExitOnForwardFailure` the end.
 fn listen_for_forwards(
     args: &Args,
     ssh: Option<&crate::tunnel::SshConfig>,
-) -> Result<mpsc::Receiver<crate::forward::Accepted>, String> {
+) -> Result<
+    (
+        mpsc::Receiver<crate::forward::Accepted>,
+        crate::forward::Remote,
+    ),
+    String,
+> {
     let Some(ssh) = ssh else {
-        return Ok(mpsc::channel(1).1);
+        return Ok((mpsc::channel(1).1, crate::forward::Remote::default()));
     };
-    let (accepted, failures) = crate::forward::listen(&ssh.forwards, ssh.listen);
+    let (accepted, mut failures) = crate::forward::listen(&ssh.forwards, ssh.listen);
+    let (forwards, remote_failures) = crate::forward::remote(&ssh.forwards);
+    failures.extend(remote_failures);
     if ssh.exit_on_forward_failure && !failures.is_empty() {
         return Err(failures.join("; "));
     }
     for failure in failures {
         say(args, &format!("ssj: warning: {failure}"));
     }
-    Ok(accepted)
+    let remote = crate::forward::Remote {
+        forwards,
+        exit_on_failure: ssh.exit_on_forward_failure,
+        quiet: args.quiet,
+    };
+    Ok((accepted, remote))
 }
 
 /// With `fresh` the server may start the shell of a new session at once (see `Prestart`).
@@ -726,6 +740,8 @@ pub(super) async fn connect_session(
     fresh: bool,
 ) -> u8 {
     let identity = Identity::generate();
+    // a forward that cannot be made under `ExitOnForwardFailure` ends `ssj` as it ends `ssh`.
+    let exit_code = std::cell::Cell::new(1);
     let prepared = async {
         let fingerprint = identity.fingerprint();
         // the login takes longer than `ssh -G`, and the server reads its input only after it, so
@@ -759,9 +775,10 @@ pub(super) async fn connect_session(
         let env = local_env(&args, ssh.as_ref())?;
         // the listeners come before the session, so that a port in use can still end `ssj` with
         // `ExitOnForwardFailure`. What they take waits for the first link.
-        let forwards = match listen_for_forwards(&args, ssh.as_ref()) {
+        let (forwards, remote) = match listen_for_forwards(&args, ssh.as_ref()) {
             Ok(forwards) => forwards,
             Err(message) => {
+                exit_code.set(255);
                 drop(spawned);
                 return Err(message);
             }
@@ -824,17 +841,19 @@ pub(super) async fn connect_session(
             tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
         );
         let ready = (connect, new, env, tiers, held_stream, agent, relay_ready, proxied);
-        Ok::<_, String>((ready, forwards))
+        Ok::<_, String>((ready, (forwards, remote)))
     }
     .await;
-    let ((connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied), forwards) =
-        match prepared {
-            Ok(prepared) => prepared,
-            Err(message) => {
-                eprintln!("ssj: {message}");
-                return 1;
-            }
-        };
+    let (
+        (connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied),
+        (forwards, remote),
+    ) = match prepared {
+        Ok(prepared) => prepared,
+        Err(message) => {
+            eprintln!("ssj: {message}");
+            return exit_code.get();
+        }
+    };
 
     // the server says the name: it is not only the one the user typed (`ssjs attach host` joins a
     // session whose name the user may not remember).
@@ -917,6 +936,7 @@ pub(super) async fn connect_session(
             }),
             reconnect: !proxied,
             raw: args.raw,
+            remote,
         },
         io,
     )
@@ -964,6 +984,10 @@ pub(super) async fn connect_session(
                     args.destination
                 ),
             );
+            255
+        }
+        Ok(Finished::ForwardFailed(message)) => {
+            say(&args, &format!("ssj: {message}"));
             255
         }
         Err(message) => {

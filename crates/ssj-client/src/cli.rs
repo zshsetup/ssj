@@ -104,8 +104,8 @@ pub struct Args {
     pub ssh_options: Vec<String>,
     /// The ones of `ssh_options` that `ssh -J` passes on to a jump host: `-F`, `-4`, and `-6`.
     pub jump_options: Vec<String>,
-    /// The forwards of the command line (`-L`, `-D`, and `-g`), which only `ssh -G` gets: the `ssh`
-    /// that logs in makes none (see [`crate::tunnel::NO_FORWARDS`]).
+    /// The forwards of the command line (`-L`, `-R`, `-D`, and `-g`), which only `ssh -G` gets:
+    /// the `ssh` that logs in makes none (see [`crate::tunnel::NO_FORWARDS`]).
     pub forward_options: Vec<String>,
     /// The words of the line without the long options of `ssj`: what the real `ssh` gets when a
     /// setting of the ssh config is not in `ssj` yet.
@@ -304,11 +304,10 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 13] = [
+pub const PASSED_ON: [(char, &str, bool); 12] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
     ('s', "subsystems such as sftp", false),
-    ('R', "port forwarding", true),
     ('W', "forwarding of stdio", true),
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
@@ -666,6 +665,9 @@ impl SshOptions {
         }
         for forward in self.dynamic_forward {
             pair(&mut forwards, "-D", forward);
+        }
+        for forward in self.remote_forward {
+            pair(&mut forwards, "-R", forward);
         }
         (args.ssh_options, args.jump_options) = (words, jump);
         args.forward_options = forwards;

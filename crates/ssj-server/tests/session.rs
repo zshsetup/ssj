@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use ssj_proto::stream::{ListenAt, StreamFrame, Target};
 use ssj_proto::{
     ClientFrame, Env, EnvFilter, ErrorCode, ExitStatus, Hello, ServerFrame, SessionId, WindowSize,
     decode_server,
@@ -81,6 +82,8 @@ struct Seen {
     detached: bool,
     /// Frames of the agent channels, in the order they came.
     agent: Vec<ServerFrame>,
+    /// Frames of the streams and the listeners of the forwards, in the order they came.
+    forwards: Vec<ServerFrame>,
 }
 
 impl Harness {
@@ -175,7 +178,11 @@ impl Client {
                 ) => seen.agent.push(frame),
                 // inflated by `next`
                 Some(ServerFrame::Compressed(_)) => unreachable!("inflated in next"),
-                Some(ServerFrame::Stream(frame)) => panic!("no stream was opened: {frame:?}"),
+                Some(
+                    frame @ (ServerFrame::Stream(_)
+                    | ServerFrame::Listening { .. }
+                    | ServerFrame::ListenFailed { .. }),
+                ) => seen.forwards.push(frame),
             }
         }
         seen
@@ -1940,4 +1947,76 @@ async fn a_hangup_reaches_a_program_without_a_terminal() {
     read_acking(&mut client, &mut offset, &mut stream, Some(8)).await;
     client.send(ClientFrame::Hangup).await;
     assert!(matches!(harness.end().await, SessionEnd::Killed));
+}
+
+#[tokio::test]
+async fn a_server_without_forwarding_refuses_streams_and_listeners() {
+    let mut config = config("sleep 30");
+    config.forwarding = false;
+    let harness = start(config);
+    let mut client = harness.connect().await;
+    client.start().await;
+    let target = Target::Tcp {
+        host: "127.0.0.1".to_owned(),
+        port: 1,
+    };
+    client
+        .send(ClientFrame::Stream(StreamFrame::Open { id: 0, target }))
+        .await;
+    let at = ListenAt::Tcp {
+        host: None,
+        port: 0,
+    };
+    client.send(ClientFrame::Listen { index: 0, at }).await;
+    let seen = client.read_until(|s| s.forwards.len() >= 2).await;
+    let reason = "the server does not forward connections".to_owned();
+    let refused = ServerFrame::Stream(StreamFrame::Refused {
+        id: 0,
+        reason: reason.clone(),
+    });
+    assert!(seen.forwards.contains(&refused), "{:?}", seen.forwards);
+    let failed = ServerFrame::ListenFailed { index: 0, reason };
+    assert!(seen.forwards.contains(&failed), "{:?}", seen.forwards);
+}
+
+#[tokio::test]
+async fn a_remote_forward_keeps_its_port_and_opens_a_stream_for_each_connection() {
+    let harness = start(config("sleep 30"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let at = ListenAt::Tcp {
+        host: None,
+        port: 0,
+    };
+    client
+        .send(ClientFrame::Listen {
+            index: 3,
+            at: at.clone(),
+        })
+        .await;
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    let [ServerFrame::Listening { index: 3, port }] = seen.forwards[..] else {
+        panic!("{:?}", seen.forwards);
+    };
+    assert_ne!(port, 0);
+    // the client asks again on every connection, and the listener stays the same.
+    let mut client = harness.connect().await;
+    client
+        .send(ClientFrame::Hello(Hello::Attach { size: size() }))
+        .await;
+    client.read_until(|s| s.welcome.is_some()).await;
+    client.send(ClientFrame::Listen { index: 3, at }).await;
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    assert_eq!(seen.forwards, [ServerFrame::Listening { index: 3, port }]);
+    let _socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    assert_eq!(
+        seen.forwards,
+        [ServerFrame::Stream(StreamFrame::Open {
+            id: 1,
+            target: Target::Forward(3)
+        })]
+    );
 }

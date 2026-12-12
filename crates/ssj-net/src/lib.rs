@@ -4,6 +4,7 @@ pub mod adaptive;
 pub mod channels;
 pub mod relay;
 pub mod resequence;
+pub mod sockets;
 pub mod streams;
 
 use std::sync::Arc;

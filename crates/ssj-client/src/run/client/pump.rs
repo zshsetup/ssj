@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ssj_proto::compress::inflate;
 use ssj_proto::pipes::Channel;
+use ssj_proto::stream::{ListenAt, StreamId, Target};
 use ssj_proto::{ClientFrame, ServerFrame, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::{JoinError, JoinSet};
@@ -121,8 +122,16 @@ impl Client {
                 .clone()
                 .map(|socket| Forward::new(socket, link.out.clone())),
         };
-        // the streams send again what the link before may have lost.
+        // the streams send again what the link before may have lost, and the server is asked for
+        // the listeners of the remote forwards, which it answers on every link.
         self.hub.reconnect();
+        for (index, (at, _)) in self.params.remote.forwards.iter().enumerate() {
+            let index = u32::try_from(index).expect("fewer than MAX_LISTENERS");
+            link.send(ClientFrame::Listen {
+                index,
+                at: at.clone(),
+            });
+        }
         loop {
             while let Some(frame) = self.hub.next_frame() {
                 link.send(ClientFrame::Stream(frame));
@@ -195,12 +204,88 @@ impl Client {
                     self.hub.apply(id, event);
                     None
                 }
+                Some((id, connected)) = self.connects_rx.recv() => {
+                    match connected {
+                        Ok(socket) => self.hub.connected(id, socket),
+                        Err(reason) => self.hub.refuse(id, &reason),
+                    }
+                    None
+                }
                 _ = ping.tick() => self.on_tick(link, &mut pump).await,
             };
             if let Some(done) = done {
                 return Ok(done);
             }
         }
+    }
+
+    /// Connects a stream that the server opened for a remote forward to the target of the forward.
+    fn connect_stream(&mut self, id: StreamId, target: &Target) {
+        let target = match target {
+            Target::Forward(index) => usize::try_from(*index)
+                .ok()
+                .and_then(|i| self.params.remote.forwards.get(i))
+                .map(|(_, target)| target.clone()),
+            // the server opens streams only for the remote forwards of the client.
+            _ => None,
+        };
+        let Some(target) = target else {
+            self.hub.refuse(id, "the client has no such forward");
+            return;
+        };
+        vlog!(1, "forward: the host connects to {target:?}");
+        let connects = self.connects.clone();
+        tokio::spawn(async move {
+            let _ = connects.send((id, ssj_net::sockets::connect(&target).await));
+        });
+    }
+
+    /// Notes that the server listens for a remote forward, and says the port that it picked for
+    /// one of port 0, once, as `ssh` does.
+    fn on_listening(&mut self, index: u32, port: u16) {
+        let Some((at, target)) = self.remote_forward(index) else {
+            return;
+        };
+        let asked_any = matches!(at, ListenAt::Tcp { port: 0, .. });
+        if asked_any && !self.params.remote.quiet {
+            self.say(&format!(
+                "Allocated port {port} for remote forward to {}",
+                show_target(&target)
+            ));
+        }
+        vlog!(1, "forward: the host listens on port {port} for {target:?}");
+    }
+
+    /// Reports a remote forward that the server cannot listen for, once. Returns the message
+    /// with which `ssj` ends under `ExitOnForwardFailure`.
+    fn on_listen_failed(&mut self, index: u32, reason: &str) -> Option<String> {
+        let (at, _) = self.remote_forward(index)?;
+        let place = match &at {
+            ListenAt::Tcp { port, .. } => format!("port {port}"),
+            ListenAt::Unix(path) => path.clone(),
+        };
+        let message = format!("remote port forwarding failed for listen {place}: {reason}");
+        if self.params.remote.exit_on_failure {
+            return Some(message);
+        }
+        self.say(&format!("Warning: {message}"));
+        None
+    }
+
+    /// Returns the remote forward of `index` the first time that the server answers for it.
+    fn remote_forward(&mut self, index: u32) -> Option<(ListenAt, Target)> {
+        let i = usize::try_from(index).ok()?;
+        let answered = self.answered.get_mut(i)?;
+        if std::mem::replace(answered, true) {
+            return None;
+        }
+        self.params.remote.forwards.get(i).cloned()
+    }
+
+    /// Writes a line on stderr, which in a terminal session needs its own carriage return.
+    fn say(&self, text: &str) {
+        let end = if self.params.raw { "\n" } else { "\r\n" };
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}{end}"));
     }
 
     /// Takes what was read from the terminal.
@@ -305,9 +390,15 @@ impl Client {
                     .hub
                     .handle(frame)
                     .map_err(|_| "the server broke the rules of the streams".to_owned())?;
-                // the server opens streams only for forwards of the client that listen there.
-                for (id, _) in opens {
-                    self.hub.refuse(id, "the client has no such forward");
+                for (id, target) in opens {
+                    self.connect_stream(id, &target);
+                }
+            }
+            ServerFrame::Listening { index, port } => self.on_listening(index, port),
+            ServerFrame::ListenFailed { index, reason } => {
+                if let Some(message) = self.on_listen_failed(index, &reason) {
+                    link.send(ClientFrame::Hangup);
+                    return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
                 }
             }
             // turned into output above.
@@ -638,4 +729,13 @@ impl Client {
 /// A deadline for a timer whose branch is switched off, so that it never fires.
 fn far() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(86_400)
+}
+
+/// Writes the target of a forward as `ssh` does.
+fn show_target(target: &Target) -> String {
+    match target {
+        Target::Tcp { host, port } => format!("{host}:{port}"),
+        Target::Unix(path) => path.clone(),
+        Target::Forward(index) => format!("forward {index}"),
+    }
 }

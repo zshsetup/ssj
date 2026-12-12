@@ -68,7 +68,7 @@ pub struct Cli {
 
 /// Container for the options of `ssh` that `ssj` takes. They reach every `ssh` to the destination;
 /// `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on. The
-/// forwards (`-L`, `-D`, and `-g`) only reach `ssh -G`, and `ssj` makes them.
+/// forwards (`-L`, `-R`, `-D`, and `-g`) only reach `ssh -G`, and `ssj` makes them.
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Options of ssh")]
 pub struct SshOptions {
@@ -135,6 +135,9 @@ pub struct SshOptions {
     /// Port of the ssh server
     #[arg(short = 'p', value_name = "PORT")]
     pub port: Option<u16>,
+    /// Forward a port or socket of the host to a target that your machine reaches (repeatable)
+    #[arg(short = 'R', value_name = "[BIND:]PORT:HOST:HOSTPORT", action = clap::ArgAction::Append)]
+    pub remote_forward: Vec<String>,
     /// Control socket of ssh
     #[arg(short = 'S', value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub control_path: Option<String>,

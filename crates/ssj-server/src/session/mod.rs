@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ssj_net::channels::Channels;
 use ssj_proto::bootstrap::Prestart;
-use ssj_proto::stream::StreamFrame;
+use ssj_proto::stream::{ListenAt, StreamFrame};
 use ssj_proto::{
     Env, EnvFilter, ErrorCode, ExitStatus as WireExit, Hello, ServerFrame, SessionId, WindowSize,
 };
@@ -181,6 +181,7 @@ enum Control {
     AgentClose(u32),
     InputEnd(u64),
     Stream(StreamFrame),
+    Listen(u32, ListenAt),
     Lost,
     Violation(ErrorCode),
 }

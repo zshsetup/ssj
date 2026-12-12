@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use ssj_proto::frame::MAX_DATA_LEN;
-use ssj_proto::stream::{StreamFrame, Target};
+use ssj_proto::stream::{ListenAt, StreamFrame, Target};
 use ssj_proto::{ClientFrame, Env, ErrorCode, ExitStatus, Hello, ServerFrame, Welcome, WindowSize};
 
 pub fn size() -> WindowSize {
@@ -67,6 +67,17 @@ pub fn client_frames() -> Vec<ClientFrame> {
         }),
         ClientFrame::Stream(StreamFrame::End { id: 0, at: 1 << 35 }),
         ClientFrame::Stream(StreamFrame::Opened(1)),
+        ClientFrame::Listen {
+            index: 0,
+            at: ListenAt::Tcp {
+                host: None,
+                port: 8080,
+            },
+        },
+        ClientFrame::Listen {
+            index: 63,
+            at: ListenAt::Unix("/tmp/app.sock".to_owned()),
+        },
     ]
 }
 
@@ -105,5 +116,13 @@ pub fn server_frames() -> Vec<ServerFrame> {
             end: true,
         }),
         ServerFrame::Stream(StreamFrame::Close(u32::MAX)),
+        ServerFrame::Listening {
+            index: 0,
+            port: 40123,
+        },
+        ServerFrame::ListenFailed {
+            index: 1,
+            reason: "address in use".to_owned(),
+        },
     ]
 }
