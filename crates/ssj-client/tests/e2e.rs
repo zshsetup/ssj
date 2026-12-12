@@ -3328,3 +3328,36 @@ fn without_a_command_the_session_carries_the_forwards_until_ssj_is_told_to_end()
     assert_eq!(output.status.code(), Some(129), "{output:?}");
     assert_eq!(text(&output.stdout), "", "{output:?}");
 }
+
+// a login after a lost connection may meet a master of `ssh` that has not noticed the loss, and
+// goes past it. The first login may use it, since the network has not changed.
+#[test]
+fn a_login_after_a_lost_connection_goes_past_a_shared_connection() {
+    let dir = fake_ssh("").with_file_name("");
+    let (log, count) = (dir.join("logins"), dir.join("count"));
+    // the first stream ends after a second, with the session still running.
+    let cut = format!(
+        "case \"$*\" in *--stdio*)\n\
+  n=$(($(cat {count} 2>/dev/null || echo 0) + 1)); echo $n > {count}\n\
+  if [ $n = 1 ]; then sh -c \"$*\" 0<&0 & sleep 1; kill $!; exit 1; fi;;\n\
+esac",
+        count = count.display()
+    );
+    let inner = transport_ssh("", &cut);
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\necho \"$*\" >> {}\nexec {} \"$@\"\n",
+        log.display(),
+        inner.display()
+    ));
+    let shell = ["-c", "sleep 3; read x; echo got:$x; exit 3"];
+    let output = run_client_with(&ssh, &shell, "xyz\n", &[NO_UDP, NO_HOLD].concat());
+    assert_session(&output);
+    let logins = std::fs::read_to_string(&log).unwrap();
+    let streams: Vec<&str> = logins.lines().filter(|l| l.contains("--stdio")).collect();
+    assert!(streams.len() >= 2, "{logins}");
+    assert!(!streams[0].contains("ControlPath=none"), "{logins}");
+    assert!(
+        streams[1..].iter().all(|l| l.contains("ControlPath=none")),
+        "{logins}"
+    );
+}

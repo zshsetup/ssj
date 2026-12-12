@@ -363,8 +363,10 @@ A session without a terminal suits programs and pipes, such as `git`, `rsync`, a
 | 2 | `stdio` | The `ssh` channel itself, for hosts that forward nothing. |
 
 - The first `stdio` connection reuses the `ssh` that started the server. The ones after it start
-  a new `ssh` and cannot ask for a passphrase, so use an agent or a shared connection
-  (`ControlMaster auto`, `ControlPersist 10m` in your `ssh` configuration).
+  a new `ssh` and cannot ask for a passphrase, so use an agent. A shared connection
+  (`ControlMaster auto`, `ControlPersist 10m` in your `ssh` configuration) serves the logins
+  until the session has run. The logins after a lost connection go past it
+  (`ControlPath=none`), since its TCP connection may have died with the network.
 - `socket` and `tcp` of earlier versions are gone: `stdio` was as fast on a test host, and
   `transport = "socket"` or `"tcp"` in `client.toml` is now an error. Use `"stdio"` or `"auto"`.
 - Choose a transport with `--transport` or `transport` in `client.toml`. See the specification

@@ -366,6 +366,13 @@ cannot ask for a passphrase (`BatchMode=yes`), so they need an agent or a shared
 (`ControlMaster auto`, `ControlPersist`) when the key has a passphrase. The same holds for the
 reconnects of a session that started over UDP and later fell back.
 
+A shared connection serves only the logins before the session has run over a link
+(`Params::linked`). A master holds one TCP connection, which a change of network kills without
+the master noticing, and a new `ssh` that goes through it hangs. So every login after that gets
+`-o ControlPath=none` before the options of the user (`ssh` takes the first value), and `-S` is
+left out, since it would set the socket again. Such a login needs an agent for a key with a
+passphrase, and QUIC needs no login at all.
+
 Small packets. Under `ssh` the second of two small writes in the direction to the client can wait
 for the acknowledgement timer of the receiver (40 to 100 ms on Linux), so `ssj` never lets a small
 packet that nobody answers stand in front of the next one:
@@ -1777,7 +1784,7 @@ UDP phase:
 - Offering two protocol versions in the ALPN list: against the decision to keep the code small.
 - Power-state APIs for sleep and wake: they need a run loop or D-Bus for no gain, since waking always brings the interfaces back and fires the network watch.
 - Extra OSCs sent by `ssj` itself (desktop notification, progress indicator, badge): kept out for now.
-- `ControlMaster` for the second `ssh` of the stdio transport: a stale master socket after a network change hangs new `ssh` calls, which is what `ssj` exists to avoid.
+- `ControlMaster` for the logins of the stdio transport after a lost connection: a stale master socket after a network change hangs new `ssh` calls, which is what `ssj` exists to avoid. They use `ControlPath=none`, and only the logins before the session has run may use a master.
 - A server-side terminal emulator or `smcup` tracking: against the dumb-pipe rule. Full-screen programs are covered by the escape rule.
 - Hole punching for hosts behind NAT: the `ssh` channel covers them.
 - A standby connection with the session mirrored on it, a path probe, and staggered copies of the

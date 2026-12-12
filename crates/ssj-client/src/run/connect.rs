@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use ssj_net::Identity;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ssj_net::relay::{RelayKeys, random_secret};
 use ssj_proto::bootstrap::{CHOICE_EXIT_CODE, Connect, Prestart};
@@ -310,6 +311,7 @@ async fn build_tiers(
     config: Option<&SshConfig>,
     address: Option<IpAddr>,
     relay: Option<(SocketAddr, RelayKeys)>,
+    linked: &Arc<AtomicBool>,
 ) -> Result<Vec<Tier>, String> {
     let choice = args.transport;
     // UDP does not travel through a jump host, so it is not even tried there.
@@ -349,6 +351,7 @@ async fn build_tiers(
                 args,
                 &connect.id,
                 ATTEMPT_TIMEOUT,
+                linked.clone(),
             )),
         }
     }
@@ -742,6 +745,8 @@ pub(super) async fn connect_session(
     let identity = Identity::generate();
     // a forward that cannot be made under `ExitOnForwardFailure` ends `ssj` as it ends `ssh`.
     let exit_code = std::cell::Cell::new(1);
+    // set by the client once the session has run, for the logins of the `ssh` channel.
+    let linked = Arc::new(AtomicBool::new(false));
     let prepared = async {
         let fingerprint = identity.fingerprint();
         // the login takes longer than `ssh -G`, and the server reads its input only after it, so
@@ -829,7 +834,8 @@ pub(super) async fn connect_session(
             connect.id.as_str(),
             connect.udp
         );
-        let mut tiers = build_tiers(&args, &connect, ssh.as_ref(), address, relayed).await?;
+        let mut tiers =
+            build_tiers(&args, &connect, ssh.as_ref(), address, relayed, &linked).await?;
         if proxied {
             tiers = without_new_logins(tiers);
         }
@@ -937,6 +943,7 @@ pub(super) async fn connect_session(
             reconnect: !proxied,
             raw: args.raw,
             remote,
+            linked,
         },
         io,
     )

@@ -163,6 +163,9 @@ pub struct Params {
     pub raw: bool,
     /// The remote forwards, which the server listens for.
     pub remote: crate::forward::Remote,
+    /// Set once the session has run over a link: from then on a new login goes past a shared
+    /// connection of `ssh` (see [`crate::tunnel::NO_MASTER`]).
+    pub linked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What the first line of a session names besides its id.

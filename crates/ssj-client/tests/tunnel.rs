@@ -1,5 +1,7 @@
 use ssj_client::cli::Transport;
-use ssj_client::tunnel::{Kind, SshConfig, jump_in_config, parse_ssh_config, tier_order};
+use ssj_client::tunnel::{
+    Kind, SshConfig, jump_in_config, login_options, parse_ssh_config, tier_order,
+};
 
 #[test]
 fn a_jump_host_or_proxy_command_is_found_in_the_ssh_configuration() {
@@ -146,4 +148,34 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
     ] {
         assert_eq!(parse_ssh_config(lines).for_real_ssh, setting, "{lines:?}");
     }
+}
+
+#[test]
+fn a_login_after_the_session_ran_goes_past_a_shared_connection() {
+    let words = [
+        "-S",
+        "/tmp/master",
+        "-o",
+        "ServerAliveInterval=5",
+        "-i",
+        "key",
+        "host",
+    ];
+    let args = ssj_client::cli::parse(words.map(str::to_owned)).unwrap();
+    // the first login may use a master, which is as fresh as the network.
+    assert_eq!(login_options(&args, false), args.ssh_options);
+    assert!(args.ssh_options.contains(&"-S".to_owned()));
+    // a reconnect follows a lost network, which a master may not have noticed. `ssh` takes the
+    // first value of an option, so the setting comes before those of the user.
+    assert_eq!(
+        login_options(&args, true),
+        [
+            "-o",
+            "ControlPath=none",
+            "-i",
+            "key",
+            "-o",
+            "ServerAliveInterval=5"
+        ]
+    );
 }

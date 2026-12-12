@@ -516,6 +516,7 @@ fn start_client_inner(
         raw: false,
         remote,
         attach,
+        linked: Default::default(),
     };
     let client = tokio::spawn(run_session(params, io));
     Terminal {

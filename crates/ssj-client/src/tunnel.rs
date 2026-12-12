@@ -27,14 +27,39 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(2);
 /// of the user, so that they win.
 pub const NO_FORWARDS: [&str; 2] = ["-o", "ClearAllForwardings=yes"];
 
+/// Options for an `ssh` that logs in after the session has run: it goes past a shared connection
+/// (`ControlMaster`), whose TCP connection may have died with the network that was just lost. A
+/// master that has not noticed takes the new login and hangs it.
+pub const NO_MASTER: [&str; 2] = ["-o", "ControlPath=none"];
+
+/// Returns the options of the user for an `ssh` that logs in. For a `reconnect` they start with
+/// [`NO_MASTER`] and lose `-S`, which would set the socket of the master again.
+pub fn login_options(args: &Args, reconnect: bool) -> Vec<String> {
+    let mut options = Vec::new();
+    if !reconnect {
+        options.extend(args.ssh_options.iter().cloned());
+        return options;
+    }
+    options.extend(NO_MASTER.map(str::to_owned));
+    let mut words = args.ssh_options.iter();
+    while let Some(word) = words.next() {
+        if word == "-S" {
+            words.next();
+        } else {
+            options.push(word.clone());
+        }
+    }
+    options
+}
+
 /// The `ssh` command for a connection that stays open: no escape character, no terminal, and no
-/// questions, since a reconnect cannot ask for a passphrase. An agent or a shared connection
-/// (`ControlMaster`) provides the authentication.
-fn ssh_base(args: &Args) -> Command {
+/// questions, since a reconnect cannot ask for a passphrase. An agent provides the authentication,
+/// and for the first login also a shared connection (`ControlMaster`).
+fn ssh_base(args: &Args, reconnect: bool) -> Command {
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
         .args(NO_FORWARDS)
-        .args(&args.ssh_options)
+        .args(login_options(args, reconnect))
         .args(args.ssh_port_args())
         .args(["-e", "none", "-T", "-o", "BatchMode=yes"])
         .stdin(Stdio::piped())
@@ -473,12 +498,14 @@ pub fn with_held(tier: Tier, held: Held, limit: Duration) -> Tier {
     Tier::Stream { name, dial }
 }
 
-/// The stream of `ssj-server --stdio` on the `ssh` channel.
-pub fn stdio_tier(args: &Args, id: &SessionId, limit: Duration) -> Tier {
+/// The stream of `ssj-server --stdio` on the `ssh` channel. Once `linked` is set, the session has
+/// run, and a new login goes past a shared connection (see [`NO_MASTER`]).
+pub fn stdio_tier(args: &Args, id: &SessionId, limit: Duration, linked: Arc<AtomicBool>) -> Tier {
     let (args, id) = (args.clone(), id.clone());
     let dial: Dial = Box::new(move || {
         let (args, id) = (args.clone(), id.clone());
-        Box::pin(async move { dial_stdio(&args, &id, limit).await })
+        let reconnect = linked.load(Ordering::Relaxed);
+        Box::pin(async move { dial_stdio(&args, &id, limit, reconnect).await })
     });
     Tier::Stream {
         name: "stdio",
@@ -486,12 +513,17 @@ pub fn stdio_tier(args: &Args, id: &SessionId, limit: Duration) -> Tier {
     }
 }
 
-async fn dial_stdio(args: &Args, id: &SessionId, limit: Duration) -> Result<Stream, String> {
+async fn dial_stdio(
+    args: &Args,
+    id: &SessionId,
+    limit: Duration,
+    reconnect: bool,
+) -> Result<Stream, String> {
     if args.destination.starts_with('-') {
         return Err("the destination must not start with '-'".to_owned());
     }
     let command = remote_command(args, &["--stdio".to_owned(), id.as_str().to_owned()]);
-    let mut ssh = ssh_base(args);
+    let mut ssh = ssh_base(args, reconnect);
     ssh.arg("--").arg(&args.destination).arg(command);
     let mut child = ssh
         .spawn()

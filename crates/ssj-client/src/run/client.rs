@@ -376,6 +376,9 @@ impl Client {
         }
         self.failures = 0;
         self.linked_once = true;
+        self.params
+            .linked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.started = true;
         vlog!(
             1,
