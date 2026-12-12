@@ -55,6 +55,8 @@ pub enum Command {
         launch: ssj_proto::bootstrap::Launch,
         reply: oneshot::Sender<Result<ssj_proto::bootstrap::Connect, String>>,
     },
+    /// `-O conninfo` and `-O chaninfo`: what the session says about itself.
+    Describe { reply: oneshot::Sender<Description> },
     /// A forward of stdio through the master: a stream to `target` on `socket`. `ended` is told
     /// when the stream is gone.
     OpenStream {
@@ -72,8 +74,22 @@ impl std::fmt::Debug for Command {
             Self::CloseRemote { at, target, .. } => write!(f, "CloseRemote({at:?}, {target:?})"),
             Self::OpenStream { target, .. } => write!(f, "OpenStream({target:?})"),
             Self::Spawn { launch, .. } => write!(f, "Spawn({launch:?})"),
+            Self::Describe { .. } => f.write_str("Describe"),
         }
     }
+}
+
+/// Container for what the session of the master says about itself for `-O conninfo` and
+/// `-O chaninfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Description {
+    pub session: String,
+    /// The transport of the link, if there is one now.
+    pub transport: Option<String>,
+    /// The other end of the link, as far as it has an address.
+    pub peer: Option<std::net::SocketAddr>,
+    /// The streams of the forwards.
+    pub streams: usize,
 }
 
 /// Why the master has no socket.
@@ -330,11 +346,72 @@ async fn answer(request: Request, shared: &Shared) -> Option<Reply> {
             shared.stop.notify_one();
             Reply::Ok { id }
         }
+        Request::Info { id, name } => info(id, &name, shared).await,
         Request::OpenForward { id, forward } => open(id, forward, shared).await,
         Request::CloseForward { id, forward } => close(id, forward, shared).await,
         Request::Other { id, kind } => refused(id, &format!("the request {kind:#010x}")),
     };
     Some(reply)
+}
+
+/// Answers `-O conninfo` and `-O chaninfo` with what the master has: a session of `ssj` over QUIC
+/// or a stream of `ssh`, and no connection of SSH whose algorithms it could name.
+async fn info(id: u32, name: &str, shared: &Shared) -> Reply {
+    let (reply, described) = oneshot::channel();
+    if shared
+        .session
+        .send(Command::Describe { reply })
+        .await
+        .is_err()
+    {
+        return failure(id, "the session has ended");
+    }
+    let Ok(description) = described.await else {
+        return failure(id, "the session has ended");
+    };
+    let text = match name {
+        "connection" => {
+            let transport = description
+                .transport
+                .as_deref()
+                .unwrap_or("none, reconnecting");
+            let peer = description
+                .peer
+                .map_or_else(String::new, |peer| format!("\n  -> {peer}"));
+            format!(
+                concat!(
+                    "Connection information of the ssj master of session {}:\n",
+                    "  transport {}{}\n",
+                ),
+                description.session, transport, peer
+            )
+        }
+        "channels" => {
+            let clients = shared.hangups.lock().expect("not poisoned").len();
+            let forwards = shared.opened.lock().expect("not poisoned").len();
+            format!(
+                concat!(
+                    "Channels of the ssj master of session {}:\n",
+                    "  {} streams of forwards\n",
+                    "  {} forwards of clients\n",
+                    "  {} sessions of clients\n",
+                ),
+                description.session, description.streams, forwards, clients
+            )
+        }
+        _ => {
+            return Reply::Info {
+                id,
+                known: false,
+                text: "info request type not supported".to_owned(),
+            };
+        }
+    };
+    Reply::Info {
+        id,
+        known: true,
+        text,
+    }
 }
 
 fn refused(id: u32, what: &str) -> Reply {

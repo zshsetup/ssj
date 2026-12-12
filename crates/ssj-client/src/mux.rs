@@ -23,6 +23,7 @@ const C_OPEN_FWD: u32 = 0x1000_0006;
 const C_CLOSE_FWD: u32 = 0x1000_0007;
 const C_NEW_STDIO_FWD: u32 = 0x1000_0008;
 const C_STOP_LISTENING: u32 = 0x1000_0009;
+const C_EXT_INFO: u32 = 0x2000_0001;
 const S_OK: u32 = 0x8000_0001;
 const S_PERMISSION_DENIED: u32 = 0x8000_0002;
 const S_FAILURE: u32 = 0x8000_0003;
@@ -30,6 +31,9 @@ const S_EXIT_MESSAGE: u32 = 0x8000_0004;
 const S_ALIVE: u32 = 0x8000_0005;
 const S_SESSION_OPENED: u32 = 0x8000_0006;
 const S_REMOTE_PORT: u32 = 0x8000_0007;
+const S_EXT_INFO: u32 = 0x9000_0001;
+/// The extension of `-O conninfo` and `-O chaninfo`.
+const INFO_EXTENSION: &str = "info";
 
 /// The kind of a forward of `-O forward` and `-O cancel`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +91,11 @@ pub enum Request {
     StopListening {
         id: u32,
     },
+    /// `-O conninfo` (`connection`) and `-O chaninfo` (`channels`), of the `info` extension.
+    Info {
+        id: u32,
+        name: String,
+    },
     /// A request that this master does not know, such as `MUX_C_PROXY`, which is answered with
     /// a failure.
     Other {
@@ -99,13 +108,40 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Hello,
-    Ok { id: u32 },
-    PermissionDenied { id: u32, reason: String },
-    Failure { id: u32, reason: String },
-    ExitMessage { session: u32, status: u32 },
-    Alive { id: u32, pid: u32 },
-    SessionOpened { id: u32, session: u32 },
-    RemotePort { id: u32, port: u32 },
+    Ok {
+        id: u32,
+    },
+    PermissionDenied {
+        id: u32,
+        reason: String,
+    },
+    Failure {
+        id: u32,
+        reason: String,
+    },
+    ExitMessage {
+        session: u32,
+        status: u32,
+    },
+    Alive {
+        id: u32,
+        pid: u32,
+    },
+    SessionOpened {
+        id: u32,
+        session: u32,
+    },
+    RemotePort {
+        id: u32,
+        port: u32,
+    },
+    /// The answer to [`Request::Info`]: whether the master knows the name, and the text, which
+    /// `ssh` prints as it is.
+    Info {
+        id: u32,
+        known: bool,
+        text: String,
+    },
 }
 
 /// A packet that does not follow the protocol.
@@ -186,6 +222,10 @@ pub fn parse_request(body: &[u8]) -> Result<Request, Malformed> {
             Request::NewStdioForward { id, host, port }
         }
         C_STOP_LISTENING => Request::StopListening { id },
+        C_EXT_INFO => Request::Info {
+            id,
+            name: r.text()?,
+        },
         kind => return Ok(Request::Other { kind, id }),
     };
     Ok(request)
@@ -219,6 +259,8 @@ pub fn encode_reply(reply: &Reply) -> Vec<u8> {
         Reply::Hello => w
             .u32(MSG_HELLO)
             .u32(VERSION)
+            .string(INFO_EXTENSION.as_bytes())
+            .string(b"")
             .string(SSJ_EXTENSION.as_bytes())
             .string(b""),
         Reply::Ok { id } => w.u32(S_OK).u32(*id),
@@ -231,6 +273,11 @@ pub fn encode_reply(reply: &Reply) -> Vec<u8> {
         Reply::Alive { id, pid } => w.u32(S_ALIVE).u32(*id).u32(*pid),
         Reply::SessionOpened { id, session } => w.u32(S_SESSION_OPENED).u32(*id).u32(*session),
         Reply::RemotePort { id, port } => w.u32(S_REMOTE_PORT).u32(*id).u32(*port),
+        Reply::Info { id, known, text } => w
+            .u32(S_EXT_INFO)
+            .u32(*id)
+            .u32((*known).into())
+            .string(text.as_bytes()),
     };
     let body = w.0;
     let mut packet = u32::try_from(body.len())
@@ -301,6 +348,9 @@ pub fn encode_request(request: &Request) -> Vec<u8> {
         }
         Request::StopListening { id } => {
             w.u32(C_STOP_LISTENING).u32(*id);
+        }
+        Request::Info { id, name } => {
+            w.u32(C_EXT_INFO).u32(*id).string(name.as_bytes());
         }
         Request::Other { kind, id } => {
             w.u32(*kind).u32(*id);

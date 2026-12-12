@@ -1330,12 +1330,18 @@ end the socket after the last byte, and a stream that failed stops both tasks.
 An `ssj` master (`master`) listens on the `ControlPath` and speaks the protocol of the control
 socket of `ssh` (`PROTOCOL.mux` of OpenSSH, `mux`), so that the real `ssh` and `ssj`, which
 passes `-O` on to it, ask it unchanged. The protocol is version 4. Its hello names the extension
-`ssj-master@ssj`, which `ssh` skips and `ssj` knows its masters by; without the `info` extension
-`ssh` itself refuses `-O conninfo`.
+`info` and `ssj-master@ssj`, which `ssh` skips and `ssj` knows its masters by.
+
+- `-O conninfo` (`info` of `connection`) names the session, the transport of its link, and the
+  address of the other end, as the session says them (`master::Command::Describe`). A master of
+  `ssj` has no connection of SSH, and so no key exchange, cipher, or compression of one to name.
+  `-O chaninfo` (`channels`) counts the streams of the forwards, the forwards of the clients, and
+  the sessions of the clients.
 
 The master runs with the hidden `--master`. `-M` and `ControlMaster yes` or `ask` still run the
 real `ssh`, until the master answers `-O proxy` (the client speaks the connection protocol of SSH
-to the master) and `-O conninfo`, which the regress test `multiplex` asks for. With the switch
+to the master), which the regress test `multiplex` asks for. `multiplex` also reads the algorithms
+of SSH from `-O conninfo`, which a master of `ssj` does not have. With the switch
 the tests `forward-control` and `connection-timeout` become known failures: they check limits of
 sshd (`PermitOpen`, `AllowTcpForwarding`, `UnusedConnectionTimeout`), which a master in
 `ssj-server` does not follow, as with `cfgmatch`.

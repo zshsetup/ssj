@@ -2061,6 +2061,13 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
         sleep(Duration::from_millis(20)).await;
     }
 
+    // `-O conninfo` hears from the session what it runs over.
+    let (reply, described) = oneshot::channel();
+    commands.send(Command::Describe { reply }).await.unwrap();
+    let description = timeout(Duration::from_secs(20), described).await.unwrap().unwrap();
+    assert_eq!(description.transport.as_deref(), Some("tcp"));
+    assert_eq!(description.session, "abcdef012345");
+
     // a forward of stdio through the master is a stream of the session, whose end it is told.
     let (socket, far) = tokio::io::duplex(64 * 1024);
     let (ended, end) = oneshot::channel();

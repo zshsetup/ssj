@@ -127,6 +127,21 @@ impl Client {
                     launch,
                 });
             }
+            Command::Describe { reply } => {
+                let tier = &self.params.tiers[self.current];
+                let peer = match tier {
+                    crate::run::Tier::Udp { addr, .. } => Some(*addr),
+                    crate::run::Tier::Relay { addr, .. } => Some(*addr),
+                    crate::run::Tier::Stream { .. } => None,
+                };
+                let description = crate::master::Description {
+                    session: self.params.connect.id.as_str().to_owned(),
+                    transport: Some(tier.name().to_owned()),
+                    peer,
+                    streams: self.hub.len(),
+                };
+                let _ = reply.send(description);
+            }
             Command::OpenStream {
                 target,
                 socket,

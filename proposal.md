@@ -336,10 +336,11 @@ without the master noticing.
    the client over the socket (`SCM_RIGHTS`), and a frame that asks the server for a sibling
    session over the live connection, without a login (`ClientFrame::Spawn`). Done, with the
    hidden `--master`.
+1. `-O conninfo` and `-O chaninfo` (the `info` extension): done, with what the master has. The
+   regress test `multiplex` reads the key exchange, the cipher, and the compression of SSH from
+   it, which a master of `ssj` does not have, so it fails with an `ssj` master in any case.
 1. `-O proxy` (the client speaks the connection protocol of SSH to the master: channels, `exec`,
-   `pty-req`, `env`, and the exit status) and `-O conninfo` (the `info` extension). Then `-M` and
-   `ControlMaster yes` go to `ssj`: the regress test `multiplex` runs every session through the
-   master, on a host name that only the master knows, and asks for both.
+   `pty-req`, `env`, and the exit status). Then `-M` and `ControlMaster yes` go to `ssj`.
 1. `ControlPersist`, with `-f`.
 
 ## 7. Forwarding: `-L`, `-R`, `-D`, `-W`, and UDP

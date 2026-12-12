@@ -42,6 +42,10 @@ fn the_requests_of_ssh_are_read_as_they_are_written() {
             port: 5432,
         },
         Request::StopListening { id: 6 },
+        Request::Info {
+            id: 9,
+            name: "connection".to_owned(),
+        },
         // `MUX_C_PROXY`, which this master does not speak.
         Request::Other {
             kind: 0x1000_000f,
@@ -67,8 +71,10 @@ fn the_answers_have_the_layout_of_the_protocol() {
             0, 0, 0, 14, 0x80, 0, 0, 3, 0, 0, 0, 9, 0, 0, 0, 2, b'n', b'o'
         ]
     );
-    // the hello names the extension of `ssj`, with an empty value.
-    let mut hello = vec![0, 0, 0, 30, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 14];
+    // the hello names the extensions `info` and that of `ssj`, with empty values.
+    let mut hello = vec![0, 0, 0, 42, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 4];
+    hello.extend(b"info");
+    hello.extend([0, 0, 0, 0, 0, 0, 0, 14]);
     hello.extend(b"ssj-master@ssj");
     hello.extend([0, 0, 0, 0]);
     assert_eq!(encode_reply(&Reply::Hello), hello);

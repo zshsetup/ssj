@@ -63,6 +63,34 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
         "{said}"
     );
 
+    // `-O conninfo` says what the session says about itself (`chaninfo` is not in every `ssh`).
+    for (asked, wanted) in [("conninfo", "  transport udp\n  -> 192.0.2.7:60001\n")] {
+        let asking = tokio::spawn({
+            let path = path.clone();
+            async move { ask(&path, &["-O", asked]).await }
+        });
+        match timeout(Duration::from_secs(5), commands.recv())
+            .await
+            .unwrap()
+        {
+            Some(Command::Describe { reply }) => {
+                let description = ssj_client::master::Description {
+                    session: "abcdef012345".to_owned(),
+                    transport: Some("udp".to_owned()),
+                    peer: Some("192.0.2.7:60001".parse().unwrap()),
+                    streams: 3,
+                };
+                reply.send(description).unwrap();
+            }
+            other => panic!("{other:?}"),
+        }
+        let output = asking.await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(said.contains("session abcdef012345"), "{said}");
+        assert!(said.contains(wanted), "{said}");
+    }
+
     // a local forward of `-O forward` listens in the master, and `-O cancel` ends it.
     let port = free_port();
     let forward = format!("{port}:127.0.0.1:7");
@@ -235,5 +263,58 @@ async fn a_forward_of_stdio_through_the_master_is_a_stream_of_its_session() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"through the master\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_channels_of_the_master_count_its_streams_and_clients() {
+    use ssj_client::mux::{Request, encode_request};
+    let dir = short_dir();
+    let path = dir.join("ctl");
+    let socket = bind(&path).unwrap();
+    let (accepted, _connections) = mpsc::channel(8);
+    let (session, mut commands) = mpsc::channel(8);
+    let none = Vec::new();
+    tokio::spawn(serve(
+        socket,
+        accepted,
+        Default::default(),
+        session,
+        None,
+        none,
+    ));
+    let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+    let mut packet = encode_request(&Request::Hello { version: 4 });
+    packet.extend(encode_request(&Request::Info {
+        id: 1,
+        name: "channels".to_owned(),
+    }));
+    stream.write_all(&packet).await.unwrap();
+    let Some(Command::Describe { reply }) = commands.recv().await else {
+        panic!("no request");
+    };
+    let description = ssj_client::master::Description {
+        session: "abcdef012345".to_owned(),
+        transport: None,
+        peer: None,
+        streams: 2,
+    };
+    reply.send(description).unwrap();
+    // the hello, then the answer.
+    let mut read = Vec::new();
+    while !String::from_utf8_lossy(&read).contains("sessions of clients") {
+        let mut chunk = [0u8; 512];
+        let n = timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "{read:?}");
+        read.extend_from_slice(&chunk[..n]);
+    }
+    let said = String::from_utf8_lossy(&read);
+    assert!(
+        said.contains("  2 streams of forwards\n  0 forwards of clients\n"),
+        "{said}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
