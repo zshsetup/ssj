@@ -203,6 +203,34 @@ fn the_commands_of_ssjs_need_a_destination_after_them() {
 }
 
 #[test]
+fn dropin_takes_what_it_does_and_no_host() {
+    use ssj_client::cli::Command;
+    let enable = ssjs(&["dropin", "enable"]).unwrap();
+    assert_eq!(
+        enable.command,
+        Command::Dropin {
+            enable: true,
+            dir: None
+        }
+    );
+    let disable = ssjs(&["dropin", "disable", "--dir", "/opt/bin"]).unwrap();
+    assert_eq!(
+        disable.command,
+        Command::Dropin {
+            enable: false,
+            dir: Some("/opt/bin".into())
+        }
+    );
+    for bad in [
+        vec!["dropin"],
+        vec!["dropin", "host"],
+        vec!["dropin", "enable", "host"],
+    ] {
+        assert!(ssjs(&bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn a_command_refuses_the_options_of_the_connection() {
     let message = ssjs(&["list", "--send-env=LC_THEME", "host"]).unwrap_err();
     assert!(message.contains("--send-env"), "{message}");

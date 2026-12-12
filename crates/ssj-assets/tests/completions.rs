@@ -567,7 +567,7 @@ fn positions() -> Vec<Position> {
     let hosts = || words("boxa boxb box-c");
     let files = || words("FILES");
     let none = || Vec::new();
-    let commands = "list attach kill detach install edit";
+    let commands = "list attach kill detach install edit dropin";
 
     // the start: a command
     add("ssjs ", words(commands));
@@ -624,6 +624,9 @@ fn positions() -> Vec<Position> {
     add("ssjs detach me@box work ", words("work"));
     add("ssjs list me@box ", none());
     add("ssjs install me@box ", none());
+    // `dropin`: what it does, and no host
+    add("ssjs dropin ", words("enable disable"));
+    add("ssjs dropin enable ", none());
     add("ssjs edit ", hosts());
     add("ssjs edit me@box ", none());
     all
