@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use ssj_proto::ClientFrame;
-use ssj_proto::stream::{ListenAt, MAX_LISTENERS, Target};
+use ssj_proto::stream::{ListenAt, MAX_LISTENERS, StreamId, Target};
 use tokio::sync::oneshot;
 
 use super::{Client, Link, Pumped};
@@ -23,6 +23,8 @@ pub(super) struct Added {
     /// The answers that wait for the server, by index: the id of the request, whether it asked
     /// for any port, and where the answer goes.
     waiting: HashMap<u32, (u32, bool, oneshot::Sender<Reply>)>,
+    /// The streams of the forwards of stdio through the master, with whom to tell their end.
+    streams: Vec<(StreamId, oneshot::Sender<()>)>,
 }
 
 impl Client {
@@ -96,6 +98,14 @@ impl Client {
                 self.added.waiting.insert(index, (id, any_port, reply));
                 link.send(ClientFrame::Listen { index, at });
             }
+            Command::OpenStream {
+                target,
+                socket,
+                ended,
+            } => match self.hub.open(target, socket) {
+                Some(id) => self.added.streams.push((id, ended)),
+                None => vlog!(1, "master: too many streams, a forward of stdio is closed"),
+            },
             Command::CloseRemote {
                 id,
                 at,
@@ -123,6 +133,12 @@ impl Client {
             }
         }
         None
+    }
+
+    /// Tells the clients of the master whose streams have ended.
+    pub(super) fn end_streams(&mut self) {
+        let hub = &self.hub;
+        self.added.streams.retain(|(id, _)| hub.is_open(*id));
     }
 
     /// Passes the answer of the server for a forward of the master to its client. Returns

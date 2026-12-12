@@ -7,10 +7,17 @@
 //! [`Command`]s. A new session or a forward of stdio through the master is refused for now:
 //! `ssh` then makes a connection of its own.
 
+use std::io::IoSliceMut;
+use std::mem::MaybeUninit;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+
 use ssj_proto::stream::{ListenAt, Target};
+use tokio::io::Interest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -21,7 +28,6 @@ use crate::mux::{self, ForwardKind, Reply, Request, UNIX_PORT};
 use crate::vlog;
 
 /// A request of a client of the master that the session carries out.
-#[derive(Debug)]
 pub enum Command {
     /// `-O exit`: the session ends, and the master with it.
     Terminate,
@@ -39,6 +45,24 @@ pub enum Command {
         target: Target,
         reply: oneshot::Sender<Reply>,
     },
+    /// A forward of stdio through the master: a stream to `target` on `socket`. `ended` is told
+    /// when the stream is gone.
+    OpenStream {
+        target: Target,
+        socket: Box<dyn ssj_net::streams::Socket>,
+        ended: oneshot::Sender<()>,
+    },
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Terminate => f.write_str("Terminate"),
+            Self::OpenRemote { at, target, .. } => write!(f, "OpenRemote({at:?}, {target:?})"),
+            Self::CloseRemote { at, target, .. } => write!(f, "CloseRemote({at:?}, {target:?})"),
+            Self::OpenStream { target, .. } => write!(f, "OpenStream({target:?})"),
+        }
+    }
 }
 
 /// Why the master has no socket.
@@ -101,6 +125,8 @@ struct Shared {
     opened: Opened,
     /// `-O stop`: no more clients.
     stop: Arc<Notify>,
+    /// The number of the next session of a client.
+    sessions: Arc<AtomicU32>,
 }
 
 /// Answers the clients of the master until `-O stop`, `-O exit`, or the end of the session,
@@ -117,6 +143,7 @@ pub async fn serve(
         session: session.clone(),
         opened: Arc::default(),
         stop: Arc::new(Notify::new()),
+        sessions: Arc::new(AtomicU32::new(1)),
     };
     loop {
         tokio::select! {
@@ -150,10 +177,9 @@ async fn client(mut stream: UnixStream, shared: Shared) {
     {
         return;
     }
-    let mut buf = Vec::new();
     let mut said_hello = false;
     loop {
-        let request = match next_request(&mut stream, &mut buf).await {
+        let request = match next_request(&mut stream).await {
             Some(Ok(request)) => request,
             Some(Err(mux::Malformed)) => {
                 vlog!(1, "master: a client broke the protocol");
@@ -168,7 +194,10 @@ async fn client(mut stream: UnixStream, shared: Shared) {
                 continue;
             }
             _ if !said_hello => return,
-            request => answer(request, &mut stream, &mut buf, &shared).await,
+            Request::NewStdioForward { id, host, port } => {
+                return stdio_forward(stream, id, host, port, &shared).await;
+            }
+            request => answer(request, &mut stream, &shared).await,
         };
         let Some(reply) = reply else {
             return;
@@ -179,38 +208,25 @@ async fn client(mut stream: UnixStream, shared: Shared) {
     }
 }
 
-/// Reads the next request of a client, or `None` once it has gone.
-async fn next_request(
-    stream: &mut UnixStream,
-    buf: &mut Vec<u8>,
-) -> Option<Result<Request, mux::Malformed>> {
-    loop {
-        match mux::take_packet(buf) {
-            Ok(Some((body, used))) => {
-                let request = mux::parse_request(body);
-                buf.drain(..used);
-                return Some(request);
-            }
-            Ok(None) => {}
-            Err(malformed) => return Some(Err(malformed)),
-        }
-        let mut chunk = [0u8; 4096];
-        match stream.read(&mut chunk).await {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
+/// Reads the next request of a client, or `None` once it has gone. A packet is read exactly, and
+/// not a byte after it: the descriptors that may follow ride on the bytes after it, and a plain
+/// read of those would drop them.
+async fn next_request(stream: &mut UnixStream) -> Option<Result<Request, mux::Malformed>> {
+    let mut length = [0u8; 4];
+    stream.read_exact(&mut length).await.ok()?;
+    let length = u32::from_be_bytes(length) as usize;
+    if !(4..=mux::MAX_PACKET).contains(&length) {
+        return Some(Err(mux::Malformed));
     }
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).await.ok()?;
+    Some(mux::parse_request(&body))
 }
 
 /// Carries out one request, and returns the answer, or `None` to end the talk.
-async fn answer(
-    request: Request,
-    stream: &mut UnixStream,
-    buf: &mut Vec<u8>,
-    shared: &Shared,
-) -> Option<Reply> {
+async fn answer(request: Request, stream: &mut UnixStream, shared: &Shared) -> Option<Reply> {
     let reply = match request {
-        Request::Hello { .. } => return None,
+        Request::Hello { .. } | Request::NewStdioForward { .. } => return None,
         Request::AliveCheck { id } => Reply::Alive {
             id,
             pid: std::process::id(),
@@ -226,15 +242,12 @@ async fn answer(
         }
         Request::OpenForward { id, forward } => open(id, forward, shared).await,
         Request::CloseForward { id, forward } => close(id, forward, shared).await,
-        // the descriptors that follow come as one byte each, which a plain read takes and so
-        // drops the descriptors with it.
         Request::NewSession { id, .. } => {
-            skip_descriptors(stream, buf, 3).await?;
+            // the descriptors of the session follow, and go with the refusal.
+            for _ in 0..3 {
+                receive_descriptor(stream).await.ok()?;
+            }
             refused(id, "a new session through an ssj master")
-        }
-        Request::NewStdioForward { id, .. } => {
-            skip_descriptors(stream, buf, 2).await?;
-            refused(id, "a forward of stdio through an ssj master")
         }
         Request::Other { id, kind } => refused(id, &format!("the request {kind:#010x}")),
     };
@@ -248,17 +261,83 @@ fn refused(id: u32, what: &str) -> Reply {
     }
 }
 
-/// Takes the bytes that carried `count` descriptors.
-async fn skip_descriptors(stream: &mut UnixStream, buf: &mut Vec<u8>, count: usize) -> Option<()> {
-    while buf.len() < count {
-        let mut chunk = [0u8; 16];
-        match stream.read(&mut chunk[..count - buf.len()]).await {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+/// Takes the descriptor that the client sends on one byte (`mm_send_fd` of `ssh`).
+async fn receive_descriptor(stream: &UnixStream) -> std::io::Result<OwnedFd> {
+    loop {
+        stream.readable().await?;
+        match stream.try_io(Interest::READABLE, || descriptor_of(stream)) {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            received => return received,
         }
     }
-    buf.drain(..count);
-    Some(())
+}
+
+fn descriptor_of(stream: &UnixStream) -> std::io::Result<OwnedFd> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let mut byte = [0u8; 1];
+    let received = recvmsg(
+        stream,
+        &mut [IoSliceMut::new(&mut byte)],
+        &mut control,
+        RecvFlags::empty(),
+    )?;
+    if received.bytes == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    for message in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(mut descriptors) = message
+            && let Some(descriptor) = descriptors.next()
+        {
+            // not for the programs that `ssj` starts, such as its logins.
+            rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::CLOEXEC)?;
+            return Ok(descriptor);
+        }
+    }
+    Err(std::io::Error::other("no descriptor came with the byte"))
+}
+
+/// A forward of stdio through the master (`ssh -S PATH -W HOST:PORT`): one stream of the session
+/// on the stdin and the stdout of the client, which the master holds until the stream ends. The
+/// end of the talk tells the client.
+async fn stdio_forward(mut stream: UnixStream, id: u32, host: String, port: u32, shared: &Shared) {
+    let (Ok(input), Ok(output)) = (
+        receive_descriptor(&stream).await,
+        receive_descriptor(&stream).await,
+    ) else {
+        return;
+    };
+    let target = if port == UNIX_PORT {
+        Target::Unix(host)
+    } else {
+        match u16::try_from(port) {
+            Ok(port) => Target::Tcp { host, port },
+            Err(_) => {
+                let reply = failure(id, "the port is not valid");
+                let _ = stream.write_all(&mux::encode_reply(&reply)).await;
+                return;
+            }
+        }
+    };
+    let input = tokio::fs::File::from_std(std::fs::File::from(input));
+    let output = tokio::fs::File::from_std(std::fs::File::from(output));
+    let (ended, end) = oneshot::channel();
+    let command = Command::OpenStream {
+        target,
+        socket: Box::new(tokio::io::join(input, output)),
+        ended,
+    };
+    if shared.session.send(command).await.is_err() {
+        let reply = failure(id, "the session has ended");
+        let _ = stream.write_all(&mux::encode_reply(&reply)).await;
+        return;
+    }
+    let session = shared.sessions.fetch_add(1, Ordering::Relaxed);
+    let opened = Reply::SessionOpened { id, session };
+    if stream.write_all(&mux::encode_reply(&opened)).await.is_err() {
+        return;
+    }
+    let _ = end.await;
 }
 
 /// Starts a forward of `-O forward`. One that runs already is fine, as with `ssh`.

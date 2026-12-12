@@ -2060,6 +2060,23 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
         sleep(Duration::from_millis(20)).await;
     }
 
+    // a forward of stdio through the master is a stream of the session, whose end it is told.
+    let (socket, far) = tokio::io::duplex(64 * 1024);
+    let (ended, end) = oneshot::channel();
+    let open = Command::OpenStream {
+        target: ssj_proto::stream::Target::Tcp {
+            host: "127.0.0.1".to_owned(),
+            port: echo,
+        },
+        socket: Box::new(socket),
+        ended,
+    };
+    commands.send(open).await.unwrap();
+    let back = send_through(far, b"stdio through the master".to_vec()).await;
+    assert_eq!(back, b"stdio through the master");
+    let told = timeout(Duration::from_secs(20), end).await.expect("the end is not told");
+    assert!(told.is_err(), "the end is told by dropping the sender");
+
     commands.send(Command::Terminate).await.unwrap();
     let finished = timeout(Duration::from_secs(20), terminal.client)
         .await

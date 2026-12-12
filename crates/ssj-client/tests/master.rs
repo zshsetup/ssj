@@ -3,7 +3,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use ssj_client::master::{BindError, Command, bind, serve};
-use ssj_client::mux::{Reply, Request, encode_request};
+use ssj_client::mux::Reply;
 use ssj_proto::stream::{ListenAt, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -142,46 +142,79 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
 }
 
 #[tokio::test]
-async fn a_session_through_the_master_is_refused_and_the_talk_goes_on() {
+async fn a_session_through_the_master_is_refused_and_ssh_connects_on_its_own() {
     let dir = short_dir();
     let path = dir.join("ctl");
     let socket = bind(&path).unwrap();
     let (accepted, _connections) = mpsc::channel(8);
     let (session, _commands) = mpsc::channel(8);
     tokio::spawn(serve(socket, accepted, Default::default(), session));
+    let output = tokio::process::Command::new("ssh")
+        .args(["-F", "/dev/null", "-o", "ConnectTimeout=2", "-S"])
+        .arg(&path)
+        .args(["nonexistent.invalid", "true"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("session request failed"), "{said}");
+    // the master refused, and `ssh` tried a connection of its own.
+    assert_eq!(output.status.code(), Some(255), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
-    let mut packet = encode_request(&Request::Hello { version: 4 });
-    packet.extend(encode_request(&Request::NewSession {
-        id: 1,
-        tty: false,
-        subsystem: false,
-        term: String::new(),
-        command: "true".to_owned(),
-        env: Vec::new(),
-    }));
-    // the three bytes that carry the descriptors of the session.
-    packet.extend([0, 0, 0]);
-    packet.extend(encode_request(&Request::AliveCheck { id: 2 }));
-    stream.write_all(&packet).await.unwrap();
-    let mut read = Vec::new();
-    let wanted_len = 12 + 4 + 8 + 4 + 52 + 4 + 12;
-    while read.len() < wanted_len {
-        let mut chunk = [0u8; 256];
-        let n = timeout(Duration::from_secs(5), stream.read(&mut chunk))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(n > 0, "the master ended the talk: {read:?}");
-        read.extend_from_slice(&chunk[..n]);
-    }
-    // the hello, the failure of the session, and the answer to the check after it.
-    assert_eq!(read[4..8], [0, 0, 0, 1]);
-    assert_eq!(read[16..20], [0x80, 0, 0, 3]);
-    let alive = ssj_client::mux::encode_reply(&Reply::Alive {
-        id: 2,
-        pid: std::process::id(),
-    });
-    assert!(read.ends_with(&alive), "{read:?}");
+#[tokio::test]
+async fn a_forward_of_stdio_through_the_master_is_a_stream_of_its_session() {
+    let dir = short_dir();
+    let path = dir.join("ctl");
+    let socket = bind(&path).unwrap();
+    let (accepted, _connections) = mpsc::channel(8);
+    let (session, mut commands) = mpsc::channel(8);
+    tokio::spawn(serve(socket, accepted, Default::default(), session));
+    let mut ssh = tokio::process::Command::new("ssh")
+        .args(["-F", "/dev/null", "-S"])
+        .arg(&path)
+        .args(["-W", "127.0.0.1:7", "somehost"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = ssh.stdin.take().unwrap();
+    stdin.write_all(b"through the master\n").await.unwrap();
+    drop(stdin);
+    let command = timeout(Duration::from_secs(5), commands.recv())
+        .await
+        .unwrap();
+    let Some(Command::OpenStream {
+        target,
+        mut socket,
+        ended,
+    }) = command
+    else {
+        panic!("{command:?}");
+    };
+    let wanted = Target::Tcp {
+        host: "127.0.0.1".to_owned(),
+        port: 7,
+    };
+    assert_eq!(target, wanted);
+    // the session echoes the stream, which carries the stdin of `ssh` and its stdout.
+    let mut line = vec![0u8; 19];
+    timeout(Duration::from_secs(5), socket.read_exact(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    socket.write_all(&line).await.unwrap();
+    socket.flush().await.unwrap();
+    drop(socket);
+    // the end of the stream ends `ssh`.
+    drop(ended);
+    let output = timeout(Duration::from_secs(5), ssh.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"through the master\n");
     let _ = std::fs::remove_dir_all(&dir);
 }

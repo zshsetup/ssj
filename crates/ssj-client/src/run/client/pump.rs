@@ -143,6 +143,7 @@ impl Client {
                 return Ok(done);
             }
             self.go_to_background();
+            self.end_streams();
             let room = self.input.free().min(self.chunk.len());
             if crate::log::take_terminal_lines() {
                 pump.redraw_at = Some(tokio::time::Instant::now() + REDRAW_AFTER_LOG);

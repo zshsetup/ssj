@@ -1344,10 +1344,15 @@ passes `-O` on to it, ask it unchanged. The protocol is version 4 without extens
   command line, answers with the port for one of port 0 (`MUX_S_REMOTE_PORT`), and asks again on
   every link. `cancel -R` sends `ClientFrame::Unlisten`, the server closes the listener, and the
   index is not used again.
-- A session or a forward of stdio through the master is refused (`MUX_S_FAILURE`): the
-  descriptors that follow the request come as one byte each, which the master reads and so drops
-  them, and `ssh` then makes a connection of its own. Until sessions through it work, `-M` and
-  `ControlMaster yes` run the real `ssh` (see the proposal for the steps).
+- A forward of stdio through the master (`ssh -S PATH -W HOST:PORT`, `MUX_C_NEW_STDIO_FWD`) is a
+  stream of the session of the master (`master::Command::OpenStream`) on the stdin and the
+  stdout of the client, whose descriptors come over the socket (`SCM_RIGHTS`, one on each byte
+  after the request, close-on-exec once they are in). The master reads a packet exactly, and not
+  a byte after it, since a plain read of those bytes would drop the descriptors. The end of the
+  stream closes the talk, and `ssh` ends with 0.
+- A new session through the master is refused (`MUX_S_FAILURE`), and `ssh` then makes a
+  connection of its own. Until sessions through it work, `-M` and `ControlMaster yes` run the real
+  `ssh` (see the proposal for the steps).
 
 ### Surviving a server process restart (optional, later)
 

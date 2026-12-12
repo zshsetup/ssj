@@ -335,7 +335,8 @@ without the master noticing.
    refused, and `ssh` then makes a connection of its own.
 1. Sessions through the master (`MUX_C_NEW_SESSION`, `MUX_C_NEW_STDIO_FWD`): the descriptors of
    the client over the socket (`SCM_RIGHTS`), and a frame that asks the server for a sibling
-   session over the live connection, without a login. `-M` and `ControlMaster yes` go to `ssj`
+   session over the live connection, without a login. The forward of stdio is done: a stream of
+   the session of the master. `-M` and `ControlMaster yes` go to `ssj`
    from here on: the regress test `multiplex` runs every session through the master, on a host
    name that only the master knows.
 1. `ControlPersist`, with `-f`.

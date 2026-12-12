@@ -21,7 +21,7 @@ confique.workspace = true
 dialoguer.workspace = true
 hex.workspace = true
 quinn.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "stdio", "termios"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "stdio", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -30,7 +30,7 @@ ssj-config.workspace = true
 ssj-net.workspace = true
 ssj-proto.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 ureq.workspace = true
 
 [dev-dependencies]
