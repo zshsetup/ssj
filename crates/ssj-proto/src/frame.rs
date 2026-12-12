@@ -126,6 +126,11 @@ pub enum ClientFrame {
         index: u32,
         at: ListenAt,
     },
+    /// Asks the server to stop listening for the remote forward of this index (`-O cancel -R`
+    /// through a master). It closes the listener, and the index is not used again.
+    Unlisten {
+        index: u32,
+    },
 }
 
 /// Frame that the server sends.
@@ -189,6 +194,7 @@ impl Frame for ClientFrame {
             Self::Input(data) | Self::Compressed(data) | Self::Agent(_, data) => chunk(data),
             Self::Stream(frame) => frame.valid(),
             Self::Listen { index, at } => *index < MAX_LISTENERS && at.valid(),
+            Self::Unlisten { index } => *index < MAX_LISTENERS,
             _ => true,
         }
     }

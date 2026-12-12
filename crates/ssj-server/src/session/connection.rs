@@ -146,6 +146,7 @@ async fn read_connection(
                 (ClientFrame::Listen { index, at }, true) => {
                     send(Control::Listen(index, at)).await;
                 }
+                (ClientFrame::Unlisten { index }, true) => send(Control::Unlisten(index)).await,
                 // inflated above, and refused before the hello.
                 (ClientFrame::Compressed(_), _) => {
                     return send(Control::Violation(ErrorCode::BadHello)).await;

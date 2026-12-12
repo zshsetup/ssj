@@ -320,6 +320,26 @@ command).
 **Open.** Whether an SFTP transfer that resumes is worth more than one that sshd starts exactly:
 a `Subsystem` behind a `Match` that only `sshd -T` would see gives another program than sshd.
 
+### Shared connections: `-M` and `-O`
+
+An `ssj` master listens on the `ControlPath` itself and speaks the protocol of the control socket
+of `ssh` (`PROTOCOL.mux`), so that any `ssh`, the real one or `ssj`, asks it unchanged:
+`-O check`, `exit`, `stop`, `forward`, and `cancel`, and `ssh -S PATH host cmd` for a session
+through it. `ssj` passes `-O` on to the real `ssh`, which speaks the protocol. Its connection is
+QUIC, which survives a change of network, where the TCP connection of an `ssh` master dies
+without the master noticing.
+
+1. The control: the socket, `check`, `exit`, `stop`, and `forward` and `cancel` of `-L`, `-D`,
+   and `-R` on the live session (`ClientFrame::Unlisten` for `-O cancel -R`). Done (`master`,
+   `mux`), tested with the real `ssh -O`. A session or a forward of stdio through the master is
+   refused, and `ssh` then makes a connection of its own.
+1. Sessions through the master (`MUX_C_NEW_SESSION`, `MUX_C_NEW_STDIO_FWD`): the descriptors of
+   the client over the socket (`SCM_RIGHTS`), and a frame that asks the server for a sibling
+   session over the live connection, without a login. `-M` and `ControlMaster yes` go to `ssj`
+   from here on: the regress test `multiplex` runs every session through the master, on a host
+   name that only the master knows.
+1. `ControlPersist`, with `-f`.
+
 ## 7. Forwarding: `-L`, `-R`, `-D`, `-W`, and UDP
 
 ### Use case

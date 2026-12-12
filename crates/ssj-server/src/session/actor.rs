@@ -538,6 +538,10 @@ impl<B: Backend> Actor<B> {
                 let answer = self.listen(index, &at);
                 self.listen_answers.push_back(answer);
             }
+            // the listener closes, and its socket goes with it.
+            Control::Unlisten(index) => {
+                self.listeners.remove(&index);
+            }
             Control::Close => return self.on_gone(true),
             Control::Lost => return self.on_gone(false),
             Control::Ping => {

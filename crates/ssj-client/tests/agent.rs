@@ -152,6 +152,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         forwards: mpsc::channel(1).1,
         stdio: None,
         background: None,
+        control: None,
     };
     let params = Params {
         connect: Connect {

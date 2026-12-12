@@ -1,0 +1,406 @@
+//! The master of shared connections (`-M`, `ControlMaster yes`): a control socket at the
+//! `ControlPath` that speaks the protocol of `ssh` (see [`crate::mux`]), so that any `ssh`, the
+//! real one or `ssj`, asks it with `-O check`, `exit`, `stop`, `forward`, and `cancel`.
+//!
+//! The local and the dynamic forwards of `-O forward` listen here, beside those of the command
+//! line. A remote forward and the end of the master need the session, and go to it as
+//! [`Command`]s. A new session or a forward of stdio through the master is refused for now:
+//! `ssh` then makes a connection of its own.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ssj_proto::stream::{ListenAt, Target};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::forward::{Accepted, Endpoint, Forward, ListenRules, listen_one};
+use crate::mux::{self, ForwardKind, Reply, Request, UNIX_PORT};
+use crate::vlog;
+
+/// A request of a client of the master that the session carries out.
+#[derive(Debug)]
+pub enum Command {
+    /// `-O exit`: the session ends, and the master with it.
+    Terminate,
+    /// `-O forward -R`: the server listens at `at` for `target`. The answer goes to `reply`.
+    OpenRemote {
+        id: u32,
+        at: ListenAt,
+        target: Target,
+        reply: oneshot::Sender<Reply>,
+    },
+    /// `-O cancel -R`: the server stops listening at `at` for `target`.
+    CloseRemote {
+        id: u32,
+        at: ListenAt,
+        target: Target,
+        reply: oneshot::Sender<Reply>,
+    },
+}
+
+/// Why the master has no socket.
+#[derive(Debug)]
+pub enum BindError {
+    /// A socket is at the path, of another master or a stale one, as `ssh` says it.
+    Exists,
+    Failed(std::io::Error),
+}
+
+/// Container for the control socket, which is removed with it.
+#[derive(Debug)]
+pub struct Socket {
+    path: PathBuf,
+    listener: UnixListener,
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Makes the control socket at `path`, as `ssh` does: under a name of its own first, linked to
+/// `path` once it is ready, so that a socket at `path` is never taken over. Only the user may
+/// connect.
+pub fn bind(path: &Path) -> Result<Socket, BindError> {
+    let mut temporary = path.as_os_str().to_owned();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    temporary.push(format!(".{}.{nanos}", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    let listener = UnixListener::bind(&temporary).map_err(BindError::Failed)?;
+    let linked = std::fs::set_permissions(
+        &temporary,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .and_then(|()| std::fs::hard_link(&temporary, path));
+    let _ = std::fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(Socket {
+            path: path.to_owned(),
+            listener,
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(BindError::Exists),
+        Err(err) => Err(BindError::Failed(err)),
+    }
+}
+
+/// The local and the dynamic forwards of `-O forward`, with the tasks of their listeners.
+type Opened = Arc<Mutex<Vec<(mux::Forward, Vec<JoinHandle<()>>)>>>;
+
+/// Container for what the clients of the master reach.
+#[derive(Clone)]
+struct Shared {
+    accepted: mpsc::Sender<Accepted>,
+    rules: ListenRules,
+    session: mpsc::Sender<Command>,
+    opened: Opened,
+    /// `-O stop`: no more clients.
+    stop: Arc<Notify>,
+}
+
+/// Answers the clients of the master until `-O stop`, `-O exit`, or the end of the session,
+/// which drops `session`. The socket goes with the end.
+pub async fn serve(
+    socket: Socket,
+    accepted: mpsc::Sender<Accepted>,
+    rules: ListenRules,
+    session: mpsc::Sender<Command>,
+) {
+    let shared = Shared {
+        accepted,
+        rules,
+        session: session.clone(),
+        opened: Arc::default(),
+        stop: Arc::new(Notify::new()),
+    };
+    loop {
+        tokio::select! {
+            accepted = socket.listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    tokio::spawn(client(stream, shared.clone()));
+                }
+                Err(err) => vlog!(1, "master: cannot take a client: {err}"),
+            },
+            () = shared.stop.notified() => {
+                vlog!(1, "master: no more clients (-O stop)");
+                break;
+            }
+            () = session.closed() => break,
+        }
+    }
+    drop(socket);
+    // the forwards of the master end with the session, and not with `-O stop`.
+    session.closed().await;
+    for (_, tasks) in shared.opened.lock().expect("not poisoned").drain(..) {
+        tasks.iter().for_each(JoinHandle::abort);
+    }
+}
+
+/// Talks with one client of the master until it leaves.
+async fn client(mut stream: UnixStream, shared: Shared) {
+    if stream
+        .write_all(&mux::encode_reply(&Reply::Hello))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let mut buf = Vec::new();
+    let mut said_hello = false;
+    loop {
+        let request = match next_request(&mut stream, &mut buf).await {
+            Some(Ok(request)) => request,
+            Some(Err(mux::Malformed)) => {
+                vlog!(1, "master: a client broke the protocol");
+                return;
+            }
+            None => return,
+        };
+        // the client says hello first, and in the version of the master.
+        let reply = match request {
+            Request::Hello { version } if !said_hello && version == mux::VERSION => {
+                said_hello = true;
+                continue;
+            }
+            _ if !said_hello => return,
+            request => answer(request, &mut stream, &mut buf, &shared).await,
+        };
+        let Some(reply) = reply else {
+            return;
+        };
+        if stream.write_all(&mux::encode_reply(&reply)).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Reads the next request of a client, or `None` once it has gone.
+async fn next_request(
+    stream: &mut UnixStream,
+    buf: &mut Vec<u8>,
+) -> Option<Result<Request, mux::Malformed>> {
+    loop {
+        match mux::take_packet(buf) {
+            Ok(Some((body, used))) => {
+                let request = mux::parse_request(body);
+                buf.drain(..used);
+                return Some(request);
+            }
+            Ok(None) => {}
+            Err(malformed) => return Some(Err(malformed)),
+        }
+        let mut chunk = [0u8; 4096];
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+/// Carries out one request, and returns the answer, or `None` to end the talk.
+async fn answer(
+    request: Request,
+    stream: &mut UnixStream,
+    buf: &mut Vec<u8>,
+    shared: &Shared,
+) -> Option<Reply> {
+    let reply = match request {
+        Request::Hello { .. } => return None,
+        Request::AliveCheck { id } => Reply::Alive {
+            id,
+            pid: std::process::id(),
+        },
+        Request::Terminate { id } => {
+            vlog!(1, "master: told to end (-O exit)");
+            let _ = shared.session.send(Command::Terminate).await;
+            Reply::Ok { id }
+        }
+        Request::StopListening { id } => {
+            shared.stop.notify_one();
+            Reply::Ok { id }
+        }
+        Request::OpenForward { id, forward } => open(id, forward, shared).await,
+        Request::CloseForward { id, forward } => close(id, forward, shared).await,
+        // the descriptors that follow come as one byte each, which a plain read takes and so
+        // drops the descriptors with it.
+        Request::NewSession { id, .. } => {
+            skip_descriptors(stream, buf, 3).await?;
+            refused(id, "a new session through an ssj master")
+        }
+        Request::NewStdioForward { id, .. } => {
+            skip_descriptors(stream, buf, 2).await?;
+            refused(id, "a forward of stdio through an ssj master")
+        }
+        Request::Other { id, kind } => refused(id, &format!("the request {kind:#010x}")),
+    };
+    Some(reply)
+}
+
+fn refused(id: u32, what: &str) -> Reply {
+    Reply::Failure {
+        id,
+        reason: format!("{what} is not supported"),
+    }
+}
+
+/// Takes the bytes that carried `count` descriptors.
+async fn skip_descriptors(stream: &mut UnixStream, buf: &mut Vec<u8>, count: usize) -> Option<()> {
+    while buf.len() < count {
+        let mut chunk = [0u8; 16];
+        match stream.read(&mut chunk[..count - buf.len()]).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    buf.drain(..count);
+    Some(())
+}
+
+/// Starts a forward of `-O forward`. One that runs already is fine, as with `ssh`.
+async fn open(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
+    if forward.kind == ForwardKind::Remote {
+        let Some((at, target)) = remote_of(&forward) else {
+            return failure(id, "the forward is not valid");
+        };
+        let (reply, answer) = oneshot::channel();
+        let command = Command::OpenRemote {
+            id,
+            at,
+            target,
+            reply,
+        };
+        if shared.session.send(command).await.is_err() {
+            return failure(id, "the session has ended");
+        }
+        return answer
+            .await
+            .unwrap_or_else(|_| failure(id, "the session has ended"));
+    }
+    if shared
+        .opened
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .any(|(known, _)| *known == forward)
+    {
+        return Reply::Ok { id };
+    }
+    let Some(local) = local_of(&forward) else {
+        return failure(id, "the forward is not valid");
+    };
+    match listen_one(&local, shared.rules, &shared.accepted) {
+        Ok(tasks) => {
+            vlog!(1, "master: forward {forward:?}");
+            let mut opened = shared.opened.lock().expect("not poisoned");
+            opened.push((forward, tasks));
+            Reply::Ok { id }
+        }
+        Err(message) => failure(id, &format!("Port forwarding failed: {message}")),
+    }
+}
+
+/// Ends a forward of `-O cancel`.
+async fn close(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
+    if forward.kind == ForwardKind::Remote {
+        let Some((at, target)) = remote_of(&forward) else {
+            return failure(id, "the forward is not valid");
+        };
+        let (reply, answer) = oneshot::channel();
+        let command = Command::CloseRemote {
+            id,
+            at,
+            target,
+            reply,
+        };
+        if shared.session.send(command).await.is_err() {
+            return failure(id, "the session has ended");
+        }
+        return answer
+            .await
+            .unwrap_or_else(|_| failure(id, "the session has ended"));
+    }
+    let found = {
+        let mut opened = shared.opened.lock().expect("not poisoned");
+        let at = opened
+            .iter()
+            .position(|(known, _)| same_listener(known, &forward));
+        at.map(|at| opened.remove(at))
+    };
+    let Some((known, tasks)) = found else {
+        return failure(id, "port forwarding not found");
+    };
+    tasks.iter().for_each(JoinHandle::abort);
+    // the socket of a listener goes with it, as with `ssh`.
+    if known.listen_port == UNIX_PORT {
+        let _ = std::fs::remove_file(&known.listen_host);
+    }
+    Reply::Ok { id }
+}
+
+/// Whether two forwards have the same listener: `-O cancel` names a dynamic forward by it, and a
+/// local one by it and its target.
+fn same_listener(known: &mux::Forward, asked: &mux::Forward) -> bool {
+    known.kind == asked.kind
+        && known.listen_host == asked.listen_host
+        && known.listen_port == asked.listen_port
+        && (known.kind == ForwardKind::Dynamic
+            || (known.connect_host == asked.connect_host
+                && known.connect_port == asked.connect_port))
+}
+
+fn failure(id: u32, reason: &str) -> Reply {
+    Reply::Failure {
+        id,
+        reason: reason.to_owned(),
+    }
+}
+
+/// The listener of a forward: a socket, the loopback addresses for an empty host, or a host.
+fn endpoint(host: &str, port: u32) -> Option<Endpoint> {
+    if port == UNIX_PORT {
+        return (!host.is_empty()).then(|| Endpoint::Unix(PathBuf::from(host)));
+    }
+    Some(Endpoint::Tcp {
+        host: (!host.is_empty()).then(|| host.to_owned()),
+        port: u16::try_from(port).ok()?,
+    })
+}
+
+/// The forward of the listeners of this side, for a local or a dynamic one.
+fn local_of(forward: &mux::Forward) -> Option<Forward> {
+    let listen = endpoint(&forward.listen_host, forward.listen_port)?;
+    match forward.kind {
+        ForwardKind::Dynamic => Some(Forward::Dynamic { listen }),
+        ForwardKind::Local => Some(Forward::Local {
+            listen,
+            target: endpoint(&forward.connect_host, forward.connect_port)?,
+        }),
+        ForwardKind::Remote => None,
+    }
+}
+
+/// Where the server listens for a remote forward, and its target on this side.
+fn remote_of(forward: &mux::Forward) -> Option<(ListenAt, Target)> {
+    let at = if forward.listen_port == UNIX_PORT {
+        ListenAt::Unix(forward.listen_host.clone())
+    } else {
+        ListenAt::Tcp {
+            host: (!forward.listen_host.is_empty()).then(|| forward.listen_host.clone()),
+            port: u16::try_from(forward.listen_port).ok()?,
+        }
+    };
+    let target = if forward.connect_port == UNIX_PORT {
+        Target::Unix(forward.connect_host.clone())
+    } else {
+        Target::Tcp {
+            host: forward.connect_host.clone(),
+            port: u16::try_from(forward.connect_port).ok()?,
+        }
+    };
+    at.valid().then_some((at, target))
+}

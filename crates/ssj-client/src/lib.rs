@@ -14,6 +14,8 @@ pub mod forward;
 pub mod install;
 pub mod launch;
 pub mod log;
+pub mod master;
+pub mod mux;
 pub mod netwatch;
 pub mod options;
 pub mod real_ssh;

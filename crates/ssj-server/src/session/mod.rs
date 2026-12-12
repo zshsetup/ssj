@@ -182,6 +182,7 @@ enum Control {
     InputEnd(u64),
     Stream(StreamFrame),
     Listen(u32, ListenAt),
+    Unlisten(u32),
     Lost,
     Violation(ErrorCode),
 }

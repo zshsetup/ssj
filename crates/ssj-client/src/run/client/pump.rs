@@ -134,6 +134,7 @@ impl Client {
                 at: at.clone(),
             });
         }
+        self.listen_again(link);
         loop {
             while let Some(frame) = self.hub.next_frame() {
                 link.send(ClientFrame::Stream(frame));
@@ -206,6 +207,7 @@ impl Client {
                     }
                     None
                 }
+                Some(command) = next_command(&mut self.control) => self.on_command(command, link),
                 (id, event) = self.hub.event() => {
                     self.hub.apply(id, event);
                     None
@@ -258,10 +260,7 @@ impl Client {
     /// Connects a stream that the server opened for a remote forward to the target of the forward.
     fn connect_stream(&mut self, id: StreamId, target: &Target) {
         let target = match target {
-            Target::Forward(index) => usize::try_from(*index)
-                .ok()
-                .and_then(|i| self.params.remote.forwards.get(i))
-                .map(|(_, target)| target.clone()),
+            Target::Forward(index) => self.remote_target(*index),
             // the server opens streams only for the remote forwards of the client.
             _ => None,
         };
@@ -449,6 +448,9 @@ impl Client {
                 }
             }
             ServerFrame::Listening { index, port } => {
+                if self.answer_added(index, Ok(port)) {
+                    return Ok(None);
+                }
                 self.on_listening(index, port);
                 if let Some(code) = self.held_exit.filter(|_| self.answered.iter().all(|a| *a)) {
                     link.send(ClientFrame::Close);
@@ -456,6 +458,9 @@ impl Client {
                 }
             }
             ServerFrame::ListenFailed { index, reason } => {
+                if self.answer_added(index, Err(&reason)) {
+                    return Ok(None);
+                }
                 if let Some(message) = self.on_listen_failed(index, &reason) {
                     link.send(ClientFrame::Hangup);
                     return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
@@ -797,5 +802,15 @@ fn show_target(target: &Target) -> String {
         Target::Tcp { host, port } => format!("{host}:{port}"),
         Target::Unix(path) => path.clone(),
         Target::Forward(index) => format!("forward {index}"),
+    }
+}
+
+/// Waits for the next request of a client of the master, if there is a master.
+async fn next_command(
+    control: &mut Option<tokio::sync::mpsc::Receiver<crate::master::Command>>,
+) -> Option<crate::master::Command> {
+    match control {
+        Some(control) => control.recv().await,
+        None => std::future::pending().await,
     }
 }

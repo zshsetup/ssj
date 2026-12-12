@@ -203,6 +203,8 @@ pub struct Io {
     pub stdio: Option<crate::forward::Stdio>,
     /// The `ssj` of `-f` that waits in the foreground until the session runs.
     pub background: Option<crate::background::Background>,
+    /// The requests of the clients of the master (`-M`), for one.
+    pub control: Option<mpsc::Receiver<crate::master::Command>>,
 }
 
 /// Runs the client for a parsed command line and returns the exit code.

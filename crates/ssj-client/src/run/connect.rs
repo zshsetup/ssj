@@ -999,6 +999,7 @@ pub(super) async fn connect_session(
         forwards,
         stdio: args.stdio_forward.clone().map(crate::forward::stdio),
         background: args.foreground_pid.map(crate::background::Background::new),
+        control: None,
     };
     let result = run_session(
         Params {

@@ -454,6 +454,8 @@ struct Joining {
     remote: Remote,
     /// The stream of `-W`.
     stdio: Option<ssj_client::forward::Stdio>,
+    /// The requests of the clients of a master.
+    control: Option<mpsc::Receiver<ssj_client::master::Command>>,
 }
 
 fn start_client_inner(
@@ -469,6 +471,7 @@ fn start_client_inner(
         hangup_detaches,
         remote,
         stdio,
+        control,
     } = joining;
     let (typed_tx, typed_rx) = tokio::io::duplex(1 << 20);
     let (shown_tx, shown_rx) = tokio::io::duplex(1 << 20);
@@ -493,6 +496,7 @@ fn start_client_inner(
         forwards,
         stdio,
         background: None,
+        control,
     };
     let params = Params {
         identity,
@@ -1976,6 +1980,92 @@ async fn a_remote_forward_that_cannot_listen_ends_the_client_with_exit_on_forwar
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
+    use ssj_client::master::Command;
+    use ssj_client::mux::Reply;
+    use tokio::sync::oneshot;
+
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let (commands, control) = mpsc::channel(4);
+    let dial = tcp_dial(&server, &client_id, server.tcp_addr);
+    let terminal = start_client_inner(
+        &server,
+        client_id,
+        vec![Tier::Stream { name: "tcp", dial }],
+        Duration::from_secs(8),
+        ssj_client::run::STREAM_DEAD_AFTER,
+        Joining {
+            control: Some(control),
+            ..Joining::default()
+        },
+    );
+    let echo = start_echo().await;
+    let target = ssj_proto::stream::Target::Tcp {
+        host: "127.0.0.1".to_owned(),
+        port: echo,
+    };
+    let at = ListenAt::Tcp {
+        host: None,
+        port: 0,
+    };
+    let (reply, answer) = oneshot::channel();
+    let open = Command::OpenRemote {
+        id: 1,
+        at: at.clone(),
+        target: target.clone(),
+        reply,
+    };
+    commands.send(open).await.unwrap();
+    // a forward of any port gets the one that the host picked.
+    let port = match timeout(Duration::from_secs(20), answer)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Reply::RemotePort { id: 1, port } => u16::try_from(port).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let back = send_through(socket, b"through the master".to_vec()).await;
+    assert_eq!(back, b"through the master");
+
+    let (reply, answer) = oneshot::channel();
+    let close = Command::CloseRemote {
+        id: 2,
+        at,
+        target,
+        reply,
+    };
+    commands.send(close).await.unwrap();
+    let closed = timeout(Duration::from_secs(20), answer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed, Reply::Ok { id: 2 });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the host still listens"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    commands.send(Command::Terminate).await.unwrap();
+    let finished = timeout(Duration::from_secs(20), terminal.client)
+        .await
+        .expect("the session goes on")
+        .unwrap();
+    assert_eq!(finished, Ok(Finished::HungUp));
 }
 
 #[tokio::test]

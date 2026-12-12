@@ -166,34 +166,49 @@ pub fn listen(forwards: &[Forward], rules: ListenRules) -> (mpsc::Receiver<Accep
     let (accepted, receiver) = mpsc::channel(ACCEPTED_QUEUE);
     let mut failures = Vec::new();
     for forward in forwards {
-        // `None` is a dynamic forward, whose connections name their targets.
-        let (listen, target) = match forward {
-            Forward::Local { listen, target } => match target_of(target) {
-                Some(target) => (listen, Some(target)),
-                None => {
-                    failures.push(format!("{} has no host to forward to", show(listen)));
-                    continue;
-                }
-            },
-            Forward::Dynamic { listen } => (listen, None),
-            Forward::Remote { .. } => continue,
-        };
-        let started = match listen {
-            Endpoint::Tcp { host, port } => listen_tcp(host.as_deref(), *port, rules.gateway_ports)
-                .map(|listeners| {
-                    for listener in listeners {
-                        tokio::spawn(accept_tcp(listener, target.clone(), accepted.clone()));
-                    }
-                }),
-            Endpoint::Unix(path) => listen_unix(path, rules.unlink, rules.mask).map(|listener| {
-                tokio::spawn(accept_unix(listener, target.clone(), accepted.clone()));
-            }),
-        };
-        if let Err(err) = started {
-            failures.push(format!("cannot listen on {}: {err}", show(listen)));
+        if let Err(message) = listen_one(forward, rules, &accepted) {
+            failures.push(message);
         }
     }
     (receiver, failures)
+}
+
+/// Starts the listeners of one local or dynamic forward, which pass their connections to
+/// `accepted`, and returns their tasks, which end the listeners when they are aborted. A remote
+/// forward has none.
+pub fn listen_one(
+    forward: &Forward,
+    rules: ListenRules,
+    accepted: &mpsc::Sender<Accepted>,
+) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
+    // `None` is a dynamic forward, whose connections name their targets.
+    let (listen, target) = match forward {
+        Forward::Local { listen, target } => match target_of(target) {
+            Some(target) => (listen, Some(target)),
+            None => return Err(format!("{} has no host to forward to", show(listen))),
+        },
+        Forward::Dynamic { listen } => (listen, None),
+        Forward::Remote { .. } => return Ok(Vec::new()),
+    };
+    let started = match listen {
+        Endpoint::Tcp { host, port } => listen_tcp(host.as_deref(), *port, rules.gateway_ports)
+            .map(|listeners| {
+                listeners
+                    .into_iter()
+                    .map(|listener| {
+                        tokio::spawn(accept_tcp(listener, target.clone(), accepted.clone()))
+                    })
+                    .collect()
+            }),
+        Endpoint::Unix(path) => listen_unix(path, rules.unlink, rules.mask).map(|listener| {
+            vec![tokio::spawn(accept_unix(
+                listener,
+                target.clone(),
+                accepted.clone(),
+            ))]
+        }),
+    };
+    started.map_err(|err| format!("cannot listen on {}: {err}", show(listen)))
 }
 
 /// Container for the remote forwards (`-R`) of a connection, which the server listens for.

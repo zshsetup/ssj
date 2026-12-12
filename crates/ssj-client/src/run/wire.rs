@@ -186,6 +186,7 @@ pub(super) fn client_frame_name(frame: &ClientFrame) -> String {
         ClientFrame::InputEnd(offset) => format!("input end at {offset}"),
         ClientFrame::Stream(frame) => stream_frame_name(frame),
         ClientFrame::Listen { index, .. } => format!("listen for remote forward {index}"),
+        ClientFrame::Unlisten { index } => format!("stop listening for remote forward {index}"),
     }
 }
 

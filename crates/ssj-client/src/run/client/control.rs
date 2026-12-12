@@ -1,0 +1,161 @@
+//! What the session does for the clients of its master (see [`crate::master`]): the end of
+//! `-O exit`, and the remote forwards of `-O forward -R` and `-O cancel -R`, which the server
+//! makes beside those of the command line, with indices after theirs.
+
+use std::collections::HashMap;
+
+use ssj_proto::ClientFrame;
+use ssj_proto::stream::{ListenAt, MAX_LISTENERS, Target};
+use tokio::sync::oneshot;
+
+use super::{Client, Link, Pumped};
+use crate::master::Command;
+use crate::mux::Reply;
+use crate::run::Finished;
+use crate::vlog;
+
+/// Container for the remote forwards of the clients of the master.
+#[derive(Default)]
+pub(super) struct Added {
+    /// The forwards, by their index after those of the command line. A cancelled one is `None`,
+    /// since an index is not used again.
+    forwards: Vec<Option<(ListenAt, Target)>>,
+    /// The answers that wait for the server, by index: the id of the request, whether it asked
+    /// for any port, and where the answer goes.
+    waiting: HashMap<u32, (u32, bool, oneshot::Sender<Reply>)>,
+}
+
+impl Client {
+    /// The index of the first forward of the master.
+    fn first_added(&self) -> usize {
+        self.params.remote.forwards.len()
+    }
+
+    /// Returns the remote forward of `index`, of the command line or of the master.
+    pub(super) fn remote_target(&self, index: u32) -> Option<Target> {
+        let i = usize::try_from(index).ok()?;
+        match i.checked_sub(self.first_added()) {
+            None => self.params.remote.forwards.get(i).map(|(_, t)| t.clone()),
+            Some(added) => self
+                .added
+                .forwards
+                .get(added)?
+                .as_ref()
+                .map(|(_, t)| t.clone()),
+        }
+    }
+
+    /// Asks the server on a new link for the listeners of the forwards of the master as well.
+    pub(super) fn listen_again(&self, link: &Link) {
+        for (added, forward) in self.added.forwards.iter().enumerate() {
+            if let Some((at, _)) = forward {
+                let index = u32::try_from(self.first_added() + added).expect("below the limit");
+                let at = at.clone();
+                link.send(ClientFrame::Listen { index, at });
+            }
+        }
+    }
+
+    /// Carries out a request of a client of the master.
+    pub(super) fn on_command(&mut self, command: Command, link: &Link) -> Option<Pumped> {
+        match command {
+            Command::Terminate => {
+                vlog!(
+                    1,
+                    "the master was told to end (-O exit): ending the session"
+                );
+                link.send(ClientFrame::Hangup);
+                return Some(Pumped::Done(Finished::HungUp));
+            }
+            Command::OpenRemote {
+                id,
+                at,
+                target,
+                reply,
+            } => {
+                let known = self
+                    .params
+                    .remote
+                    .forwards
+                    .iter()
+                    .chain(self.added.forwards.iter().flatten());
+                // one that runs already is fine, as with `ssh`.
+                if known.into_iter().any(|(a, t)| *a == at && *t == target) {
+                    let _ = reply.send(Reply::Ok { id });
+                    return None;
+                }
+                let index = self.first_added() + self.added.forwards.len();
+                let Some(index) = u32::try_from(index).ok().filter(|i| *i < MAX_LISTENERS) else {
+                    let reason = "too many remote forwards".to_owned();
+                    let _ = reply.send(Reply::Failure { id, reason });
+                    return None;
+                };
+                let any_port = matches!(at, ListenAt::Tcp { port: 0, .. });
+                vlog!(1, "master: remote forward {index} at {at:?} to {target:?}");
+                self.added.forwards.push(Some((at.clone(), target)));
+                self.added.waiting.insert(index, (id, any_port, reply));
+                link.send(ClientFrame::Listen { index, at });
+            }
+            Command::CloseRemote {
+                id,
+                at,
+                target,
+                reply,
+            } => {
+                let found = self
+                    .added
+                    .forwards
+                    .iter()
+                    .position(|f| f.as_ref().is_some_and(|(a, t)| *a == at && *t == target));
+                let answer = match found {
+                    Some(added) => {
+                        self.added.forwards[added] = None;
+                        let index = u32::try_from(self.first_added() + added).expect("below");
+                        link.send(ClientFrame::Unlisten { index });
+                        Reply::Ok { id }
+                    }
+                    None => Reply::Failure {
+                        id,
+                        reason: "port forwarding not found".to_owned(),
+                    },
+                };
+                let _ = reply.send(answer);
+            }
+        }
+        None
+    }
+
+    /// Passes the answer of the server for a forward of the master to its client. Returns
+    /// whether the index was one of the master.
+    pub(super) fn answer_added(&mut self, index: u32, answer: Result<u16, &str>) -> bool {
+        let Some(added) = usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_sub(self.first_added()))
+        else {
+            return false;
+        };
+        let Some((id, any_port, reply)) = self.added.waiting.remove(&index) else {
+            // an answer on a later link, which nobody waits for.
+            return true;
+        };
+        let answer = match answer {
+            Ok(port) if any_port => Reply::RemotePort {
+                id,
+                port: port.into(),
+            },
+            Ok(_) => Reply::Ok { id },
+            Err(reason) => {
+                // a forward that does not listen is not asked for again.
+                if let Some(forward) = self.added.forwards.get_mut(added) {
+                    *forward = None;
+                }
+                Reply::Failure {
+                    id,
+                    reason: format!("remote port forwarding failed: {reason}"),
+                }
+            }
+        };
+        let _ = reply.send(answer);
+        true
+    }
+}

@@ -78,6 +78,7 @@ pub fn client_frames() -> Vec<ClientFrame> {
             index: 63,
             at: ListenAt::Unix("/tmp/app.sock".to_owned()),
         },
+        ClientFrame::Unlisten { index: 63 },
     ]
 }
 

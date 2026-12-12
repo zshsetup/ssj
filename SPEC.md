@@ -1325,6 +1325,30 @@ end the socket after the last byte, and a stream that failed stops both tasks.
   make the same connections with any program on the host. `forwarding = false` in `server.toml`
   turns them off, and the regress tests `cfgmatch` and `cfgmatchlisten`, which check them, fail.
 
+### Shared connections (`-M` and `-O`)
+
+An `ssj` master (`master`) listens on the `ControlPath` and speaks the protocol of the control
+socket of `ssh` (`PROTOCOL.mux` of OpenSSH, `mux`), so that the real `ssh` and `ssj`, which
+passes `-O` on to it, ask it unchanged. The protocol is version 4 without extensions, so
+`-O conninfo` is refused by `ssh` itself.
+
+- The socket is bound under a name of its own and linked to the path once it is ready, as `ssh`
+  does, so a socket at the path, of another master or a stale one, is never taken over
+  (`BindError::Exists`). It has mode 600, and goes with the master.
+- `check` answers with the process id, `stop` closes the socket and keeps the session, and `exit`
+  hangs up the session (`master::Command::Terminate`).
+- `forward` and `cancel` of a local or a dynamic forward listen in the master, beside the
+  listeners of the command line, and pass their connections to the same streams. One that runs
+  already is fine, as with `ssh`, and `cancel` removes the socket of a Unix listener.
+- `forward -R` goes to the session, which asks the server with an index after those of the
+  command line, answers with the port for one of port 0 (`MUX_S_REMOTE_PORT`), and asks again on
+  every link. `cancel -R` sends `ClientFrame::Unlisten`, the server closes the listener, and the
+  index is not used again.
+- A session or a forward of stdio through the master is refused (`MUX_S_FAILURE`): the
+  descriptors that follow the request come as one byte each, which the master reads and so drops
+  them, and `ssh` then makes a connection of its own. Until sessions through it work, `-M` and
+  `ControlMaster yes` run the real `ssh` (see the proposal for the steps).
+
 ### Surviving a server process restart (optional, later)
 
 By default the shell is a child of `ssj-server` and ends with it. Two optional backends keep it
