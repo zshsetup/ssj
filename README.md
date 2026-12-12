@@ -160,15 +160,16 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
-- `-Q` (what this `ssh` supports) and `-G` (the configuration of a host) make no connection:
-  the real `ssh` answers them, without the options of `ssj`.
+- `-Q` (what this `ssh` supports), `-G` (the configuration of a host), and `-s` (a subsystem
+  such as `sftp`, which `sftp`, `scp`, and sshfs use) go to the real `ssh`, without the options
+  of `ssj`. A transfer of `sftp` or `scp` therefore does not survive a lost connection.
 
 The others are an error that says what they are for. Run `ssh` for them:
 
 - port forwarding: `-L -R -D -g -W -w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
-- and `-N -f -s -Z`
+- and `-N -f -Z`
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |

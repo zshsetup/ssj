@@ -655,7 +655,7 @@ fn an_option_of_ssh_that_ssj_does_not_take_says_what_it_is_for() {
 }
 
 #[test]
-fn a_query_goes_to_the_real_ssh_without_the_options_of_ssj() {
+fn a_query_or_a_subsystem_goes_to_the_real_ssh_without_the_options_of_ssj() {
     use ssj_client::cli::Command;
     let words = |line: &[&str]| -> Vec<String> { line.iter().map(|w| (*w).to_owned()).collect() };
     for (line, passed) in [
@@ -673,6 +673,11 @@ fn a_query_goes_to_the_real_ssh_without_the_options_of_ssj() {
             vec!["-L", "1:a:2", "-G", "host"],
         ),
         (vec!["-vG", "host", "ls"], vec!["-vG", "host", "ls"]),
+        // the line of sftp: the subsystem is the business of sshd on the host.
+        (
+            vec!["-oForwardX11 no", "-l", "me", "-s", "--", "host", "sftp"],
+            vec!["-oForwardX11 no", "-l", "me", "-s", "--", "host", "sftp"],
+        ),
     ] {
         let parsed = args(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
         assert_eq!(parsed.command, Command::Ssh(words(&passed)), "{line:?}");

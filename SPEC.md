@@ -509,10 +509,12 @@ redraw.
   only (`Args::jump_options`), which is what `ssh -J` passes on to it. `-e none` is accepted, and
   any other escape character refused, since `ssj` has the detach key. `-n` reads nothing.
 - The options of `ssh` that `ssj` does not take (`cli::NOT_TAKEN`) are an error that names what
-  they are for and points to `ssh`: `-L -R -D -W -w -g -X -Y -N -f -M -O -s -Z`. A silent change
+  they are for and points to `ssh`: `-L -R -D -W -w -g -X -Y -N -f -M -O -Z`. A silent change
   of meaning would be worse than the error, for a program that stands in for `ssh`.
 - `-Q` and `-G` print what the `ssh` build supports and the configuration of a host, and make no
-  connection, so the real `ssh` answers them (`Command::Ssh`, `real_ssh::exec`): `ssj` replaces
+  connection, and the subsystem of `-s` (`sftp` for `sftp`, `scp`, and sshfs) is what sshd
+  chooses on the host, so the real `ssh` runs for them (`cli::PASSED_ON`, `Command::Ssh`,
+  `real_ssh::exec`); the proposal has a subsystem in a session for later. `ssj` replaces
   itself with it, passes the words without its own long options, and so gets the output and the
   exit code of `ssh`. An option that `ssj` refuses goes along in such a line, since `-G` only
   prints it (`ssh -G -L ...`). Scripts, and the regress tests of OpenSSH, ask `ssh -Q` before

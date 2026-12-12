@@ -23,9 +23,11 @@ Without a terminal the session passes every byte unchanged, keeps stdout and std
 passes on the end of the input, so \fBgit\fR, \fBrsync\fR, and pipes work. It still survives a lost
 connection, but only its own client can resume it, so \fBssjs attach\fR does not join it. Ctrl-C
 ends it, and so does a closed output (with exit code 141).
-.SH QUERIES
-\fB\-Q\fR and \fB\-G\fR make no connection, so the real \fBssh\fR answers them: \fBssj\fR runs it
-with the words of the line, without its own long options.
+.SH OPTIONS FOR THE REAL SSH
+\fB\-Q\fR and \fB\-G\fR make no connection, and the subsystem of \fB\-s\fR (\fBsftp\fR, which
+\fBsftp\fR, \fBscp\fR, and sshfs use) is chosen by sshd on the host, so the real \fBssh\fR runs
+for them: \fBssj\fR runs it with the words of the line, without its own long options. Such a
+transfer does not survive a lost connection.
 .SH NAMES
 The program reads the command line of \fBssh\fR when its name is \fBssj\fR or \fBssh\fR, and that of
 \fBssjs\fR(1) when its name is \fBssjs\fR or \fBssj-sessions\fR. When the first \fBssh\fR in the

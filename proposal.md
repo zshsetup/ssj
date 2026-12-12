@@ -264,6 +264,54 @@ nothing is lost. Installing the server stays explicit (`ssj install HOST`).
   change. Check which ssh invocations Zed actually makes (ControlMaster, `-N`,
   `-O`) before promising anything.
 
+### Subsystems: `-s`
+
+`-s` goes to the real `ssh` for now (`cli::PASSED_ON`), so `sftp`, `scp` (which speaks SFTP
+since OpenSSH 9.0), and sshfs work through `ssj` as `ssh`, but a transfer does not survive a
+lost connection. A subsystem in a session would give these transfers the resume that `ssj`
+exists for. sshd chooses what a subsystem runs (`Subsystem NAME COMMAND` in `sshd_config`),
+and `ssj-server` has to find the same.
+
+**Option A: a second `ssh -s localhost NAME` on the host.** `ssj-server` logs in to its own
+host and carries the bytes of that `ssh`. sshd decides everything, `internal-sftp` included. The
+costs rule it out as the default:
+
+- The second login needs a key that the host takes from itself: the forwarded agent works with
+  `-A`, a password or an `-i` key file does not.
+- The login comes from `127.0.0.1`, so `Match Address`, `AllowUsers user@net`, and `from=` in
+  `authorized_keys` judge it otherwise than the real one, either way.
+- sshd must listen on localhost at a known port, and each transfer is one more login in the logs,
+  for fail2ban and `MaxSessions`.
+
+**Option B: find on the host what sshd would run (preferred).** A user whom sshd allows only
+SFTP (`ForceCommand internal-sftp`, `ChrootDirectory`) cannot start `ssj-server` at all, since
+the forced command takes the place of it. Whoever runs `ssj-server` has a shell and could run
+`sftp-server` by hand, so running it for them passes no restriction by. What is left is to find
+the program:
+
+1. Read `Subsystem NAME COMMAND` from `/etc/ssh/sshd_config` and the files of its `Include`,
+   where they can be read (mode 644 on Debian, Ubuntu, and macOS, 600 on RHEL and Fedora). This
+   keeps the arguments of the admin, such as `-l INFO -f AUTHPRIV`. `Match` blocks are not
+   evaluated: `sshd -T -C user=...` would, but it needs root.
+1. For `internal-sftp`, or a config that cannot be read, run `sftp-server`, which is the code of
+   `internal-sftp` as a program, from the known places: `/usr/lib/openssh/sftp-server` (Debian,
+   Ubuntu), `/usr/libexec/openssh/sftp-server` (RHEL, Fedora), `/usr/libexec/sftp-server`
+   (macOS), and `/usr/lib/ssh/sftp-server` (Arch).
+1. Run it as sshd does, with the shell of the user and `-c`, in a session without a terminal
+   (protocol 4), so the records, `InputEnd`, and the exit code are those of a command.
+1. With nothing found (an unknown subsystem, or no `sftp-server`), the server answers that it
+   has no such subsystem, and the client falls back to the real `ssh -s`, as now.
+
+**Shape.** A field in `Hello::Start` (or a `--subsystem NAME` for the server) in place of the
+command; the client sends it for `-s`, with the first word of the command as the name, as `ssh`
+takes it. 0.4.0 is not out, so this needs no new version of the protocol. Tests: a fake
+`sftp-server` behind a config in a temporary directory, the fallback, and `sftp` and `scp`
+through `ssj` in the regress run (`sftp-uri`, `match-subsystem`; `forcecommand` stays a forced
+command).
+
+**Open.** Whether an SFTP transfer that resumes is worth more than one that sshd starts exactly:
+a `Subsystem` behind a `Match` that only `sshd -T` would see gives another program than sshd.
+
 ## 7. Forwarding: `-L`, `-R`, `-D`, `-W`, and UDP
 
 ### Use case

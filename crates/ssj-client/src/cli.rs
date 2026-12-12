@@ -77,7 +77,7 @@ pub enum Command {
     Edit,
     /// Make `ssh` a link to this program, or remove the link.
     Dropin { enable: bool, dir: Option<PathBuf> },
-    /// Run the real `ssh` with these words, for a query (`-Q`, `-G`) that makes no connection.
+    /// Run the real `ssh` with these words, for an option that it handles (`-Q`, `-G`, `-s`).
     Ssh(Vec<String>),
     /// Print the cached session names of a host, or of all hosts, for tab completion.
     Complete {
@@ -294,7 +294,7 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 }
 
 /// Options of `ssh` that `ssj` does not take, with what they are for.
-pub const NOT_TAKEN: [(char, &str); 14] = [
+pub const NOT_TAKEN: [(char, &str); 13] = [
     ('L', "port forwarding"),
     ('R', "port forwarding"),
     ('D', "port forwarding"),
@@ -307,7 +307,6 @@ pub const NOT_TAKEN: [(char, &str); 14] = [
     ('f', "going to the background"),
     ('M', "connection sharing"),
     ('O', "connection sharing"),
-    ('s', "subsystems"),
     ('Z', "listing the keys"),
 ];
 
@@ -328,16 +327,17 @@ struct Line {
     destination: Option<String>,
     /// The words of the command on the host.
     command: Vec<String>,
-    /// Whether `-Q` or `-G` asks the real `ssh`, which answers without a connection.
-    query: bool,
-    /// The words without the long options of `ssj`, which `ssh` does not know: what a query passes
-    /// on.
+    /// Whether an option of [`PASSED_ON`] makes the line one for the real `ssh`.
+    passed_on: bool,
+    /// The words without the long options of `ssj`, which `ssh` does not know: what goes to the
+    /// real `ssh`.
     ssh_words: Vec<String>,
 }
 
-/// The options of `ssh` that print something and make no connection, which the real `ssh`
-/// answers: `-Q` with what it takes (a query word), `-G` without a value.
-const QUERIES: [(char, bool); 2] = [('Q', true), ('G', false)];
+/// The options of `ssh` for which the real `ssh` runs in place of `ssj`, and whether each takes a
+/// value: the queries `-Q` (with a query word) and `-G`, which make no connection, and `-s`,
+/// whose subsystem sshd chooses on the host.
+const PASSED_ON: [(char, bool); 3] = [('Q', true), ('G', false), ('s', false)];
 
 /// Splits the words of `ssj` into the options, the destination, and the command, as `ssh` does:
 /// options may stand before and after the destination, and the command begins at the first word
@@ -348,10 +348,10 @@ fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String>
         options: Vec::new(),
         destination: None,
         command: Vec::new(),
-        query: false,
+        passed_on: false,
         ssh_words: Vec::new(),
     };
-    // an option that `ssj` refuses is an error unless a query makes the line one for `ssh`.
+    // an option that `ssj` refuses is an error unless the line is one for the real `ssh`.
     let mut refused: Option<String> = None;
     let mut i = 0;
     while i < words.len() {
@@ -394,15 +394,15 @@ fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String>
         let first = i - 1;
         let cluster: Vec<char> = word[1..].chars().collect();
         for (at, letter) in cluster.iter().enumerate() {
-            let query = QUERIES.iter().find(|(c, _)| c == letter);
-            if query.is_some() {
-                line.query = true;
+            let passed = PASSED_ON.iter().find(|(c, _)| c == letter);
+            if passed.is_some() {
+                line.passed_on = true;
             } else if let Some((_, what)) = NOT_TAKEN.iter().find(|(c, _)| c == letter) {
                 refused.get_or_insert_with(|| {
                     format!("-{letter} ({what}) is not supported; use ssh for it")
                 });
             }
-            let takes_value = match query {
+            let takes_value = match passed {
                 Some((_, takes_value)) => *takes_value,
                 None => command
                     .get_arguments()
@@ -430,7 +430,7 @@ fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String>
         line.ssh_words.extend_from_slice(&words[first..i]);
     }
     match refused {
-        Some(message) if !line.query => Err(message),
+        Some(message) if !line.passed_on => Err(message),
         _ => Ok(line),
     }
 }
@@ -444,11 +444,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         options,
         destination,
         command: remote,
-        query,
+        passed_on,
         ssh_words,
     } = split_line(&command, &words)?;
-    if query {
-        // the real `ssh` answers; of the options of `ssj` only the `ssh` command counts.
+    if passed_on {
+        // the real `ssh` runs; of the options of `ssj` only the `ssh` command counts.
         let mut args = Args::blank();
         if let Some(value) = options
             .iter()
