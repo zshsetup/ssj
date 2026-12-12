@@ -508,17 +508,22 @@ redraw.
   replaces the user and `-p` the port of the destination. A jump host gets `-F`, `-4`, and `-6`
   only (`Args::jump_options`), which is what `ssh -J` passes on to it. `-e none` is accepted, and
   any other escape character refused, since `ssj` has the detach key. `-n` reads nothing.
-- The options of `ssh` that `ssj` does not take (`cli::NOT_TAKEN`) are an error that names what
-  they are for and points to `ssh`: `-L -R -D -W -w -g -X -Y -N -f -M -O -Z`. A silent change
-  of meaning would be worse than the error, for a program that stands in for `ssh`.
-- `-Q` and `-G` print what the `ssh` build supports and the configuration of a host, and make no
-  connection, and the subsystem of `-s` (`sftp` for `sftp`, `scp`, and sshfs) is what sshd
-  chooses on the host, so the real `ssh` runs for them (`cli::PASSED_ON`, `Command::Ssh`,
-  `real_ssh::exec`); the proposal has a subsystem in a session for later. `ssj` replaces
-  itself with it, passes the words without its own long options, and so gets the output and the
-  exit code of `ssh`. An option that `ssj` refuses goes along in such a line, since `-G` only
-  prints it (`ssh -G -L ...`). Scripts, and the regress tests of OpenSSH, ask `ssh -Q` before
-  they connect.
+- For the other options of `ssh` the real `ssh` runs (`cli::PASSED_ON`, `Command::Ssh`,
+  `real_ssh::exec`): `ssj` replaces itself with it, passes the words without its own long
+  options, and so gets the output and the exit code of `ssh`. These are the queries `-Q` and
+  `-G`, which print what the `ssh` build supports and the configuration of a host and make no
+  connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
+  whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
+  that are not in `ssj` yet: `-L -R -D -W -w -g -X -Y -N -f -M -O -Z`. Such a connection does
+  not survive a lost network, but it does what `ssh` does, which a program that stands in for
+  `ssh` owes its callers. The value of `-L -R -D -W -w -O` is no destination. The proposal has
+  how `ssj` could take them over.
+- A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
+  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): `LocalForward`, `RemoteForward`, and
+  `DynamicForward` (which `ssh -G` leaves out under `ClearAllForwardings yes`), `ForwardX11 yes`,
+  `SessionType none` or `subsystem`, `ForkAfterAuthentication yes`, `Tunnel`, and
+  `RemoteCommand`. `ssh -G` answers while the login of `ssj` already runs, which is killed then.
+  `ssjs attach` has no line of `ssh` to pass on, and ignores these settings.
 - When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
   `PATH` that is not `ssj` (`real_ssh::find`), so a link `~/.local/bin/ssh` to `ssj` in front of
   the real one does not call itself. An `ssh` is `ssj` when it resolves to this program, or when

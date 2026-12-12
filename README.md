@@ -160,16 +160,21 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
-- `-Q` (what this `ssh` supports), `-G` (the configuration of a host), and `-s` (a subsystem
-  such as `sftp`, which `sftp`, `scp`, and sshfs use) go to the real `ssh`, without the options
-  of `ssj`. A transfer of `sftp` or `scp` therefore does not survive a lost connection.
 
-The others are an error that says what they are for. Run `ssh` for them:
+For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
+`ssj`, so such a connection does not survive a lost network:
 
+- `-Q` (what this `ssh` supports) and `-G` (the configuration of a host), which make no
+  connection
+- `-s`: a subsystem such as `sftp`, which `sftp`, `scp`, and sshfs use
 - port forwarding: `-L -R -D -g -W -w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
 - and `-N -f -Z`
+
+The same holds for a setting of the ssh config that `ssj` does not take yet: `LocalForward`,
+`RemoteForward`, `DynamicForward`, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`,
+`Tunnel`, and `RemoteCommand`. `ssjs attach` ignores them.
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
