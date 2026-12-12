@@ -2733,6 +2733,30 @@ fn forward_agent_of_ssh_forwards_the_agent_that_it_names() {
 }
 
 #[test]
+fn the_login_shows_the_banner_and_what_the_local_command_prints_as_ssh_does() {
+    // a banner on stderr, as ssh prints the one of sshd, and a line on stdout before the server
+    // answers, as from `LocalCommand`.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\nprintf 'Authorized use only\\n\\033[2Jno escape\\n' >&2\necho from-local-command\n{}",
+        FAKE_SSH.trim_start_matches("#!/bin/sh\n")
+    ));
+    let run = |extra: &[&str]| {
+        let mut words = extra.to_vec();
+        words.push("echo from-the-host");
+        raw_command(&ssh, &words)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout), "from-local-command\nfrom-the-host\n");
+    assert_eq!(text(&output.stderr), "Authorized use only\n?[2Jno escape\n");
+    // -q quiets the banner, as with ssh.
+    assert_eq!(text(&run(&["-q"]).stderr), "");
+}
+
+#[test]
 fn n_gives_the_command_an_empty_input() {
     // the input stays open, and only `-n` lets `wc` see an end.
     let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])

@@ -4,8 +4,8 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use ssj_proto::bootstrap::{
-    CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, Prestart, format_pin, format_start,
-    parse_connect, sanitize,
+    CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, PREFIX, Prestart, format_pin,
+    format_start, parse_connect, sanitize,
 };
 use ssj_proto::control::{Reply, parse_reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -257,11 +257,18 @@ fn interpret(remote: Remote) -> Result<Connect, StartError> {
     }
     match parse_connect(&remote.stdout) {
         Ok(Some(connect)) if remote.status.success() => Ok(connect),
-        _ => Err(StartError::Failed(format!(
-            "could not start the server ({}): {}",
-            remote.status,
-            remote.error_text()
-        ))),
+        _ => {
+            let text = remote.error_text();
+            let reason = if text.is_empty() {
+                String::new()
+            } else {
+                format!(": {text}")
+            };
+            Err(StartError::Failed(format!(
+                "could not start the server ({}){reason}",
+                remote.status
+            )))
+        }
     }
 }
 
@@ -310,7 +317,8 @@ pub async fn start_server(
     };
     let mut stdin = child.stdin.take().expect("piped");
     let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = Stderr::collect(&mut child);
+    // the first login shows what `ssh` shows at a login: the banner of the server and its warnings.
+    let mut stderr = Stderr::collect_shown(&mut child, !args.quiet);
 
     let read = timeout(BOOTSTRAP_TIMEOUT, async {
         // the remote side may stop reading early, which shows up in its error output.
@@ -339,6 +347,13 @@ pub async fn start_server(
                 "the server answered after {:?}: keeping the ssh open for a stream",
                 began.elapsed()
             );
+            // `ssh` wrote the banner before the server answered, so it is in the pipe: the reader,
+            // on this thread, gets a turn to take it before the text is hidden.
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            stderr.hide();
+            show_before_connect(&out);
             let after = out.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
             let held = Held::new(child, stdin, stdout, out[after..].to_vec(), stderr);
             Ok((connect, Some(held)))
@@ -361,9 +376,12 @@ pub async fn start_server(
                 }
             };
             vlog!(2, "ssh ended after {:?}: {status:?}", began.elapsed());
+            let shown = stderr.is_shown();
+            let kept = stderr.finished().await;
             interpret(Remote {
                 stdout: rest,
-                stderr: stderr.finished().await,
+                // what the user saw already is not said again.
+                stderr: if shown { Vec::new() } else { kept },
                 status,
             })
             .map(|connect| (connect, None))
@@ -372,6 +390,22 @@ pub async fn start_server(
             "the command on the host timed out".to_owned(),
         )),
     }
+}
+
+/// Writes what the host said before the connect line to stdout, as `ssh` shows it: the output of
+/// a `LocalCommand` of the ssh config, and of startup files of the shell on the host. Control
+/// characters become `?`, as in the error output.
+fn show_before_connect(out: &[u8]) {
+    let start = if out.starts_with(PREFIX.as_bytes()) {
+        0
+    } else {
+        let marker = [b"\n", PREFIX.as_bytes()].concat();
+        match out.windows(marker.len()).position(|w| w == marker) {
+            Some(at) => at + 1,
+            None => return,
+        }
+    };
+    crate::tunnel::show(std::io::stdout().lock(), &out[..start]);
 }
 
 #[cfg(test)]

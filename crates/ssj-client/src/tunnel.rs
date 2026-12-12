@@ -2,6 +2,7 @@
 //! TLS, both through `ssh -W`, and the stdin and stdout of `ssj-server --stdio`.
 
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -187,18 +188,50 @@ async fn ask_ssh_config(args: &Args, destination: &str, options: &[String]) -> O
 }
 
 /// Collects the error output of a process in the background, so that its pipe never fills up and
-/// the text is there when the process fails.
-pub(crate) struct Stderr(Arc<Mutex<Vec<u8>>>, Option<tokio::task::JoinHandle<()>>);
+/// the text is there when the process fails. While `shown` is set, the text also goes to the
+/// error output of `ssj`.
+pub(crate) struct Stderr(
+    Arc<Mutex<Vec<u8>>>,
+    Option<tokio::task::JoinHandle<()>>,
+    Arc<AtomicBool>,
+);
 
 impl Stderr {
     pub(crate) fn collect(child: &mut Child) -> Self {
+        Self::collect_shown(child, false)
+    }
+
+    /// Like [`Stderr::collect`], and passes the text on until [`Stderr::hide`]: the banner of
+    /// the server and the warnings of `ssh` at the login, which `ssh` shows as well.
+    pub(crate) fn collect_shown(child: &mut Child, shown: bool) -> Self {
         let kept = Arc::new(Mutex::new(Vec::new()));
+        let shown = Arc::new(AtomicBool::new(shown));
         let mut reader = None;
         if let Some(mut stderr) = child.stderr.take() {
-            let kept = kept.clone();
+            let (kept, shown) = (kept.clone(), shown.clone());
             reader = Some(tokio::spawn(async move {
                 let mut chunk = [0u8; 512];
-                while let Ok(n) = stderr.read(&mut chunk).await {
+                // the text goes on in whole lines, which can be made safe for a terminal.
+                let mut line = Vec::new();
+                loop {
+                    let n = match stderr.read(&mut chunk).await {
+                        Ok(0) | Err(_) => 0,
+                        Ok(n) => n,
+                    };
+                    if shown.load(Ordering::Relaxed) {
+                        line.extend_from_slice(&chunk[..n]);
+                        let end = if n == 0 {
+                            line.len()
+                        } else {
+                            line.iter()
+                                .rposition(|b| *b == b'\n')
+                                .map_or(0, |at| at + 1)
+                        };
+                        show(std::io::stderr(), &line[..end]);
+                        line.drain(..end);
+                    } else {
+                        line.clear();
+                    }
                     if n == 0 {
                         break;
                     }
@@ -208,7 +241,17 @@ impl Stderr {
                 }
             }));
         }
-        Self(kept, reader)
+        Self(kept, reader, shown)
+    }
+
+    /// Stops passing the text on: what `ssh` says once the session runs would draw over it.
+    pub(crate) fn hide(&self) {
+        self.2.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the text goes to the error output of `ssj`, so that a message need not repeat it.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.2.load(Ordering::Relaxed)
     }
 
     /// What was kept, once the process has closed its error output (a moment at most).
@@ -227,6 +270,27 @@ impl Stderr {
             .trim()
             .to_owned()
     }
+}
+
+/// Writes text from the host to a terminal, as `ssh` writes a banner: every control character
+/// but the tab and the end of a line becomes `?`, so that no escape sequence of the host reaches
+/// the screen.
+pub(crate) fn show(mut out: impl std::io::Write, text: &[u8]) {
+    if text.is_empty() {
+        return;
+    }
+    let safe: String = String::from_utf8_lossy(text)
+        .chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let _ = out.write_all(safe.as_bytes());
+    let _ = out.flush();
 }
 
 /// What an `ssh` process shows when it fails, or the reason given.

@@ -1577,8 +1577,16 @@ Bootstrap (client):
   starts with `-` is rejected, to prevent option injection such as `-oProxyCommand`.
 - `ssh` runs without a terminal, so output is not altered and stdin is not echoed.
 - The client accepts exactly one line with a fixed prefix, `SSJ CONNECT <id> <udp:PORT|none> none <fingerprint> [new] [name=NAME] [socket=PATH]`, of
-  bounded length, and ignores other output such as banners and `.bashrc` noise. Remote text is
-  never printed to the terminal unfiltered, because it could contain escape sequences.
+  bounded length, and ignores other output for the protocol. Remote text is never printed to the
+  terminal unfiltered, because it could contain escape sequences.
+- What the first login prints is shown as `ssh` shows it, filtered: the error output of `ssh`
+  (the `Banner` of sshd, warnings about host keys) goes to the error output of `ssj` while the
+  server starts, unless `-q`, and the text on stdout before the connect line (the output of a
+  `LocalCommand`, and of startup files of the shell on the host) goes to the output of `ssj`.
+  Both go on in whole lines, with every control character but the tab and the end of a line
+  replaced by `?`, as OpenSSH filters a banner. Once the server has answered, the error output of
+  that `ssh` is only kept for messages, since it would draw over the session, and the logins of a
+  reconnect show nothing. A failed login does not repeat in its message what was shown.
 - The server reads the client fingerprint from stdin with a length limit and a timeout.
 - The status line of the client (such as "reconnecting") is drawn by the client itself and never
   contains text from the server.
