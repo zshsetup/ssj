@@ -1529,6 +1529,10 @@ and the server runs what sshd would run (`subsystem::find`), with the shell of t
   `NO_SUBSYSTEM_EXIT_CODE` (68), before a session and without a word, and the client runs the
   real `ssh` with the line (`StartError::NoSubsystem`), which asks sshd. A second login can ask
   for a password again.
+- So does a login that worked and did not start the server (`ssh` ends with another code than
+  255): a host that allows only SFTP runs its forced command (`ForceCommand internal-sftp`) in
+  place of `ssj-server`, and sshd knows the subsystem. The regress test `sftp-uri` is such a
+  host.
 
 #### Going to the background (`-f`)
 

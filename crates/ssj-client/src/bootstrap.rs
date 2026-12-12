@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ssj_proto::bootstrap::{
     CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, NO_SUBSYSTEM_EXIT_CODE, PREFIX, Prestart,
-    format_pin, format_start, parse_connect, sanitize,
+    Program, format_pin, format_start, parse_connect, sanitize,
 };
 use ssj_proto::control::{Reply, parse_reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -234,7 +234,8 @@ pub enum StartError {
     Missing,
     /// Several sessions have no client and the caller asked to choose among them.
     Choose(Vec<ssj_proto::control::SessionInfo>),
-    /// The server does not find the subsystem of `-s`, which sshd may know.
+    /// The server does not find the subsystem of `-s`, or the login ran something else than the
+    /// server for it: sshd may know the subsystem.
     NoSubsystem,
     Failed(String),
 }
@@ -384,13 +385,24 @@ pub async fn start_server(
             vlog!(2, "ssh ended after {:?}: {status:?}", began.elapsed());
             let shown = stderr.is_shown();
             let kept = stderr.finished().await;
-            interpret(Remote {
+            let subsystem =
+                prestart.is_some_and(|p| matches!(p.launch.program, Program::Subsystem(_)));
+            match interpret(Remote {
                 stdout: rest,
                 // what the user saw already is not said again.
                 stderr: if shown { Vec::new() } else { kept },
                 status,
-            })
-            .map(|connect| (connect, None))
+            }) {
+                Ok(connect) => Ok((connect, None)),
+                // the login worked (`ssh` ends with 255 on an error of its own), and something
+                // else ran than the server: the forced command of a host that allows only SFTP
+                // (`ForceCommand internal-sftp`). sshd knows the subsystem then.
+                Err(StartError::Failed(message)) if subsystem && status.code() != Some(255) => {
+                    vlog!(1, "the login did not start the server ({message})");
+                    Err(StartError::NoSubsystem)
+                }
+                Err(error) => Err(error),
+            }
         }
         Err(_) => Err(StartError::Failed(
             "the command on the host timed out".to_owned(),

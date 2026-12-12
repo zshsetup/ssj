@@ -3586,10 +3586,26 @@ fn a_subsystem_runs_what_the_config_of_sshd_names_and_passes_every_byte() {
 
 #[test]
 fn a_subsystem_that_the_server_does_not_find_goes_to_the_real_ssh() {
+    let output = ask_sshd_for("nosuch", "");
+    // what the real `ssh` says is all that shows.
+    assert_eq!(text(&output.stderr), "");
+}
+
+// a host that allows only SFTP runs its forced command in place of the server.
+#[test]
+fn a_subsystem_of_a_host_with_a_forced_command_goes_to_the_real_ssh() {
+    let forced = "case \" $* \" in *ssj-server*) read line; echo 'not sftp' >&2; exit 1 ;; esac";
+    ask_sshd_for("copy", forced);
+}
+
+/// Runs `ssj -s NAME` with a server that knows only the subsystem `copy`, through an `ssh` that
+/// runs `forced` first, and checks that the real `ssh` got the line.
+fn ask_sshd_for(name: &str, forced: &str) -> Output {
     let inner = fake_ssh(FORWARD_SSH);
     // the real `ssh` gets the line without the options of `ssj`, and asks sshd.
     let ssh = fake_ssh(&format!(
         "#!/bin/sh\n\
+{forced}\n\
 case \" $* \" in *' -G '*|*ssj-server*) exec {} \"$@\" ;; esac\n\
 echo \"sshd asked: $*\"\n\
 exit 7\n",
@@ -3597,7 +3613,7 @@ exit 7\n",
     ));
     let server = sshd_config_with("Subsystem copy /bin/cat\n");
     let mut words: Vec<&str> = server.iter().map(String::as_str).collect();
-    words.extend(["-s", "nosuch"]);
+    words.extend(["-s", name]);
     let output = raw_command(&ssh, &words)
         .spawn_locked()
         .unwrap()
@@ -3606,10 +3622,9 @@ exit 7\n",
     assert_eq!(output.status.code(), Some(7), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        "sshd asked: user@localhost -s nosuch\n"
+        format!("sshd asked: user@localhost -s {name}\n")
     );
-    // what the real `ssh` says is all that shows.
-    assert_eq!(text(&output.stderr), "");
+    output
 }
 
 #[test]
