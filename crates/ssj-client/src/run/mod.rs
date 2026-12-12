@@ -227,12 +227,21 @@ async fn session(mut args: Args) -> u8 {
         args.server_args
             .extend(["--compress".to_owned(), ssj_net::word(choice)]);
     }
-    // a command whose input is not a terminal has no terminal on the host either, as with `ssh`.
-    if args.remote_command.is_some()
-        && !args.tty
-        && !std::io::IsTerminal::is_terminal(&std::io::stdin())
+    if args.ssh_command == ["ssh"]
+        && let Some(real) = crate::real_ssh::find()
     {
-        args.raw = true;
+        // `ssj` named `ssh` comes first in `PATH`, and would run itself.
+        vlog!(2, "ssh is this program: using {}", real.display());
+        args.ssh_command = vec![real.to_string_lossy().into_owned()];
+    }
+    if args.command == Command::Connect {
+        let input_terminal =
+            !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
+        let (terminal, warning) = wants_terminal(&args, input_terminal);
+        if let Some(warning) = warning {
+            say(&args, warning);
+        }
+        args.raw = !terminal;
     }
     if args.raw {
         args.server_args.push("--raw".to_owned());
@@ -289,6 +298,28 @@ async fn session(mut args: Args) -> u8 {
                 1
             }
         },
+    }
+}
+
+/// Whether a new session gets a terminal on the host, by the rules of `ssh`: a shell does when
+/// the input is a terminal, a command only with `-t`, anything with `-tt`, and nothing with `-T`.
+/// The second value is the warning of `ssh` when `-t` is given without a terminal.
+fn wants_terminal(args: &Args, input_terminal: bool) -> (bool, Option<&'static str>) {
+    if args.no_tty {
+        return (false, None);
+    }
+    if args.tty >= 2 {
+        return (true, None);
+    }
+    let asked = args.tty == 1 || args.remote_command.is_none();
+    match (asked, input_terminal) {
+        (true, true) => (true, None),
+        (false, _) => (false, None),
+        (true, false) if args.tty == 1 => (
+            false,
+            Some("ssj: no terminal on the host, because stdin is not a terminal (-tt forces one)"),
+        ),
+        (true, false) => (false, None),
     }
 }
 

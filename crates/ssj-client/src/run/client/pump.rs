@@ -274,7 +274,7 @@ impl Client {
             }
             ServerFrame::Gap(skipped) => self.on_gap(skipped, link).await?,
             ServerFrame::Detached => {
-                vlog!(1, "`ssj detach` was run for this session: leaving it");
+                vlog!(1, "`ssjs detach` was run for this session: leaving it");
                 return Ok(Some(Pumped::Done(Finished::Detached)));
             }
             ServerFrame::Exit(status) => {

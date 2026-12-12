@@ -42,16 +42,18 @@ What is in the archive and where each file goes:
 ```text
 ssj-VERSION-TARGET/
 ├── ssj                        # the client: a directory on your PATH, e.g. ~/.local/bin/
-├── ssj.1                      # man page: a man1 directory, e.g. ~/.local/share/man/man1/
+├── ssjs -> ssj                # the commands for the sessions: next to ssj
+├── ssj-sessions -> ssj        # the same, under a longer name
+├── ssj.1, ssjs.1              # man pages: a man1 directory, e.g. ~/.local/share/man/man1/
 ├── completions/
-│   ├── ssj.bash               # Bash: `source` it from ~/.bashrc
-│   ├── _ssj                   # Zsh: a directory in your fpath
-│   └── ssj.fish               # Fish: ~/.config/fish/completions/
+│   ├── ssj.bash, ssjs.bash    # Bash: `source` them from ~/.bashrc
+│   ├── _ssj, _ssjs            # Zsh: a directory in your fpath
+│   └── ssj.fish, ssjs.fish    # Fish: ~/.config/fish/completions/
 ├── README.md
 └── LICENSE
 ```
 
-Session ids and names are completed from a list that `ssj list` keeps in
+Session ids and names are completed from a list that `ssjs list` keeps in
 `$XDG_CACHE_HOME/ssj/sessions/`. It is refreshed in the background without prompts, and a
 session that was never listed on a host is not offered.
 
@@ -62,13 +64,14 @@ cargo install --path crates/ssj-client
 cargo install --path crates/ssj-server
 ```
 
-`cargo run -p ssj-assets -- DIR` writes the man page and the completions of a source build to
-`DIR`, in the layout of the release archive.
+`cargo install` makes no links: `ln -s ssj ~/.cargo/bin/ssjs` gives the commands for the
+sessions. `cargo run -p ssj-assets -- DIR` writes the man pages and the completions of a source
+build to `DIR`, in the layout of the release archive.
 
 ### The server on the host
 
 ```shell
-ssj install user@host
+ssjs install user@host
 ```
 
 With a jump host in front of `user@host`, the relay needs the server there as well, and the command
@@ -85,7 +88,7 @@ client's version and says which version it replaced. Sessions that run keep thei
 until they end, and new ones use the new file. `--install` only fills in a missing file and never
 replaces one.
 
-Where `ssj install` takes the file from:
+Where `ssjs install` takes the file from:
 
 - By default, a download of the file for the host from the release of the same version, over
   HTTPS. `--download-url` names another place.
@@ -104,7 +107,7 @@ Safety of the transfer:
 
 ### Installing on first use
 
-When the server is missing, `ssj connect user@host` offers to install it, as set by `auto_install` in
+When the server is missing, `ssj user@host` offers to install it, as set by `auto_install` in
 `$XDG_CONFIG_HOME/ssj/client.toml`:
 
 | `auto_install` | Behavior |
@@ -114,32 +117,64 @@ When the server is missing, `ssj connect user@host` offers to install it, as set
 | `never` | Never installs. |
 
 - `--install` and `--no-install` override the setting for one run.
-- `ssj attach`, `ssj list`, `ssj kill`, and `ssj detach` never install anything.
+- `ssjs attach`, `ssjs list`, `ssjs kill`, and `ssjs detach` never install anything.
 
 ## Usage
 
-### Commands
+One program has two command lines, chosen by the name it is run under:
+
+- `ssj` (or `ssh`) takes the command line of `ssh`: `ssj user@host`, `ssj -p 2222 host make`.
+- `ssjs` (or `ssj-sessions`) has the commands for the sessions of a host: `ssjs list host`.
+
+### `ssj`
 
 | Command | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
-| `ssj connect user@host` | Starts a session. |
-| `ssj connect --name work user@host` | Joins the session `work`, or starts it. |
-| `ssj attach user@host [ID]` | Joins a running session, for example after a restart. `ID` is an id or a name. |
-| `ssj list user@host` | Lists sessions with state, age, and name, under a header on a terminal. `--json` prints JSON. |
-| `ssj kill [-f] user@host [ID...]` | Ends one or more sessions. `ID` is an id or a name. Without an `ID` the only session is ended after a question (`-f` skips it), and several sessions get a menu. |
-| `ssj detach user@host [ID...]` | Makes the clients leave; the sessions keep running. |
-| `ssj connect user@host make -j8` | Runs a command in a session that survives jumps (see below). Every word after the host belongs to the command, options included, as with `ssh`; `--` before the command is accepted but not needed. |
-| `ssj install user@host` | Puts the server file on the host, and on the first jump host when the relay would run there (downloads it, or uploads `--server-binary`; `--relay none` skips the jump host). |
-| `ssj edit` | Edits `client.toml` in `$EDITOR`. |
-| `ssj edit user@host` | Edits `server.toml` on the host in `$EDITOR`. |
+| `ssj user@host` | Starts a session with a shell. |
+| `ssj --name work user@host` | Joins the session `work`, or starts it. |
+| `ssj user@host make -j8` | Runs a command in a session that survives jumps (see "Running a command"). |
+
+Options may stand before or after the host, up to the first word of the command, as with `ssh`:
+`ssj host -p 2222 ls -l` runs `ls -l` on port 2222.
+
+### `ssjs`
+
+| Command | What it does |
+| ---------------------------------------- | ---------------------------------------------------------------- |
+| `ssjs attach user@host [ID]` | Joins a running session, for example after a restart. `ID` is an id or a name. |
+| `ssjs list user@host` | Lists sessions with state, age, and name, under a header on a terminal. `--json` prints JSON. |
+| `ssjs kill [-f] user@host [ID...]` | Ends one or more sessions. `ID` is an id or a name. Without an `ID` the only session is ended after a question (`-f` skips it), and several sessions get a menu. |
+| `ssjs detach user@host [ID...]` | Makes the clients leave; the sessions keep running. |
+| `ssjs install user@host` | Puts the server file on the host, and on the first jump host when the relay would run there (downloads it, or uploads `--server-binary`; `--relay none` skips the jump host). |
+| `ssjs edit` | Edits `client.toml` in `$EDITOR`. |
+| `ssjs edit user@host` | Edits `server.toml` on the host in `$EDITOR`. |
+
+A command takes its options before or after the host (`ssjs list host --json`), and only those
+that it reads (`ssjs kill --help`).
 
 ### Options
 
-The options of a command follow its word: `ssj connect -A user@host`, `ssj list user@host --json`.
+Of the options of `ssh`, `ssj` takes these and passes them on:
+
+- `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
+  host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
+- `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
+
+The others are an error that says what they are for. Run `ssh` for them:
+
+- port forwarding: `-L -R -D -g -W -w`
+- X11 forwarding: `-X -Y`
+- connection sharing: `-M -O`
+- and `-N -f -s -G -Q -Z`
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
-| `user@host:2222`, `ssh://user@host:2222` | Port of the ssh server. |
+| `user@host:2222`, `ssh://user@host:2222` | Port of the ssh server, as `-p 2222`. |
+| `-t`, `-tt`, `-T` | A terminal on the host (see "Running a command"). |
+| `-n` | Reads nothing from stdin. |
+| `-A`, `-a` | Agent forwarding, or none. |
+| `-v`, `-vv`, `-vvv`, `--log-file FILE` | Debug output. |
+| `-q`, `--quiet` | No lines about connecting, disconnecting, and detaching. |
 | `--transport auto\|udp\|stdio` | `auto` is the default; `stdio` is the `ssh` channel. |
 | `--relay none\|auto\|first` | UDP to the first jump host, which passes it on over `ssh`; `auto` is the default. |
 | `--ssh-command 'ssh -J jump'` | Replaces `ssh`. |
@@ -148,12 +183,24 @@ The options of a command follow its word: `ssj connect -A user@host`, `ssj list 
 | `--port-range 62000:62100` | UDP ports the server may use. |
 | `--install`, `--no-install` | Install the missing server, or never. |
 | `--auto-attach` | Join the only session without a client, or choose from a menu. |
-| `-A` | Agent forwarding. |
 | `--local-echo auto`, `--compress auto` | See "Local echo" and "Compression". |
-| `-v`, `-vv`, `-vvv`, `--log-file FILE` | Debug output. |
-| `-q`, `--quiet` | No lines about connecting, disconnecting, and detaching. |
 
-Run `ssj connect --help` (or the help of another command) or `man ssj` for the full list.
+Run `ssj --help`, `ssjs --help`, `man ssj`, or `man ssjs` for the full lists.
+
+### In place of `ssh`
+
+A link named `ssh` in front of the real one in your `PATH` makes every `ssh` command a session
+that survives jumps, including the ones that `git` and `rsync` run:
+
+```shell
+ln -s "$(command -v ssj)" ~/.local/bin/ssh
+```
+
+- `ssj` runs the real `ssh` for its own connection: the next `ssh` in the `PATH` after itself.
+- An option of `ssh` that `ssj` does not take is an error, never a silent change of meaning.
+- `ssh host` and `ssh -tt host cmd` get a terminal; `ssh host cmd` and `git` get none, so every
+  byte passes unchanged (see "Running a command").
+- Remove the link to go back to plain `ssh`.
 
 ## Sessions
 
@@ -162,7 +209,7 @@ Run `ssj connect --help` (or the help of another command) or `man ssj` for the f
 Without the message of the day of a login, nothing else says when a session begins. On a terminal
 `ssj` prints `[started session work (ID) on user@host]` first (`attached to session` when
 the session ran already; the name is left out when the session has none), `[disconnected from user@host]`
-when the shell ends, and `[detached from session; it keeps running: ssj attach user@host]` when you
+when the shell ends, and `[detached from session; it keeps running: ssjs attach user@host]` when you
 leave on purpose. `-q` turns these lines off.
 
 Ending a session stops the shell. Leaving it keeps the shell running.
@@ -170,9 +217,9 @@ Ending a session stops the shell. Leaving it keeps the shell running.
 | Action | Effect |
 | ------------------------------------------- | ------------------------------------------------------------------- |
 | `exit`, Ctrl-D on an empty line | Ends the session. `ssj` exits with the shell code. |
-| `ssj kill [-f] user@host [ID...]` | Ends the sessions from another terminal. |
+| `ssjs kill [-f] user@host [ID...]` | Ends the sessions from another terminal. |
 | The detach key (`ctrl-\` by default), anywhere | Detaches on purpose, also in the middle of a line or a program. The shell keeps running. |
-| `ssj detach user@host [ID...]` | The same, from another terminal, for the clients of those sessions. |
+| `ssjs detach user@host [ID...]` | The same, from another terminal, for the clients of those sessions. |
 | Closing the terminal, `SIGHUP`, `SIGTERM` | Ends the session, as with `ssh`. `ssj` exits with 129. Inside an `ssh` session it detaches instead. |
 | `kill -9` of `ssj`, a lost connection | Leaves it. The shell keeps running. |
 
@@ -184,36 +231,36 @@ program. The program does not receive the key.
 - Set another with `--detach-key ctrl-]`, or `detach_key = "ctrl-]"` in `client.toml`.
 - Allowed keys: `ctrl-A` to `ctrl-Z`, `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_`, or `none`, which
   turns it off. Tab and Enter are refused.
-- From another terminal, `ssj detach user@host [ID...]` makes the connected clients leave and
-  prints that it did. The shell keeps running, and `ssj attach` brings you back.
+- From another terminal, `ssjs detach user@host [ID...]` makes the connected clients leave and
+  prints that it did. The shell keeps running, and `ssjs attach` brings you back.
 
 ### Inside an `ssh` session
 
 When the connection of an `ssh` session ends, the terminal of `ssj` is closed.
 
 - Inside an `ssh` session (`SSH_TTY` is set) this leaves the session running, since the end of
-  the connection is more likely a loss than a wish. The next `ssj attach` brings you back.
+  the connection is more likely a loss than a wish. The next `ssjs attach` brings you back.
 
 ### Choosing a session
 
 When you leave out the id and several sessions fit, `ssj` asks on a terminal instead of guessing
 or failing.
 
-- `ssj attach`, `ssj kill`, and `ssj detach` show the sessions of the host (youngest first) as a
+- `ssjs attach`, `ssjs kill`, and `ssjs detach` show the sessions of the host (youngest first) as a
   menu.
-- `ssj connect --auto-attach` shows those without a client, with a last line that starts a new one.
+- `ssj --auto-attach` shows those without a client, with a last line that starts a new one.
 - Keys: arrow keys or `j` and `k`, Enter to choose, `q` or Esc to cancel. Ctrl-C ends `ssj`.
 - Without a terminal nothing is asked: `--auto-attach` starts a session as before, and the other
   commands name the sessions in their error.
-- `ssj kill` without an id asks `End the session ...? [Y/n]` when only one session runs (Enter is yes,
-  and `-f` does not ask). With several sessions the menu is the question. Without a terminal and
-  without `-f` it refuses to end a session that you did not name.
+- `ssjs kill` without an id asks `End the session ...? [Y/n]` when only one session runs (Enter is
+  yes, and `-f` does not ask). With several sessions the menu is the question. Without a terminal
+  and without `-f` it refuses to end a session that you did not name.
 - An id or a name is exact. A session has one name, and `--name` joins the session of that name
   instead of making another, but a name can be the id of a different session. A selector that fits
   two sessions is never guessed: a terminal gets the menu of the two, and a script gets an error
   that names both ids.
 
-Joining a session with `ssj attach` redraws the screen of the program in it, since the new client
+Joining a session with `ssjs attach` redraws the screen of the program in it, since the new client
 has no history: the shell shows its prompt again, and a full-screen program draws itself.
 
 ### Timeouts and detached sessions
@@ -221,34 +268,46 @@ has no history: the shell shows its prompt again, and a full-screen program draw
 | Situation | What happens |
 | ------------------------------------------- | ---------------------------------------------------------------- |
 | `exit`, Ctrl+D, closed window, `kill ssj` | The session and its shell end, as with `ssh`. |
-| The detach key | The shell runs until you attach again or end it with `ssj kill`. There is no timeout. The server closes its UDP port, so a detached session listens on nothing; attaching goes through `ssh` and opens a new port. |
+| The detach key | The shell runs until you attach again or end it with `ssjs kill`. There is no timeout. The server closes its UDP port, so a detached session listens on nothing; attaching goes through `ssh` and opens a new port. |
 | Lost connection (network change, sleeping laptop, `SIGKILL`) | The server waits for the client and ends the session after `detached_timeout` (off by default, in `server.toml`). |
 
-- `ssj list user@host` shows every session with its state and age.
+- `ssjs list user@host` shows every session with its state and age.
 - `max_detached` in `server.toml` sets an upper limit that also applies to deliberate detaches.
 
 ### Running a command
 
-`ssj connect user@host COMMAND...` runs the command in the session instead of the shell, as
+`ssj user@host COMMAND...` runs the command in the session instead of the shell, as
 `ssh user@host COMMAND` does, and ends with its exit code.
 
 - The shell of the host runs it (`$SHELL -c 'COMMAND'`, not a login shell, as with `ssh`), so pipes,
   `&&`, and `cd` work.
 - A long `make` or a `tail -f` survives a network change or a closed laptop like any other
-  session. You can join it from another terminal (it has a name in `ssj list`).
-- As with `ssh`, everything after the host belongs to the command, options included:
-  `ssj connect host ls -l`, `ssj connect host make -j4`. Options of `ssj` go before the host
-  (`ssj connect --local-echo auto host make -j4`). A `--` after the host is optional.
-- The other commands (`list`, `attach`, `kill`, `detach`, `install`, `edit`) take their options
-  before or after the host: `ssj list host --json`. A command takes only the options that it
-  reads (`ssj kill --help`, and the man page lists them); a setting for every connection, such as
-  `--send-env`, belongs in `client.toml` (`ssj edit`).
-- The command has a terminal, as with `ssh -t`: its output has carriage returns, and a program
-  can ask for the terminal size. Standard input goes to it as typed.
+  session.
 - `--name` and `--auto-attach` are refused with a command, since a session that runs already
   would not run it.
-- Every line starts with a command, so a host may have any name: `ssj connect list` connects to
-  the host `list`.
+
+A terminal on the host follows the rules of `ssh`:
+
+| Command line | Terminal on the host |
+| -------------------------------- | ------------------------------------------------------------ |
+| `ssj host` | Yes, when stdin is a terminal. |
+| `ssj host COMMAND` | No. |
+| `ssj -t host COMMAND` | Yes, when stdin is a terminal; otherwise a warning and none. |
+| `ssj -tt host COMMAND` | Yes. |
+| `ssj -T host` | No. |
+
+A session with a terminal is joined with `ssjs attach` and has a name in `ssjs list`; its output
+has carriage returns, and a program can ask for the terminal size.
+
+A session without a terminal suits programs and pipes, such as `git`, `rsync`, and
+`ssj host tar c dir | tar x`:
+
+- Every byte passes unchanged, and stdout and stderr stay apart.
+- The end of the input reaches the command, so `ssj host wc -l < file` ends.
+- It survives a lost connection, and the client that started it resumes it. Nothing else joins
+  it, so `ssjs attach` does not offer it.
+- Output is never dropped: a slow client holds the command up instead.
+- Ctrl-C ends it, and so does a closed output (`ssj host yes | head -1` exits with 141).
 
 ## Connection
 
@@ -263,7 +322,7 @@ has no history: the shell shows its prompt again, and a full-screen program draw
   answer to a ping or to what you typed) gets spares: `ssj` opens new connections beside it, up to
   six at once, and moves to the first that works. On a train this brings the session back in a
   few seconds, where `ssh` can need half a minute. The server must be installed from the same
-  release (`ssj install`).
+  release (`ssjs install`).
 - `ssj` notices when the network changes or the machine wakes from sleep (through the network
   state of macOS or netlink on Linux, and a clock check everywhere) and moves to the new path at
   once instead of waiting for a timeout.
@@ -349,7 +408,7 @@ A job keeps running while no client is connected.
 
 ### Agent forwarding
 
-`ssj connect -A host` (or `forward_agent = true` in `client.toml`) lets programs on the host, such as
+`ssj -A host` (or `forward_agent = true` in `client.toml`) lets programs on the host, such as
 `git` or a second `ssh`, use the ssh agent of your machine.
 
 - Without an agent on your machine (`SSH_AUTH_SOCK` is not set), `ssj` prints a warning and
@@ -393,7 +452,7 @@ output (zstd) while the link is the limit.
 
 ### Debug output
 
-`ssj connect -v host` tells the steps, as `ssh -v` does, each with the time since the start.
+`ssj -v host` tells the steps, as `ssh -v` does, each with the time since the start.
 
 | Level | What it shows |
 | ------ | ------------------------------------------------------------------------------ |
@@ -426,7 +485,7 @@ ssh_command = "ssh -J jump"           # replaces ssh
 send_env = []                         # more variables to send, besides TERM and the SendEnv of ssh
 transport = "auto"                    # "auto", "udp", or "stdio"
 relay = "auto"                        # "none", "auto", or "first": UDP to the first jump host
-auto_attach = false                   # `ssj connect host` joins the only session without a client
+auto_attach = false                   # `ssj host` joins the only session without a client
 local_echo = "off"                    # "off" or "auto": show typed characters at once
 compress = "off"                      # "off" or "auto": compress while the link is the limit
 congestion = "auto"                   # "auto", "bbr", or "cubic": how fast to send
@@ -454,8 +513,8 @@ the server is built by the client.
 
 ### Editing the config files
 
-`ssj edit` opens `client.toml` in `$EDITOR` (then `$VISUAL`, then `vi`; a command with arguments
-such as `code -w` works, but it is split like shell words and not run by a shell). `ssj edit user@host` does the same for `server.toml` on the host.
+`ssjs edit` opens `client.toml` in `$EDITOR` (then `$VISUAL`, then `vi`; a command with arguments
+such as `code -w` works, but it is split like shell words and not run by a shell). `ssjs edit user@host` does the same for `server.toml` on the host.
 
 - A new file starts with every setting as a comment.
 - The text is judged as soon as the editor ends: the client checks `client.toml` itself, and
@@ -465,8 +524,8 @@ such as `code -w` works, but it is split like shell words and not run by a shell
 - If somebody else changed the file while your editor was open, nothing is overwritten: the error
   names a file with your text.
 - Sessions that run keep their settings; new ones use the file.
-- A host called `edit` is reached as `ssj connect edit` (or `user@edit`); `ssj edit` alone is the
-  editor of `client.toml`, and `ssj edit edit` edits `server.toml` on the host `edit`.
+- `ssjs edit` alone is the editor of `client.toml`, and `ssjs edit edit` edits `server.toml` on
+  the host `edit`.
 
 ### Files
 
@@ -490,7 +549,7 @@ $XDG_RUNTIME_DIR/ssj/          # control sockets; without it $XDG_STATE_HOME/ssj
   written to disk.
 - Only the holder of the pinned client key can open a session. An open UDP port allows handshake
   attempts only, and these are limited by address validation and strict resource limits.
-- A session without timeout is a running shell in the background. Use `ssj list` to find
+- A session without timeout is a running shell in the background. Use `ssjs list` to find
   forgotten sessions.
 - Terminal escape sequences in the output of the remote host (such as clipboard writes) reach
   your terminal, as with `ssh`.
@@ -501,7 +560,7 @@ A client and a server talk only if they speak the same protocol version.
 
 - The server file on a host is named `ssj-server-p<N>` after the protocol, so servers of
   different protocols can sit side by side.
-- After an upgrade that changes the protocol, run `ssj install HOST` for each host. The old
+- After an upgrade that changes the protocol, run `ssjs install HOST` for each host. The old
   server keeps serving its running sessions.
 - Releases without a row in this table speak the protocol of the row above them.
 

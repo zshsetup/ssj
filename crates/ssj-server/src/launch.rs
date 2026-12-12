@@ -430,7 +430,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         }
     });
 
-    // closing like a terminal: the same as `ssj kill`. SIGHUP is ignored, since the end of the
+    // closing like a terminal: the same as `ssjs kill`. SIGHUP is ignored, since the end of the
     // `ssh` channel of the bootstrap can send it.
     for kind in [SignalKind::terminate(), SignalKind::interrupt()] {
         if let Ok(mut signal) = signal(kind) {

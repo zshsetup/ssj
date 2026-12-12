@@ -1,7 +1,7 @@
-//! The completion scripts, run in the shells they are for.
+//! The completion scripts of `ssj` and `ssjs`, run in the shells they are for.
 //!
-//! A fake `ssj` stands in for `ssj --complete HOST`, which lists the session names that are cached
-//! for a host. A shell that is not installed is skipped, unless `SSJ_REQUIRE_SHELLS` is set, as in
+//! A fake `ssjs` stands in for `ssjs --complete HOST`, which lists the session names that are
+//! cached for a host. A shell that is not installed is skipped, unless `SSJ_REQUIRE_SHELLS` is set, as in
 //! CI, where a missing shell would otherwise hide a broken script.
 
 use std::path::{Path, PathBuf};
@@ -19,7 +19,30 @@ fn generated(name: &str) -> PathBuf {
     .join(name)
 }
 
-/// A directory with a fake `ssj`: `--complete` prints the names of a host.
+/// The bash or fish files of both programs in one, which bash calls through `__complete` with the
+/// function that it registered for the first word.
+fn both(shell: &str) -> PathBuf {
+    let path = generated(&format!("both.{shell}"));
+    let mut text = std::fs::read_to_string(generated(&format!("ssj.{shell}"))).unwrap();
+    text.push_str(&std::fs::read_to_string(generated(&format!("ssjs.{shell}"))).unwrap());
+    if shell == "bash" {
+        text.push_str(
+            "__complete() { if [[ $1 == ssj ]]; then _ssj_destination \"$@\"; \
+             else _ssjs_sessions \"$@\"; fi; }\n",
+        );
+    }
+    // a file that another test reads is written whole, under another name first.
+    let partial = path.with_extension(format!("{}.{}", std::process::id(), thread_id()));
+    std::fs::write(&partial, text).unwrap();
+    std::fs::rename(&partial, &path).unwrap();
+    path
+}
+
+fn thread_id() -> String {
+    format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "")
+}
+
+/// A directory with a fake `ssjs`: `--complete` prints the names of a host.
 fn fake_ssj() -> PathBuf {
     // one directory for each call, since tests of one process run at the same time and a file
     // that is being written cannot be run.
@@ -30,7 +53,7 @@ fn fake_ssj() -> PathBuf {
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("ssj");
+    let path = dir.join("ssjs");
     std::fs::write(
         &path,
         "#!/bin/sh\n\
@@ -83,80 +106,81 @@ fn bash_offers_the_sessions_of_the_host_after_attach_and_kill() {
     if !installed("bash") {
         return;
     }
-    let file = generated("ssj.bash");
+    let file = both("bash");
     let case = |words: &str, cword: usize| {
         let code = format!(
             "source '{}'\nCOMP_WORDS=({words}); COMP_CWORD={cword}; \
-             _ssj_sessions ssj \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
+             __complete \"${{COMP_WORDS[0]}}\" \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
              echo \"${{COMPREPLY[*]}}\"",
             file.display()
         );
         run("bash", &["-c", &code], &fake_ssj()).trim().to_owned()
     };
     // the sessions of that host, filtered by what is typed.
-    assert_eq!(case("ssj attach me@box w", 3), "work");
-    assert_eq!(case("ssj kill me@box ''", 3), "work build");
+    assert_eq!(case("ssjs attach me@box w", 3), "work");
+    assert_eq!(case("ssjs kill me@box ''", 3), "work build");
     // kill takes more than one, the others do not.
-    assert_eq!(case("ssj kill me@box work ''", 4), "work build");
-    assert_eq!(case("ssj attach me@box work ''", 4), "");
+    assert_eq!(case("ssjs kill me@box work ''", 4), "work build");
+    assert_eq!(case("ssjs attach me@box work ''", 4), "");
     // detach offers only the sessions that have a client, and more than one.
-    assert_eq!(case("ssj detach me@box ''", 3), "work");
-    assert_eq!(case("ssj detach me@box work ''", 4), "work");
+    assert_eq!(case("ssjs detach me@box ''", 3), "work");
+    assert_eq!(case("ssjs detach me@box work ''", 4), "work");
     // another host has none.
-    assert_eq!(case("ssj attach other@host ''", 3), "");
+    assert_eq!(case("ssjs attach other@host ''", 3), "");
     // --name offers the names of all hosts.
-    assert_eq!(case("ssj connect --name ''", 3), "work build other");
+    assert_eq!(case("ssj --name ''", 2), "work build other");
 
     // hosts: the word after a command, when bash-completion is loaded.
     let hosts = |words: &str, cword: usize| {
         let code = format!(
             "source '{}'\n_known_hosts_real() {{ COMPREPLY=(boxa boxb); }}\n\
              COMP_WORDS=({words}); COMP_CWORD={cword}; \
-             _ssj_sessions ssj \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
+             __complete \"${{COMP_WORDS[0]}}\" \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
              echo \"${{COMPREPLY[*]}}\"",
             file.display()
         );
         run("bash", &["-c", &code], &fake_ssj()).trim().to_owned()
     };
-    assert_eq!(hosts("ssj attach ''", 2), "boxa boxb");
-    assert_eq!(hosts("ssj list ''", 2), "boxa boxb");
+    assert_eq!(hosts("ssjs attach ''", 2), "boxa boxb");
+    assert_eq!(hosts("ssjs list ''", 2), "boxa boxb");
     // not for the session, nor for a second word after a host, nor for an option.
-    assert_eq!(hosts("ssj attach me@box ''", 3), "work build");
+    assert_eq!(hosts("ssjs attach me@box ''", 3), "work build");
     // the same as in zsh: the commands first, the options of a command after its host, and the
     // values of options are not destinations.
-    let first = hosts("ssj ''", 1);
+    let first = hosts("ssjs ''", 1);
     assert!(
-        first.starts_with("connect list attach kill detach install edit")
-            && !first.contains("boxa"),
+        first.starts_with("list attach kill detach install edit") && !first.contains("boxa"),
         "{first}"
     );
-    assert!(hosts("ssj install me@box --ser", 3).contains("--server-binary"));
-    assert!(hosts("ssj kill me@box --fo", 3).contains("--force"));
-    assert_eq!(hosts("ssj connect me@box ls --ser", 4), "");
+    assert!(hosts("ssjs install me@box --ser", 3).contains("--server-binary"));
+    assert!(hosts("ssjs kill me@box --fo", 3).contains("--force"));
+    assert_eq!(hosts("ssj me@box ls --ser", 3), "");
     // only the options that the command reads
-    let edit = hosts("ssj edit me@box -", 3);
+    let edit = hosts("ssjs edit me@box -", 3);
     assert!(
         edit.contains("--server-path") && !edit.contains("--json"),
         "{edit}"
     );
-    assert!(!hosts("ssj kill me@box -", 3).contains("--json"));
+    assert!(!hosts("ssjs kill me@box -", 3).contains("--json"));
     // `connect`: the hosts, the options of the connection before the host, and files for the
     // command on the host after it.
-    assert_eq!(hosts("ssj connect ''", 2), "boxa boxb");
-    assert_eq!(hosts("ssj connect --transport udp ''", 4), "boxa boxb");
-    assert!(hosts("ssj connect --tr", 2).contains("--transport"));
-    assert_eq!(hosts("ssj connect me@box ''", 3), "");
+    assert_eq!(hosts("ssj ''", 1), "boxa boxb");
+    assert_eq!(hosts("ssj --transport udp ''", 3), "boxa boxb");
+    assert!(hosts("ssj --tr", 1).contains("--transport"));
+    assert_eq!(hosts("ssj me@box ''", 2), "");
     // the values of options: the fixed ones, files, and the hosts of the ssh config
-    assert_eq!(hosts("ssj connect --transport ''", 3), "auto udp stdio");
-    assert_eq!(hosts("ssj attach me@box --compress ''", 4), "off auto");
-    assert_eq!(hosts("ssj connect --udp-host ''", 3), "boxa boxb");
-    assert_eq!(hosts("ssj attach me@box --udp-host ''", 4), "boxa boxb");
+    assert_eq!(hosts("ssj --transport ''", 2), "auto udp stdio");
+    assert_eq!(hosts("ssjs attach me@box --compress ''", 4), "off auto");
+    assert_eq!(hosts("ssj --udp-host ''", 2), "boxa boxb");
+    assert_eq!(hosts("ssjs attach me@box --udp-host ''", 4), "boxa boxb");
     // an option that the command does not read has no values
-    assert_eq!(hosts("ssj install me@box --udp-host ''", 4), "");
-    assert_eq!(hosts("ssj connect me@box -l", 3), "");
-    assert!(hosts("ssj list me@box -", 3).contains("--json"));
-    assert_eq!(hosts("ssj attach --transport udp ''", 4), "boxa boxb");
-    assert_eq!(hosts("ssj list -v ''", 3), "boxa boxb");
+    assert_eq!(hosts("ssjs install me@box --udp-host ''", 4), "");
+    // options may stand after the destination, as with ssh, up to the command.
+    assert_eq!(hosts("ssj me@box -l", 2), "-l");
+    assert!(hosts("ssj me@box --lo", 2).contains("--log-file"));
+    assert!(hosts("ssjs list me@box -", 3).contains("--json"));
+    assert_eq!(hosts("ssjs attach --transport udp ''", 4), "boxa boxb");
+    assert_eq!(hosts("ssjs list -v ''", 3), "boxa boxb");
 }
 
 /// Completes each line in a zsh that runs the completion system in a pseudo terminal, as a
@@ -169,7 +193,7 @@ fn zsh_complete(lines: &[&str]) -> Option<Vec<String>> {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("afile"), "").unwrap();
-    let completions = generated("_ssj");
+    let completions = generated("_ssjs");
     let inner = format!(
         "export PATH='{}':$PATH\n\
          fpath=('{}' $fpath)\n\
@@ -251,11 +275,16 @@ fn zsh_file_has_no_syntax_error_and_starts_with_compdef() {
     if !installed("zsh") {
         return;
     }
-    let file = generated("_ssj");
-    // zsh -n finds a syntax error in the whole file.
-    run("zsh", &["-n", file.to_str().unwrap()], &fake_ssj());
-    let first_line = std::fs::read_to_string(&file).unwrap();
-    assert!(first_line.starts_with("#compdef ssj\n"));
+    for (name, compdef) in [
+        ("_ssj", "#compdef ssj\n"),
+        ("_ssjs", "#compdef ssjs ssj-sessions\n"),
+    ] {
+        let file = generated(name);
+        // zsh -n finds a syntax error in the whole file.
+        run("zsh", &["-n", file.to_str().unwrap()], &fake_ssj());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with(compdef), "{name}");
+    }
 }
 
 #[test]
@@ -263,7 +292,7 @@ fn fish_offers_the_sessions_of_the_host_after_attach_and_kill() {
     if !installed("fish") {
         return;
     }
-    let file = generated("ssj.fish");
+    let file = both("fish");
     let case = |line: &str| {
         let code = format!("source '{}'; complete -C '{line}'", file.display());
         let out = run("fish", &["-c", &code], &fake_ssj());
@@ -276,21 +305,21 @@ fn fish_offers_the_sessions_of_the_host_after_attach_and_kill() {
         names.sort();
         names.join(" ")
     };
-    assert_eq!(case("ssj attach me@box "), "build work");
-    assert_eq!(case("ssj kill me@box w"), "work");
+    assert_eq!(case("ssjs attach me@box "), "build work");
+    assert_eq!(case("ssjs kill me@box w"), "work");
     // kill takes more than one, the others do not.
-    assert_eq!(case("ssj kill me@box work "), "build work");
-    assert_eq!(case("ssj attach me@box work "), "");
-    assert_eq!(case("ssj detach me@box "), "work");
-    assert_eq!(case("ssj detach me@box work "), "work");
+    assert_eq!(case("ssjs kill me@box work "), "build work");
+    assert_eq!(case("ssjs attach me@box work "), "");
+    assert_eq!(case("ssjs detach me@box "), "work");
+    assert_eq!(case("ssjs detach me@box work "), "work");
     // options do not count as words.
-    assert_eq!(case("ssj attach -v me@box "), "build work");
+    assert_eq!(case("ssjs attach -v me@box "), "build work");
     // no sessions after the other commands, or for another host, or before the host.
-    assert_eq!(case("ssj list me@box "), "");
-    assert_eq!(case("ssj attach other@host "), "");
-    assert_eq!(case("ssj attach "), "");
+    assert_eq!(case("ssjs list me@box "), "");
+    assert_eq!(case("ssjs attach other@host "), "");
+    assert_eq!(case("ssjs attach "), "");
     // --name offers the names of all hosts.
-    assert_eq!(case("ssj connect --name "), "build other work");
+    assert_eq!(case("ssj --name "), "build other work");
 }
 
 #[test]
@@ -298,7 +327,7 @@ fn fish_offers_the_commands_and_the_hosts() {
     if !installed("fish") {
         return;
     }
-    let file = generated("ssj.fish");
+    let file = both("fish");
     let case = |line: &str| {
         // `__fish_print_hostnames` is replaced, since it reads the files of the person.
         let code = format!(
@@ -315,34 +344,34 @@ fn fish_offers_the_commands_and_the_hosts() {
         names.sort();
         names.join(" ")
     };
-    assert_eq!(case("ssj "), "attach list");
-    assert_eq!(case("ssj attach "), "boxa boxb");
-    assert_eq!(case("ssj list -v "), "boxa boxb");
+    assert_eq!(case("ssjs "), "attach list");
+    assert_eq!(case("ssjs attach "), "boxa boxb");
+    assert_eq!(case("ssjs list -v "), "boxa boxb");
     // after the host the sessions follow, not the hosts.
-    assert_eq!(case("ssj attach me@box "), "");
+    assert_eq!(case("ssjs attach me@box "), "");
     // the values of options are not destinations.
-    assert_eq!(case("ssj attach --transport udp "), "boxa boxb");
-    assert_eq!(case("ssj connect --name x "), "boxa boxb");
+    assert_eq!(case("ssjs attach --transport udp "), "boxa boxb");
+    assert_eq!(case("ssj --name x "), "boxa boxb");
     let options = |line: &str| {
         let code = format!("source '{}'; complete -C '{line}'", file.display());
         run("fish", &["-c", &code], &fake_ssj())
             .lines()
             .any(|l| l.starts_with("--server-binary"))
     };
-    assert!(options("ssj install me@box --ser"));
-    assert!(!options("ssj list me@box --ser"));
+    assert!(options("ssjs install me@box --ser"));
+    assert!(!options("ssjs list me@box --ser"));
     // `connect`: the hosts, the options before the host, and the command for the host after it
-    assert_eq!(case("ssj connect "), "boxa boxb");
-    assert_eq!(case("ssj connect --transport udp "), "boxa boxb");
-    assert!(options("ssj connect --ser"));
+    assert_eq!(case("ssj "), "boxa boxb");
+    assert_eq!(case("ssj --transport udp "), "boxa boxb");
+    assert!(options("ssj --ser"));
     // the values of options
-    assert_eq!(case("ssj connect --udp-host "), "boxa boxb");
-    assert_eq!(case("ssj attach me@box --udp-host "), "boxa boxb");
+    assert_eq!(case("ssj --udp-host "), "boxa boxb");
+    assert_eq!(case("ssjs attach me@box --udp-host "), "boxa boxb");
     // the values of an option that the command does not read are not completed
-    assert_eq!(case("ssj install me@box --udp-host "), "");
-    // the dashes after the destination of `connect` are for the command on the host.
-    assert!(!options("ssj connect me@box --ser"));
-    assert!(!options("ssj connect me@box ls --ser"));
+    assert_eq!(case("ssjs install me@box --udp-host "), "");
+    // options may stand after the destination, and the dashes after the command are its own.
+    assert!(options("ssj me@box --ser"));
+    assert!(!options("ssj me@box ls --ser"));
 }
 
 /// Options with a fixed set of values, and the values.
@@ -358,13 +387,13 @@ fn bash_completes_the_values_of_options_with_a_fixed_set() {
     if !installed("bash") {
         return;
     }
-    let file = generated("ssj.bash");
+    let file = both("bash");
     // what bash does: it splits the words at the `=`, and calls the function with the command,
     // the word under the cursor, and the one before it.
     let case = |words: &str, cword: usize| {
         let code = format!(
             "source '{}'\nCOMP_WORDS=({words}); COMP_CWORD={cword}; \
-             _ssj_sessions ssj \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
+             __complete \"${{COMP_WORDS[0]}}\" \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
              printf '%s\\n' \"${{COMPREPLY[@]}}\"",
             file.display()
         );
@@ -378,25 +407,25 @@ fn bash_completes_the_values_of_options_with_a_fixed_set() {
     for (option, values) in FIXED {
         // after a space
         assert_eq!(
-            case(&format!("ssj connect {option} ''"), 3),
+            case(&format!("ssj {option} ''"), 2),
             values,
             "{option} <TAB>"
         );
         let first = &values[..1];
         let wanted: Vec<&str> = values.split(' ').filter(|v| v.starts_with(first)).collect();
         assert_eq!(
-            case(&format!("ssj connect {option} {first}"), 3),
+            case(&format!("ssj {option} {first}"), 2),
             wanted.join(" "),
             "{option} {first}<TAB>"
         );
         // after the `=`, with nothing typed and with the start of a value
         assert_eq!(
-            case(&format!("ssj connect {option} ="), 3),
+            case(&format!("ssj {option} ="), 2),
             values,
             "{option}=<TAB>"
         );
         assert_eq!(
-            case(&format!("ssj connect {option} = {first}"), 4),
+            case(&format!("ssj {option} = {first}"), 3),
             wanted.join(" "),
             "{option}={first}<TAB>"
         );
@@ -408,7 +437,7 @@ fn fish_completes_the_values_of_options_with_a_fixed_set() {
     if !installed("fish") {
         return;
     }
-    let file = generated("ssj.fish");
+    let file = both("fish");
     let case = |line: &str| {
         let code = format!("source '{}'; complete -C '{line}'", file.display());
         let out = run("fish", &["-c", &code], &fake_ssj());
@@ -421,22 +450,14 @@ fn fish_completes_the_values_of_options_with_a_fixed_set() {
         values.join(" ")
     };
     for (option, values) in FIXED {
-        assert_eq!(
-            case(&format!("ssj connect {option} ")),
-            values,
-            "{option} <TAB>"
-        );
-        assert_eq!(
-            case(&format!("ssj connect {option}=")),
-            values,
-            "{option}=<TAB>"
-        );
+        assert_eq!(case(&format!("ssj {option} ")), values, "{option} <TAB>");
+        assert_eq!(case(&format!("ssj {option}=")), values, "{option}=<TAB>");
     }
 }
 
 #[test]
 fn zsh_lists_the_values_of_options_with_a_fixed_set() {
-    let text = std::fs::read_to_string(generated("_ssj")).unwrap();
+    let text = std::fs::read_to_string(generated("_ssjs")).unwrap();
     for (option, values) in FIXED {
         let mut sorted: Vec<&str> = values.split(' ').collect();
         // clap lists the values in the order of the definition, which the help also shows.
@@ -462,8 +483,8 @@ fn zsh_lists_the_values_of_options_with_a_fixed_set() {
     }
 }
 
-/// The long options of `ssj connect`.
-const CONNECT: &str = "verbose quiet log-file name auto-attach no-auto-attach forward-agent \
+/// The long options of `ssj`.
+const SSJ: &str = "verbose quiet log-file name auto-attach no-auto-attach forward-agent relay \
     no-forward-agent transport local-echo congestion compress ssh-command server-path server-arg \
     port-range detached-timeout install no-install download-url server-binary udp-host detach-key \
     send-env";
@@ -546,34 +567,33 @@ fn positions() -> Vec<Position> {
     let hosts = || words("boxa boxb box-c");
     let files = || words("FILES");
     let none = || Vec::new();
-    let commands = "connect list attach kill detach install edit";
+    let commands = "list attach kill detach install edit";
 
     // the start: a command
-    add("ssj ", words(commands));
+    add("ssjs ", words(commands));
     // the options of a command are skipped, and so are their values
-    add("ssj attach -v me@box ", words("work build"));
-    add("ssj list --server-path x ", hosts());
-    // the connection: the host, the options before it, files for the command on the host
-    add("ssj connect ", hosts());
-    add("ssj connect -", dashed(CONNECT));
-    add("ssj connect --name ", words("work build other"));
-    add("ssj connect --transport ", words("auto udp stdio"));
-    add("ssj connect --local-echo ", words("off auto"));
-    add("ssj connect --congestion ", words("auto bbr cubic"));
-    add("ssj connect --compress ", words("off auto"));
-    add("ssj connect --udp-host ", hosts());
-    add("ssj connect --log-file ", files());
-    add("ssj connect --server-path ", files());
-    add("ssj connect --server-binary ", files());
-    add("ssj connect --transport udp ", hosts());
-    add("ssj connect me@box ", files());
-    add("ssj connect me@box ls ", files());
-    add("ssj connect me@box -", none());
-    add("ssj connect me@box ls -", none());
+    add("ssjs attach -v me@box ", words("work build"));
+    add("ssjs list --server-path x ", hosts());
+    // `ssj`: the host, the options, and files for the command on the host
+    add("ssj ", hosts());
+    add("ssj -", dashed(SSJ));
+    add("ssj --name ", words("work build other"));
+    add("ssj --transport ", words("auto udp stdio"));
+    add("ssj --local-echo ", words("off auto"));
+    add("ssj --congestion ", words("auto bbr cubic"));
+    add("ssj --compress ", words("off auto"));
+    add("ssj --udp-host ", hosts());
+    add("ssj --log-file ", files());
+    add("ssj --server-path ", files());
+    add("ssj --server-binary ", files());
+    add("ssj --transport udp ", hosts());
+    add("ssj me@box ", files());
+    add("ssj me@box ls ", files());
+    add("ssj me@box ls -", none());
     // each command: the host, the ids, its options and their values
     for (command, reads) in READS {
-        add(&format!("ssj {command} "), hosts());
-        add(&format!("ssj {command} me@box -"), dashed(reads));
+        add(&format!("ssjs {command} "), hosts());
+        add(&format!("ssjs {command} me@box -"), dashed(reads));
         for (name, values) in [
             ("transport", "auto udp stdio"),
             ("compress", "off auto"),
@@ -590,22 +610,22 @@ fn positions() -> Vec<Position> {
             } else {
                 none()
             };
-            add(&format!("ssj {command} me@box --{name} "), offered);
+            add(&format!("ssjs {command} me@box --{name} "), offered);
         }
     }
     // the ids
-    add("ssj attach me@box ", words("work build"));
-    add("ssj attach me@box work ", none());
-    add("ssj attach me@box work -", dashed(READS[1].1));
-    add("ssj attach other@host ", none());
-    add("ssj kill me@box ", words("work build"));
-    add("ssj kill me@box work ", words("build"));
-    add("ssj detach me@box ", words("work"));
-    add("ssj detach me@box work ", words("work"));
-    add("ssj list me@box ", none());
-    add("ssj install me@box ", none());
-    add("ssj edit ", hosts());
-    add("ssj edit me@box ", none());
+    add("ssjs attach me@box ", words("work build"));
+    add("ssjs attach me@box work ", none());
+    add("ssjs attach me@box work -", dashed(READS[1].1));
+    add("ssjs attach other@host ", none());
+    add("ssjs kill me@box ", words("work build"));
+    add("ssjs kill me@box work ", words("build"));
+    add("ssjs detach me@box ", words("work"));
+    add("ssjs detach me@box work ", words("work"));
+    add("ssjs list me@box ", none());
+    add("ssjs install me@box ", none());
+    add("ssjs edit ", hosts());
+    add("ssjs edit me@box ", none());
     all
 }
 
@@ -662,13 +682,13 @@ fn bash_offers_what_each_position_takes() {
     if !installed("bash") {
         return;
     }
-    let file = generated("ssj.bash");
+    let file = both("bash");
     for position in positions() {
         let words: Vec<String> = position.line.split(' ').map(|w| format!("'{w}'")).collect();
         let code = format!(
             "source '{}'\n_known_hosts_real() {{ COMPREPLY=(boxa boxb box-c); }}\n\
              COMP_WORDS=({}); COMP_CWORD={}; \
-             _ssj_sessions ssj \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
+             __complete \"${{COMP_WORDS[0]}}\" \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
              printf '%s\\n' \"${{COMPREPLY[@]}}\"",
             file.display(),
             words.join(" "),
@@ -691,7 +711,7 @@ fn fish_offers_what_each_position_takes() {
     if !installed("fish") {
         return;
     }
-    let file = generated("ssj.fish");
+    let file = both("fish");
     let dir = fake_ssj().join("work");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("afile"), "").unwrap();
@@ -771,9 +791,8 @@ fn zsh_offers_what_each_position_takes_part_4() {
 }
 
 #[test]
-fn the_man_page_and_the_completions_are_built() {
-    let found = generated;
-    let page = std::fs::read_to_string(found("ssj.1")).unwrap();
+fn the_man_pages_and_the_completions_are_built() {
+    let page = std::fs::read_to_string(generated("ssj.1")).unwrap();
     for word in [
         "transport",
         "client.toml",
@@ -782,22 +801,34 @@ fn the_man_page_and_the_completions_are_built() {
         "auto_attach",
         "forward_agent",
         "congestion",
+        // the options of ssh that ssj refuses, from the list of the parser
+        "X11 forwarding",
+        "ssjs",
     ] {
         assert!(page.contains(word), "{word}");
     }
-    for file in ["ssj.bash", "_ssj", "ssj.fish"] {
-        let text = std::fs::read_to_string(found(file)).unwrap();
+    let page = std::fs::read_to_string(generated("ssjs.1")).unwrap();
+    for word in ["attach", "kill", "json", "force", "ssj"] {
+        assert!(page.contains(word), "ssjs.1: {word}");
+    }
+    for file in [
+        "ssj.bash",
+        "_ssj",
+        "ssj.fish",
+        "ssjs.bash",
+        "_ssjs",
+        "ssjs.fish",
+    ] {
+        let text = std::fs::read_to_string(generated(file)).unwrap();
         assert!(text.contains("transport"), "{file}");
+        // the names come from ssjs, which has the cache.
+        assert!(text.contains("ssjs --complete"), "{file}");
     }
     // the id after the host of `attach` and `kill` is completed from the sessions of that host.
-    let zsh = std::fs::read_to_string(found("_ssj")).unwrap();
-    assert!(
-        zsh.starts_with("#compdef ssj\n"),
-        "compdef stays the first line"
-    );
-    assert!(zsh.contains("ssj --complete $line[1]"));
-    let bash = std::fs::read_to_string(found("ssj.bash")).unwrap();
-    assert!(bash.contains("ssj --complete \"${pos[1]}\""));
-    let fish = std::fs::read_to_string(found("ssj.fish")).unwrap();
-    assert!(fish.contains("ssj --complete $words[2]"));
+    let zsh = std::fs::read_to_string(generated("_ssjs")).unwrap();
+    assert!(zsh.contains("ssjs --complete $line[1]"));
+    let bash = std::fs::read_to_string(generated("ssjs.bash")).unwrap();
+    assert!(bash.contains("ssjs --complete \"${pos[1]}\""));
+    let fish = std::fs::read_to_string(generated("ssjs.fish")).unwrap();
+    assert!(fish.contains("ssjs --complete $words[2]"));
 }

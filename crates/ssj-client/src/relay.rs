@@ -117,7 +117,9 @@ pub async fn begin(
 ) -> Result<Started, Failure> {
     let command = remote_command(args, &["--relay".to_owned()]);
     let mut ssh = Command::new(&args.ssh_command[0]);
-    ssh.args(&args.ssh_command[1..]).args(hop.port_args());
+    ssh.args(&args.ssh_command[1..])
+        .args(&args.jump_options)
+        .args(hop.port_args());
     if agent {
         ssh.arg("-A");
     }

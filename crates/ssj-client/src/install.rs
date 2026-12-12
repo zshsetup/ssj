@@ -254,7 +254,7 @@ pub fn decide(
     interactive: bool,
     ask: impl FnOnce(&str) -> bool,
 ) -> Decision {
-    let hint = format!("run `ssj install {destination}` to install it");
+    let hint = format!("run `ssjs install {destination}` to install it");
     match policy {
         AutoInstall::Always => Decision::Install,
         AutoInstall::Never => Decision::Skip(format!(

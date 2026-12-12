@@ -82,7 +82,7 @@ fn the_policy_decides_whether_and_whom_to_ask() {
         else {
             panic!("never installs");
         };
-        assert!(message.contains("ssj install me@host"), "{message}");
+        assert!(message.contains("ssjs install me@host"), "{message}");
     }
 
     // without a terminal there is nobody to ask, and the message says what to do.
