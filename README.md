@@ -160,7 +160,7 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
-- `-L` and `-g` make local forwards that survive a lost network (see "Port forwarding").
+- `-L`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding").
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
@@ -168,14 +168,14 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - `-Q` (what this `ssh` supports) and `-G` (the configuration of a host), which make no
   connection
 - `-s`: a subsystem such as `sftp`, which `sftp`, `scp`, and sshfs use
-- port forwarding: `-R -D -W -w`
+- port forwarding: `-R -W -w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
 - and `-N -f -Z`
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: `RemoteForward`,
-`DynamicForward`, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `Tunnel`, and
-`RemoteCommand`. `ssjs attach` ignores them.
+`ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`.
+`ssjs attach` ignores them.
 
 | Option | What it does |
 | ---------------------------------------- | ---------------------------------------------------------------- |
@@ -432,14 +432,17 @@ A job keeps running while no client is connected.
 `db:5432` as the host reaches it, as with `ssh`. A connection through the forward survives a lost
 network and a change of it, as the shell does: it waits, and no byte is lost or repeated.
 
-- `LocalForward` of the ssh config works as well, and so do the forms of `ssh`: a bind address
-  (`-L 0.0.0.0:8080:db:5432`), Unix sockets on either side (`-L /tmp/db.sock:/run/db.sock`), and
-  `-g` or `GatewayPorts`. Without an address the forward listens on the loopback addresses only.
+- `ssj -D 1080 host` answers SOCKS 4, 4a, and 5 on port 1080, for a browser or for
+  `curl --socks5-hostname localhost:1080`, and the host connects to what each connection names.
+- `LocalForward` and `DynamicForward` of the ssh config work as well, and so do the forms of
+  `ssh`: a bind address (`-L 0.0.0.0:8080:db:5432`), Unix sockets on either side
+  (`-L /tmp/db.sock:/run/db.sock`), and `-g` or `GatewayPorts`. Without an address the forward
+  listens on the loopback addresses only.
 - A port that is in use is a warning, and with `ExitOnForwardFailure yes` an error.
 - The forwards end with `ssj`: when the session ends, or the client detaches, the open
   connections are cut. `ssh` waits for them instead.
 - `forwarding = false` in the `server.toml` of the host refuses every forward.
-- `-R` and `-D` still run the real `ssh`.
+- `-R` still runs the real `ssh`.
 
 ### Agent forwarding
 

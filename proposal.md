@@ -220,8 +220,8 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
-  `-R -D -W -w -X -Y -N -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
-  not take yet (`RemoteForward`, `DynamicForward`, `ForwardX11`, `SessionType`,
+  `-R -W -w -X -Y -N -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  not take yet (`RemoteForward`, `ForwardX11`, `SessionType`,
   `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`). Nothing is refused: an option moves
   from the real `ssh` to `ssj` when `ssj` does it, with its tests and the regress tests of
   OpenSSH that use it. A host without the server is installed as before (`auto_install`).
@@ -562,7 +562,7 @@ The two releases are independent.
    associations, `--udp-forward`. Needs no raw sessions.
 1. `-W`: one byte-exact stream to a TCP target, on top of the raw sessions.
 1. `-L` and `-D`: streams per session, replay buffers in both directions, the
-   connecting backend, SOCKS. Done for `-L` (see Local forwards in the spec).
+   connecting backend, SOCKS. Done (see Local and dynamic forwards in the spec).
 1. `-R`: streams that start on the server, `--udp-remote-forward`.
 1. Benchmarks against `ssh -L`; README, SPEC, and "Out of scope for v1" updated.
 

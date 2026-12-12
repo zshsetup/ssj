@@ -167,9 +167,8 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
     out.forwards = crate::forward::without_echoes(out.forwards);
     // the forwards that `ssj` does not make yet go to the real `ssh`.
     let other = out.forwards.iter().find_map(|forward| match forward {
-        crate::forward::Forward::Local { .. } => None,
         crate::forward::Forward::Remote { .. } => Some("RemoteForward"),
-        crate::forward::Forward::Dynamic { .. } => Some("DynamicForward"),
+        _ => None,
     });
     out.for_real_ssh = out.for_real_ssh.or(other);
     out

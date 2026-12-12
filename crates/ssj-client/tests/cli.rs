@@ -650,7 +650,7 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
             vec!["-L", "1:a:2", "-G", "host"],
             vec!["-L", "1:a:2", "-G", "host"],
         ),
-        // the value of -R, -D, -W, -w, and -O is no destination, and the line goes on.
+        // the value of -R, -W, -w, and -O is no destination, and the line goes on.
         (
             vec!["-R", "8080:localhost:80", "--transport=udp", "host", "top"],
             vec!["-R", "8080:localhost:80", "host", "top"],
@@ -682,12 +682,29 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
 }
 
 #[test]
-fn local_forwards_go_only_to_ssh_g_which_merges_them_with_the_config() {
-    let parsed = args(&["-gL", "8080:db:5432", "host", "-L", "/tmp/s:db:1", "top"]).unwrap();
+fn local_and_dynamic_forwards_go_only_to_ssh_g_which_merges_them_with_the_config() {
+    let line = [
+        "-gL",
+        "8080:db:5432",
+        "host",
+        "-L",
+        "/tmp/s:db:1",
+        "-D1080",
+        "top",
+    ];
+    let parsed = args(&line).unwrap();
     assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
     assert_eq!(
         parsed.forward_options,
-        ["-g", "-L", "8080:db:5432", "-L", "/tmp/s:db:1"]
+        [
+            "-g",
+            "-L",
+            "8080:db:5432",
+            "-L",
+            "/tmp/s:db:1",
+            "-D",
+            "1080"
+        ]
     );
     assert!(parsed.ssh_options.is_empty(), "{:?}", parsed.ssh_options);
     assert_eq!(parsed.destination, "host");

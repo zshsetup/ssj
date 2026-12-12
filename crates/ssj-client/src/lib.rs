@@ -18,6 +18,7 @@ pub mod real_ssh;
 pub mod relay;
 pub mod run;
 pub mod sessions_cache;
+pub mod socks;
 pub mod status;
 pub mod terminal;
 pub mod tracker;

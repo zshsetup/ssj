@@ -68,7 +68,7 @@ pub struct Cli {
 
 /// Container for the options of `ssh` that `ssj` takes. They reach every `ssh` to the destination;
 /// `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on. The
-/// forwards (`-L` and `-g`) only reach `ssh -G`, and `ssj` makes them.
+/// forwards (`-L`, `-D`, and `-g`) only reach `ssh -G`, and `ssj` makes them.
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Options of ssh")]
 pub struct SshOptions {
@@ -90,6 +90,9 @@ pub struct SshOptions {
     /// Compression of ssh
     #[arg(short = 'C')]
     pub ssh_compression: bool,
+    /// Forward the connections to a local port, over SOCKS, to the targets they name (repeatable)
+    #[arg(short = 'D', value_name = "[BIND:]PORT", action = clap::ArgAction::Append)]
+    pub dynamic_forward: Vec<String>,
     /// Log file of ssh
     #[arg(short = 'E', value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub ssh_log_file: Option<PathBuf>,

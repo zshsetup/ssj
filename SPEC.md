@@ -517,13 +517,13 @@ redraw.
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
   whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-R -D -W -w -X -Y -N -f -M -O -Z`. Such a connection does not
+  that are not in `ssj` yet: `-R -W -w -X -Y -N -f -M -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
   owes its callers. The value of `-R -D -W -w -O` is no destination. The proposal has how `ssj`
   could take them over.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
-  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): `RemoteForward` and
-  `DynamicForward` (which `ssh -G` leaves out under `ClearAllForwardings yes`), `ForwardX11 yes`,
+  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): `RemoteForward` (which `ssh -G`
+  leaves out under `ClearAllForwardings yes`), `ForwardX11 yes`,
   `SessionType none` or `subsystem`, `ForkAfterAuthentication yes`, `Tunnel`, and
   `RemoteCommand`. `ssh -G` answers while the login of `ssj` already runs, which is killed then.
   `ssjs attach` has no line of `ssh` to pass on, and ignores these settings.
@@ -1234,13 +1234,13 @@ on the server and the client run one.
   connection calls `reconnect` on both sides after the `Welcome`, and the stream frames take turns
   with the output, so that neither waits for the other.
 
-### Local forwards (`-L`)
+### Local and dynamic forwards (`-L` and `-D`)
 
-- `-L` and `-g` only reach `ssh -G`, which merges them with `LocalForward` and `GatewayPorts` of
-  the config, and `ssj` reads the forwards from its output (`forward::parse_forward`). Every
-  `ssh` that `ssj` runs to log in, to a jump host or to the destination, gets
-  `-o ClearAllForwardings=yes` before the options of the user (`tunnel::NO_FORWARDS`), so that it
-  makes none of them. `ssjs attach` makes the forwards of the config as well.
+- `-L`, `-D`, and `-g` only reach `ssh -G`, which merges them with `LocalForward`,
+  `DynamicForward`, and `GatewayPorts` of the config, and `ssj` reads the forwards from its
+  output (`forward::parse_forward`). Every `ssh` that `ssj` runs to log in, to a jump host or to
+  the destination, gets `-o ClearAllForwardings=yes` before the options of the user
+  (`tunnel::NO_FORWARDS`), so that it makes none of them. `ssjs attach` makes the forwards of the config as well.
 - The client listens before the session starts. Without an address a forward listens on
   `127.0.0.1` and `::1`, and with `GatewayPorts yes`, `*`, or an empty address on all of them;
   the IPv6 socket takes no IPv4 connections. With port 0 the system picks one, the same on every
@@ -1249,6 +1249,11 @@ on the server and the client run one.
 - A forward listens if one of its addresses works. One that cannot listen is a warning
   (`ssj: warning: cannot listen on port 8080: ...`), and with `ExitOnForwardFailure yes` ends
   `ssj` with 1 before the session starts.
+- A connection to a dynamic forward names its target over SOCKS (`socks::request`): versions 4,
+  4a, and 5, the `CONNECT` command, and no authentication, as with `ssh`. It has 30 seconds for
+  its request. The client answers with success at once, as `ssh` does, and a target that the
+  server cannot reach closes the connection after. Other commands and methods get the refusal of
+  their version.
 - Each connection opens a stream to the target. The server connects with a timeout of 10 seconds
   and refuses with the reason when it fails, or when its `forwarding` setting (in the file only,
   default `true`) is off; the client then closes the connection.
@@ -1723,7 +1728,7 @@ UDP phase:
 
 ## Out of scope for v1
 
-- Port forwarding other than `-L`, and X11 forwarding.
+- Port forwarding other than `-L` and `-D`, and X11 forwarding.
 - `sftp` or `scp` replacements.
 - Windows client and server.
 
