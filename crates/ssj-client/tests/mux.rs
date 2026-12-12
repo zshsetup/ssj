@@ -1,6 +1,6 @@
 use ssj_client::mux::{
     Forward, ForwardKind, MAX_PACKET, Malformed, Reply, Request, UNIX_PORT, encode_reply,
-    encode_request, parse_request, take_packet,
+    encode_request, is_ssj_hello, parse_request, take_packet,
 };
 
 fn round_trip(request: &Request) -> Request {
@@ -67,10 +67,13 @@ fn the_answers_have_the_layout_of_the_protocol() {
             0, 0, 0, 14, 0x80, 0, 0, 3, 0, 0, 0, 9, 0, 0, 0, 2, b'n', b'o'
         ]
     );
-    assert_eq!(
-        encode_reply(&Reply::Hello),
-        [0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0, 4]
-    );
+    // the hello names the extension of `ssj`, with an empty value.
+    let mut hello = vec![0, 0, 0, 30, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 14];
+    hello.extend(b"ssj-master@ssj");
+    hello.extend([0, 0, 0, 0]);
+    assert_eq!(encode_reply(&Reply::Hello), hello);
+    assert!(is_ssj_hello(&hello[4..]));
+    assert!(!is_ssj_hello(&[0, 0, 0, 1, 0, 0, 0, 4]));
 }
 
 #[test]

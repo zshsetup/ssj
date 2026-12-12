@@ -63,6 +63,21 @@ impl Status for LineStatus {
     }
 }
 
+/// Status that shows nothing, for a session without a terminal whose stderr belongs to another
+/// program (a session through a master).
+#[derive(Debug, Default)]
+pub struct NoStatus;
+
+impl Status for NoStatus {
+    fn show(&mut self, _text: &str) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn clear(&mut self, _title: Option<&str>) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
 /// The text written into the output where the server had to forget `count` bytes while the
 /// client was away.
 ///

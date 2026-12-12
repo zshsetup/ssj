@@ -39,8 +39,15 @@ pub fn login_overrides(config: &SshConfig) -> Vec<String> {
     if config.no_session || config.subsystem {
         options.extend(["-o", "SessionType=default"].map(str::to_owned));
     }
+    if config.control_master {
+        options.extend(NOT_A_MASTER.map(str::to_owned));
+    }
     options
 }
+
+/// Options for the logins of an `ssj` that is a master (`-M`, `ControlMaster yes`): they would
+/// take the socket that `ssj` listens on.
+pub const NOT_A_MASTER: [&str; 4] = ["-o", "ControlMaster=no", "-o", "ControlPath=none"];
 
 /// Options for an `ssh` that logs in after the session has run: it goes past a shared connection
 /// (`ControlMaster`), whose TCP connection may have died with the network that was just lost. A
@@ -136,9 +143,14 @@ pub struct SshConfig {
     /// `ExitOnForwardFailure yes`: a forward that cannot listen ends `ssj`, and is not only
     /// reported.
     pub exit_on_forward_failure: bool,
-    /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11, the
-    /// master of shared connections, a subsystem, or a tunnel.
+    /// A setting that is not in `ssj` yet, for which the real `ssh` runs: a forward, X11, or a
+    /// tunnel.
     pub for_real_ssh: Option<&'static str>,
+    /// `ControlMaster yes` or `ask`: `ssj` is the master of the clients of the `ControlPath`
+    /// (see [`crate::master`]).
+    pub control_master: bool,
+    /// `ControlPath`, as `ssh -G` expands it.
+    pub control_path: Option<std::path::PathBuf>,
     /// `ForkAfterAuthentication yes`. `ssj` goes to the background only for `-f`, which it knows
     /// before its threads run (see [`crate::background`]). From the config alone the real `ssh`
     /// runs.
@@ -207,6 +219,10 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 (out.no_session, out.subsystem) = (value == "none", value == "subsystem")
             }
             "forkafterauthentication" => out.fork = value == "yes",
+            // `-M` as a setting: this is to be the master, which a client of `-O` asks. `auto`
+            // only uses a master where there is one.
+            "controlmaster" => out.control_master = matches!(value, "true" | "ask"),
+            "controlpath" if value != "none" => out.control_path = Some(value.into()),
             "remotecommand" if value != "none" => out.remote_command = Some(value.to_owned()),
             "requesttty" => {
                 out.request_tty = crate::launch::RequestTty::parse(value).unwrap_or_default();
@@ -214,9 +230,6 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
             _ => {
                 let setting = match (key, value) {
                     ("forwardx11", "yes") => Some("ForwardX11"),
-                    // `-M` as a setting: the `ssh` of the line is to be the master, which a
-                    // client of `-O` asks. `auto` only shares a master where there is one.
-                    ("controlmaster", "true" | "ask") => Some("ControlMaster"),
                     ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
                     _ => None,
                 };

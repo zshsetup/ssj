@@ -46,7 +46,14 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
     assert!(matches!(bind(&path), Err(BindError::Exists)));
     let (accepted, mut connections) = mpsc::channel(8);
     let (session, mut commands) = mpsc::channel(8);
-    let master = tokio::spawn(serve(socket, accepted, Default::default(), session));
+    let master = tokio::spawn(serve(
+        socket,
+        accepted,
+        Default::default(),
+        session,
+        None,
+        Vec::new(),
+    ));
 
     let checked = ask(&path, &["-O", "check"]).await;
     assert!(checked.status.success(), "{checked:?}");
@@ -146,7 +153,14 @@ async fn a_session_through_the_master_is_refused_and_ssh_connects_on_its_own() {
     let socket = bind(&path).unwrap();
     let (accepted, _connections) = mpsc::channel(8);
     let (session, _commands) = mpsc::channel(8);
-    tokio::spawn(serve(socket, accepted, Default::default(), session));
+    tokio::spawn(serve(
+        socket,
+        accepted,
+        Default::default(),
+        session,
+        None,
+        Vec::new(),
+    ));
     let output = tokio::process::Command::new("ssh")
         .args(["-F", "/dev/null", "-o", "ConnectTimeout=2", "-S"])
         .arg(&path)
@@ -169,7 +183,14 @@ async fn a_forward_of_stdio_through_the_master_is_a_stream_of_its_session() {
     let socket = bind(&path).unwrap();
     let (accepted, _connections) = mpsc::channel(8);
     let (session, mut commands) = mpsc::channel(8);
-    tokio::spawn(serve(socket, accepted, Default::default(), session));
+    tokio::spawn(serve(
+        socket,
+        accepted,
+        Default::default(),
+        session,
+        None,
+        Vec::new(),
+    ));
     let mut ssh = tokio::process::Command::new("ssh")
         .args(["-F", "/dev/null", "-S"])
         .arg(&path)

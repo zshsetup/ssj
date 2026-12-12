@@ -3145,6 +3145,7 @@ const FORWARD_SSH: &str = concat!(
     "    while [ $# -gt 0 ]; do\n",
     "        if [ \"$1\" = -D ]; then echo \"dynamicforward $2\"; fi\n",
     "        if [ \"$1\" = -W ]; then echo 'sessiontype none'; fi\n",
+    "        if [ \"$1\" = -S ]; then echo \"controlpath $2\"; fi\n",
     "        if [ \"$1 $2\" = '-o ExitOnForwardFailure=yes' ]; then\n",
     "            echo 'exitonforwardfailure yes'\n",
     "        fi\n",
@@ -3698,4 +3699,62 @@ fn sftp_puts_and_gets_a_file_through_ssj() {
         std::fs::read(&back).unwrap() == data,
         "the file changed on the way"
     );
+}
+
+#[test]
+fn a_master_of_ssj_runs_the_sessions_of_its_clients_and_answers_o() {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // a short path, since the path of a socket is limited to about 100 bytes.
+    let ctl = PathBuf::from(format!("/tmp/ssje-{}-{n}", std::process::id()));
+    let ctl_text = ctl.display().to_string();
+    let inner = fake_ssh(FORWARD_SSH);
+    // a line for the master, which `ssj` runs with the real `ssh`, goes to it.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\n\
+case \" $* \" in *' -G '*|*ssj-server*) exec {} \"$@\" ;; esac\n\
+exec ssh -F /dev/null \"$@\"\n",
+        inner.display()
+    ));
+    let mut master = raw_command(&ssh, &["-N", "--master", "-S", &ctl_text])
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ctl.exists() {
+        assert!(Instant::now() < deadline, "no control socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let real = |words: &[&str]| {
+        Command::new("ssh")
+            .args(["-F", "/dev/null", "-S", &ctl_text])
+            .args(words)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let checked = real(&["-O", "check", "somehost"]);
+    assert!(checked.status.success(), "{checked:?}");
+    // a session through the master, on a host that only the master knows.
+    let through = real(&["otherhost", "echo through-$((6*7)); exit 4"]);
+    assert_eq!(text(&through.stdout), "through-42\n", "{through:?}");
+    assert_eq!(through.status.code(), Some(4), "{through:?}");
+    // `ssj` as a client of the master goes to it as well.
+    let output = raw_command(&ssh, &["-S", &ctl_text, "echo also-$((6*7))"])
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(text(&output.stdout), "also-42\n", "{output:?}");
+    let ended = real(&["-O", "exit", "somehost"]);
+    assert!(ended.status.success(), "{ended:?}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = master.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the master stays");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(129));
+    assert!(!ctl.exists());
 }

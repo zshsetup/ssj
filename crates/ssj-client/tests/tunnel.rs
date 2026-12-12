@@ -141,10 +141,8 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         // and the dynamic ones.
         ("localforward 1 [a]:2\ndynamicforward 1080\n", None),
         ("forwardx11 yes\n", Some("ForwardX11")),
-        // `-o ControlMaster=yes` is `-M`, as `ssh -fN -o ControlMaster=yes` and `-O check` use it.
-        ("controlmaster true\n", Some("ControlMaster")),
-        ("controlmaster ask\n", Some("ControlMaster")),
-        ("controlmaster auto\ncontrolmaster false\n", None),
+        // ssj is the master of `-M` and `ControlMaster yes` itself (see `ssj_client::master`).
+        ("controlmaster true\n", None),
         ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
         // a subsystem runs in ssj as well (see `ssj_client::launch`).
         ("sessiontype subsystem\n", None),
@@ -164,6 +162,19 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
 fn a_session_without_a_command_is_known_apart_from_the_settings_for_the_real_ssh() {
     assert!(parse_ssh_config("sessiontype none\n").no_session);
     assert!(parse_ssh_config("forkafterauthentication yes\n").fork);
+    for (lines, master) in [
+        ("controlmaster true\n", true),
+        ("controlmaster ask\n", true),
+        ("controlmaster auto\n", false),
+        ("controlmaster false\n", false),
+    ] {
+        assert_eq!(parse_ssh_config(lines).control_master, master, "{lines:?}");
+    }
+    let path = parse_ssh_config("controlpath /home/me/.ssh/cm-host-22\n").control_path;
+    assert_eq!(
+        path.as_deref(),
+        Some(std::path::Path::new("/home/me/.ssh/cm-host-22"))
+    );
     assert!(!parse_ssh_config("sessiontype default\n").no_session);
 }
 
@@ -209,5 +220,10 @@ fn the_logins_of_ssj_turn_off_what_the_config_would_run_in_their_place() {
     assert_eq!(
         overrides("sessiontype subsystem\n"),
         ["-o", "SessionType=default"]
+    );
+    // a master of ssj listens on the socket, which its logins would take.
+    assert_eq!(
+        overrides("controlmaster true\ncontrolpath /tmp/ctl\n"),
+        ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
     );
 }

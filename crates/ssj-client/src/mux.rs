@@ -9,6 +9,9 @@
 pub const VERSION: u32 = 4;
 /// Longest packet that is taken, as the `sshbuf` of `ssh` limits it.
 pub const MAX_PACKET: usize = 256 * 1024;
+/// The extension of the hello of an `ssj` master, by which `ssj` knows one. `ssh` skips an
+/// extension that it does not know.
+pub const SSJ_EXTENSION: &str = "ssj-master@ssj";
 /// The port of a forward whose host is the path of a Unix socket.
 pub const UNIX_PORT: u32 = 0xffff_fffe;
 
@@ -188,11 +191,36 @@ pub fn parse_request(body: &[u8]) -> Result<Request, Malformed> {
     Ok(request)
 }
 
+/// Whether the body of a hello of a master names the extension of `ssj`.
+pub fn is_ssj_hello(body: &[u8]) -> bool {
+    let mut r = Reader(body);
+    if r.u32() != Ok(MSG_HELLO) || r.u32().is_err() {
+        return false;
+    }
+    while !r.0.is_empty() {
+        let Ok(name) = r.string() else {
+            return false;
+        };
+        let ours = name == SSJ_EXTENSION.as_bytes();
+        if r.string().is_err() {
+            return false;
+        }
+        if ours {
+            return true;
+        }
+    }
+    false
+}
+
 /// Writes the packet of an answer, with its length.
 pub fn encode_reply(reply: &Reply) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     match reply {
-        Reply::Hello => w.u32(MSG_HELLO).u32(VERSION),
+        Reply::Hello => w
+            .u32(MSG_HELLO)
+            .u32(VERSION)
+            .string(SSJ_EXTENSION.as_bytes())
+            .string(b""),
         Reply::Ok { id } => w.u32(S_OK).u32(*id),
         Reply::PermissionDenied { id, reason } => w
             .u32(S_PERMISSION_DENIED)

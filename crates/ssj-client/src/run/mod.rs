@@ -381,3 +381,103 @@ fn notice(args: &Args, text: &str) {
         say(args, text);
     }
 }
+
+/// Container for a session through a master (`ssh -S PATH host cmd`), which the server has
+/// started beside the session of the master, on the descriptors of the client of the master.
+pub struct Sibling {
+    pub identity: ssj_net::Identity,
+    /// The UDP address of the new session.
+    pub addr: std::net::SocketAddr,
+    pub connect: ssj_proto::bootstrap::Connect,
+    pub env: Env,
+    pub size: WindowSize,
+    /// Whether the session has a terminal, which the client of the master has put into raw mode.
+    pub terminal: bool,
+    pub stdin: std::os::fd::OwnedFd,
+    pub stdout: std::os::fd::OwnedFd,
+    pub stderr: std::os::fd::OwnedFd,
+    /// Ends the session: the client of the master has gone.
+    pub hangups: mpsc::UnboundedReceiver<()>,
+}
+
+/// Runs a session through a master until it ends. It reconnects over UDP as any session does,
+/// and has no other way: a stream of `ssh` would need a login.
+pub async fn run_sibling(sibling: Sibling) -> Result<Finished, String> {
+    let Sibling {
+        identity,
+        addr,
+        connect,
+        env,
+        size,
+        terminal,
+        stdin,
+        stdout,
+        stderr,
+        hangups,
+    } = sibling;
+    let (resizes_tx, resizes) = mpsc::unbounded_channel();
+    if terminal && let Ok(tty) = stdin.try_clone() {
+        // the client of the master passes its `SIGWINCH` to the master, as `ssh` does.
+        tokio::spawn(async move {
+            let Ok(mut changes) = signal(SignalKind::window_change()) else {
+                return;
+            };
+            while changes.recv().await.is_some() {
+                let size = rustix::termios::tcgetwinsize(&tty)
+                    .ok()
+                    .and_then(|ws| WindowSize::new(ws.ws_row, ws.ws_col));
+                if let Some(size) = size
+                    && resizes_tx.send(size).is_err()
+                {
+                    return;
+                }
+            }
+        });
+    }
+    let file = |fd: std::os::fd::OwnedFd| tokio::fs::File::from_std(std::fs::File::from(fd));
+    let status: Box<dyn Status> = if terminal {
+        Box::new(crate::status::TitleStatus::default())
+    } else {
+        Box::new(crate::status::NoStatus)
+    };
+    let io = Io {
+        input: Box::new(file(stdin)),
+        output: Box::new(file(stdout)),
+        errors: Box::new(file(stderr)),
+        size,
+        resizes,
+        status,
+        hangups,
+        net: crate::netwatch::start().events,
+        forwards: mpsc::channel(1).1,
+        stdio: None,
+        background: None,
+        control: None,
+    };
+    let params = Params {
+        identity,
+        connect,
+        tiers: vec![Tier::Udp {
+            addr,
+            resolver: None,
+        }],
+        held_stream: false,
+        relay_ready: None,
+        attempt_timeout: ATTEMPT_TIMEOUT,
+        first_attempt_timeout: FIRST_ATTEMPT_TIMEOUT,
+        stream_dead_after: STREAM_DEAD_AFTER,
+        env,
+        detach_key: None,
+        hangup_detaches: false,
+        attach: false,
+        local_echo: false,
+        compress: false,
+        agent: None,
+        announce: None,
+        reconnect: true,
+        raw: !terminal,
+        remote: crate::forward::Remote::default(),
+        linked: std::sync::Arc::default(),
+    };
+    client::run_session(params, io).await
+}

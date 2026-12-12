@@ -125,6 +125,9 @@ pub struct Args {
     pub fork: bool,
     /// `-s`: the command names a subsystem, which the server runs as sshd would.
     pub subsystem: bool,
+    /// `--master`: `ssj` is the master of the clients of the control socket (see
+    /// [`crate::master`]). `-M` runs the real `ssh` for now.
+    pub master: bool,
     /// The process of `-f` that waits in the foreground, when this is the one that goes to the
     /// background.
     pub foreground_pid: Option<u32>,
@@ -213,6 +216,7 @@ impl Args {
             fork: false,
             foreground_pid: None,
             subsystem: false,
+            master: false,
             tty: 0,
             no_tty: false,
             null_input: false,
@@ -696,6 +700,7 @@ impl SshOptions {
         args.no_command = self.no_command;
         (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
         args.subsystem = self.subsystem;
+        args.master = self.master;
         if self.stdio_forward.len() > 1 {
             return Err("stdio forward already specified".to_owned());
         }

@@ -721,23 +721,36 @@ async fn finish_relay(
     Some((addr, RelayKeys::client(&plan.secret), ready))
 }
 
+/// Container for the forwards of a connection.
+struct Forwards {
+    /// The connections that the listeners take, and where the listeners of a master send theirs.
+    accepted: mpsc::Receiver<crate::forward::Accepted>,
+    sender: mpsc::Sender<crate::forward::Accepted>,
+    rules: crate::forward::ListenRules,
+    /// The tasks of the listeners, which `-O exit` ends at once.
+    listeners: Vec<tokio::task::JoinHandle<()>>,
+    /// The remote forwards, which the server listens for.
+    remote: crate::forward::Remote,
+}
+
 /// Starts the listeners of the forwards of the command line and the config, and returns them with
 /// the remote forwards, which the server listens for. A forward that cannot be made is a warning,
 /// and with `ExitOnForwardFailure` the end.
 fn listen_for_forwards(
     args: &Args,
     ssh: Option<&crate::tunnel::SshConfig>,
-) -> Result<
-    (
-        mpsc::Receiver<crate::forward::Accepted>,
-        crate::forward::Remote,
-    ),
-    String,
-> {
+) -> Result<Forwards, String> {
+    let (sender, accepted) = crate::forward::accepted_channel();
     let Some(ssh) = ssh else {
-        return Ok((mpsc::channel(1).1, crate::forward::Remote::default()));
+        return Ok(Forwards {
+            accepted,
+            sender,
+            rules: crate::forward::ListenRules::default(),
+            listeners: Vec::new(),
+            remote: crate::forward::Remote::default(),
+        });
     };
-    let (accepted, mut failures) = crate::forward::listen(&ssh.forwards, ssh.listen);
+    let (listeners, mut failures) = crate::forward::listen(&ssh.forwards, ssh.listen, &sender);
     let (forwards, remote_failures) = crate::forward::remote(&ssh.forwards);
     failures.extend(remote_failures);
     if ssh.exit_on_forward_failure && !failures.is_empty() {
@@ -751,7 +764,13 @@ fn listen_for_forwards(
         exit_on_failure: ssh.exit_on_forward_failure,
         quiet: args.quiet,
     };
-    Ok((accepted, remote))
+    Ok(Forwards {
+        accepted,
+        sender,
+        rules: ssh.listen,
+        listeners,
+        remote,
+    })
 }
 
 /// With `fresh` the server may start the shell of a new session at once (see `Prestart`).
@@ -767,6 +786,27 @@ pub(super) async fn connect_session(
     let exit_code = std::cell::Cell::new(1);
     // set by the client once the session has run, for the logins of the `ssh` channel.
     let linked = Arc::new(AtomicBool::new(false));
+    let mut args = args;
+    if args.master {
+        // `ssh -G` says where the socket is, from `-S` and `-M`. The logins would take it, also
+        // through `-S`, and get neither.
+        let mut asked = vec!["-M".to_owned()];
+        let mut words = args.ssh_options.iter();
+        while let Some(word) = words.next() {
+            if word == "-S" {
+                asked.push(word.clone());
+                asked.extend(words.next().cloned());
+            }
+        }
+        args.forward_options.extend(asked);
+        let mut options = crate::tunnel::NOT_A_MASTER.map(str::to_owned).to_vec();
+        options.extend(
+            crate::tunnel::login_options(&args, true)
+                .into_iter()
+                .skip(2),
+        );
+        args.ssh_options = options;
+    }
     let prepared = async {
         let fingerprint = identity.fingerprint();
         // the login takes longer than `ssh -G`, and the server reads its input only after it, so
@@ -775,7 +815,15 @@ pub(super) async fn connect_session(
         let ssh = crate::tunnel::ssh_config(&args).await;
         // a setting of the config that changes what a login runs needs an option against it on
         // every login of `ssj`, and the login that started without it starts again.
-        let overrides = ssh.as_ref().map(login_overrides).unwrap_or_default();
+        // with `--master` on the line the logins have their options already.
+        let overrides = ssh
+            .as_ref()
+            .map(|c| {
+                let mut c = c.clone();
+                c.control_master &= !args.master;
+                login_overrides(&c)
+            })
+            .unwrap_or_default();
         let fixed;
         let args = if overrides.is_empty() {
             &args
@@ -787,12 +835,28 @@ pub(super) async fn connect_session(
             fixed = with;
             &fixed
         };
+        // a line for the `ControlPath` of an `ssj` master goes to it through the real `ssh`, which
+        // speaks the protocol of the socket: its session runs in the master, and survives a lost
+        // network there.
+        if let Some(path) = ssh.as_ref().and_then(|c| c.control_path.as_deref())
+            && fresh
+            && !args.master
+            && !ssh.as_ref().is_some_and(|c| c.control_master)
+            && crate::master::is_ssj_master(path)
+        {
+            drop(spawned);
+            vlog!(1, "{} is an ssj master: running ssh, which asks it", path.display());
+            return Err(crate::real_ssh::exec(&args.ssh_command, &args.ssh_words));
+        }
         // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
         // real `ssh`, which makes a login of its own.
         let fork = |c: &SshConfig| (c.fork && !args.fork).then_some("ForkAfterAuthentication");
+        // `ControlMaster yes` is `-M`, which runs the real `ssh` until the master of `ssj`
+        // answers all of `-O` (`--master` runs it).
+        let master = |c: &SshConfig| (c.control_master && !args.master).then_some("ControlMaster");
         if let Some(setting) = ssh
             .as_ref()
-            .and_then(|c| c.for_real_ssh.or_else(|| fork(c)))
+            .and_then(|c| c.for_real_ssh.or_else(|| fork(c)).or_else(|| master(c)))
             && fresh
         {
             drop(spawned);
@@ -843,7 +907,7 @@ pub(super) async fn connect_session(
         let env = local_env(args, ssh.as_ref())?;
         // the listeners come before the session, so that a port in use can still end `ssj` with
         // `ExitOnForwardFailure`. What they take waits for the first link.
-        let (forwards, remote) = match listen_for_forwards(args, ssh.as_ref()) {
+        let forwards = match listen_for_forwards(args, ssh.as_ref()) {
             Ok(forwards) => forwards,
             Err(message) => {
                 exit_code.set(255);
@@ -920,13 +984,18 @@ pub(super) async fn connect_session(
             tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
         );
         let ready = (connect, new, env, tiers, held_stream, agent, relay_ready, proxied);
-        Ok::<_, String>((ready, (forwards, remote), launch))
+        let master = ssh
+            .as_ref()
+            .filter(|c| args.master || c.control_master)
+            .and_then(|c| c.control_path.clone());
+        Ok::<_, String>((ready, forwards, launch, master))
     }
     .await;
     let (
         (connect, new_session, env, tiers, held_stream, agent, relay_ready, proxied),
-        (forwards, remote),
+        mut forwards,
         launch,
+        master,
     ) = match prepared {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -937,7 +1006,6 @@ pub(super) async fn connect_session(
 
     // the client follows what the new session runs: on pipes without a terminal, and with no
     // input for a session that runs nothing.
-    let mut args = args;
     if let Some(launch) = &launch {
         args.raw = !launch.terminal;
         args.null_input |= launch.program == Program::Nothing;
@@ -996,11 +1064,55 @@ pub(super) async fn connect_session(
             vlog!(2, "network change sources: {:?}", watch.active);
             watch.events
         },
-        forwards,
+        forwards: forwards.accepted,
         stdio: args.stdio_forward.clone().map(crate::forward::stdio),
         background: args.foreground_pid.map(crate::background::Background::new),
         control: None,
     };
+    let mut io = io;
+    // `--master`: the master of the clients of the `ControlPath`, beside the session.
+    let master = master.and_then(|path| {
+        let socket = match crate::master::bind(&path) {
+            Ok(socket) => socket,
+            Err(crate::master::BindError::Exists) => {
+                // as `ssh` says it, which goes on without the master as well.
+                let shown = path.display();
+                say(
+                    &args,
+                    &format!("ControlSocket {shown} already exists, disabling multiplexing"),
+                );
+                return None;
+            }
+            Err(crate::master::BindError::Failed(err)) => {
+                say(
+                    &args,
+                    &format!("ssj: cannot listen on {}: {err}", path.display()),
+                );
+                return None;
+            }
+        };
+        vlog!(1, "master: listening on {}", path.display());
+        let (session, control) = mpsc::channel(8);
+        io.control = Some(control);
+        // the sessions of the clients run over UDP beside this one, with its identity.
+        let host = tiers.iter().find_map(|tier| match tier {
+            Tier::Udp { addr, .. } => Some(addr.ip()),
+            _ => None,
+        });
+        let sessions_of = host.map(|host| crate::master::SessionsOf {
+            identity: Arc::new(identity.duplicate()),
+            host,
+        });
+        let serve = crate::master::serve(
+            socket,
+            forwards.sender.clone(),
+            forwards.rules,
+            session,
+            sessions_of,
+            std::mem::take(&mut forwards.listeners),
+        );
+        Some(tokio::spawn(serve))
+    });
     let result = run_session(
         Params {
             identity,
@@ -1026,13 +1138,17 @@ pub(super) async fn connect_session(
             }),
             reconnect: !proxied,
             raw: args.raw,
-            remote,
+            remote: forwards.remote,
             linked,
         },
         io,
     )
     .await;
     drop(raw);
+    // the master stays while the sessions of its clients run, as an `ssh` master does.
+    if let Some(master) = master {
+        let _ = master.await;
+    }
 
     match result {
         Ok(Finished::Exited(code)) => {

@@ -159,18 +159,28 @@ impl Default for ListenRules {
     }
 }
 
-/// Starts the listeners of the local and the dynamic forwards (`-L` and `-D`). Returns the
-/// connections that they take, and a message for each forward that cannot listen. A forward
-/// listens if one of its addresses works, as with `ssh`.
-pub fn listen(forwards: &[Forward], rules: ListenRules) -> (mpsc::Receiver<Accepted>, Vec<String>) {
-    let (accepted, receiver) = mpsc::channel(ACCEPTED_QUEUE);
-    let mut failures = Vec::new();
+/// Returns the channel of the connections that the listeners of the forwards take.
+pub fn accepted_channel() -> (mpsc::Sender<Accepted>, mpsc::Receiver<Accepted>) {
+    mpsc::channel(ACCEPTED_QUEUE)
+}
+
+/// Starts the listeners of the local and the dynamic forwards (`-L` and `-D`), which pass the
+/// connections that they take to `accepted`. Returns their tasks, which end the listeners when
+/// they are aborted, and a message for each forward that cannot listen. A forward listens if one
+/// of its addresses works, as with `ssh`.
+pub fn listen(
+    forwards: &[Forward],
+    rules: ListenRules,
+    accepted: &mpsc::Sender<Accepted>,
+) -> (Vec<tokio::task::JoinHandle<()>>, Vec<String>) {
+    let (mut tasks, mut failures) = (Vec::new(), Vec::new());
     for forward in forwards {
-        if let Err(message) = listen_one(forward, rules, &accepted) {
-            failures.push(message);
+        match listen_one(forward, rules, accepted) {
+            Ok(started) => tasks.extend(started),
+            Err(message) => failures.push(message),
         }
     }
-    (receiver, failures)
+    (tasks, failures)
 }
 
 /// Starts the listeners of one local or dynamic forward, which pass their connections to

@@ -72,6 +72,9 @@ pub struct Cli {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Options of ssh")]
 pub struct SshOptions {
+    /// Use protocol 2, the only one (accepted, as by ssh)
+    #[arg(short = '2')]
+    pub protocol_2: bool,
     /// Use IPv4 addresses only
     #[arg(short = '4', overrides_with = "ipv6")]
     pub ipv4: bool,
@@ -162,6 +165,10 @@ pub struct SshOptions {
     /// Run the subsystem that the command names, such as sftp
     #[arg(short = 's')]
     pub subsystem: bool,
+    /// Be the master of the clients of the control socket (-S, ControlPath). `-M` runs the real
+    /// ssh until the master answers `-O proxy` and `-O conninfo`
+    #[arg(long, hide = true)]
+    pub master: bool,
     /// The process of `-f` that waits in the foreground for this one
     #[arg(long, hide = true, value_name = "PID")]
     pub foreground_pid: Option<u32>,

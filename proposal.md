@@ -331,14 +331,15 @@ without the master noticing.
 
 1. The control: the socket, `check`, `exit`, `stop`, and `forward` and `cancel` of `-L`, `-D`,
    and `-R` on the live session (`ClientFrame::Unlisten` for `-O cancel -R`). Done (`master`,
-   `mux`), tested with the real `ssh -O`. A session or a forward of stdio through the master is
-   refused, and `ssh` then makes a connection of its own.
+   `mux`), tested with the real `ssh -O`.
 1. Sessions through the master (`MUX_C_NEW_SESSION`, `MUX_C_NEW_STDIO_FWD`): the descriptors of
    the client over the socket (`SCM_RIGHTS`), and a frame that asks the server for a sibling
-   session over the live connection, without a login. The forward of stdio is done: a stream of
-   the session of the master. `-M` and `ControlMaster yes` go to `ssj`
-   from here on: the regress test `multiplex` runs every session through the master, on a host
-   name that only the master knows.
+   session over the live connection, without a login (`ClientFrame::Spawn`). Done, with the
+   hidden `--master`.
+1. `-O proxy` (the client speaks the connection protocol of SSH to the master: channels, `exec`,
+   `pty-req`, `env`, and the exit status) and `-O conninfo` (the `info` extension). Then `-M` and
+   `ControlMaster yes` go to `ssj`: the regress test `multiplex` runs every session through the
+   master, on a host name that only the master knows, and asks for both.
 1. `ControlPersist`, with `-f`.
 
 ## 7. Forwarding: `-L`, `-R`, `-D`, `-W`, and UDP

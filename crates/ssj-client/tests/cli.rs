@@ -754,6 +754,25 @@ fn the_line_of_sftp_names_a_subsystem_for_the_session() {
 }
 
 #[test]
+fn master_is_taken_and_o_goes_to_the_real_ssh() {
+    let parsed = args(&["--master", "-fN", "-S", "/tmp/ctl", "host"]).unwrap();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+    assert!(parsed.master && parsed.fork);
+    // `-M` runs the real ssh until the master answers all of `-O`.
+    let parsed = args(&["-fNM", "-S", "/tmp/ctl", "host"]).unwrap();
+    let words = ["-fNM", "-S", "/tmp/ctl", "host"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));
+    // `ssh -O` speaks the protocol of the socket, which an `ssj` master answers.
+    let parsed = args(&["-S", "/tmp/ctl", "-O", "check", "host"]).unwrap();
+    let words = ["-S", "/tmp/ctl", "-O", "check", "host"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));
+}
+
+#[test]
 fn fork_goes_to_the_background_and_reads_nothing() {
     let parsed = args(&["-fN", "-L", "8080:db:5432", "host"]).unwrap();
     assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
@@ -764,8 +783,8 @@ fn fork_goes_to_the_background_and_reads_nothing() {
     assert_eq!(parsed.foreground_pid, Some(42));
     assert_eq!(parsed.remote_command.as_deref(), Some("sleep 9"));
     // with an option that the real ssh takes, its line goes on without that of ssj.
-    let parsed = args(&["--foreground-pid", "42", "-fM", "host"]).unwrap();
-    let words = vec!["-fM".to_owned(), "host".to_owned()];
+    let parsed = args(&["--foreground-pid", "42", "-fX", "host"]).unwrap();
+    let words = vec!["-fX".to_owned(), "host".to_owned()];
     assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));
 }
 
@@ -775,4 +794,11 @@ fn send_env_is_kept_for_the_session_to_add_to_the_patterns_of_ssh() {
     assert_eq!(parsed.send_env_add, ["LC_THEME", "EDITOR"]);
     assert!(parsed.send_env.patterns().is_empty());
     assert!(args(&["--send-env", "A-B", "host"]).is_err());
+}
+
+#[test]
+fn protocol_2_is_accepted_as_by_ssh() {
+    let parsed = args(&["-Nn2", "host"]).unwrap();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+    assert!(parsed.no_command && parsed.null_input);
 }

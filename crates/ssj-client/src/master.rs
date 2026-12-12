@@ -1,27 +1,29 @@
-//! The master of shared connections (`-M`, `ControlMaster yes`): a control socket at the
-//! `ControlPath` that speaks the protocol of `ssh` (see [`crate::mux`]), so that any `ssh`, the
-//! real one or `ssj`, asks it with `-O check`, `exit`, `stop`, `forward`, and `cancel`.
+//! The master of shared connections (`--master`, later `-M` and `ControlMaster yes`): a control
+//! socket at the `ControlPath` that speaks the protocol of `ssh` (see [`crate::mux`]), so that
+//! any `ssh`, the real one or `ssj`, asks it with `-O check`, `exit`, `stop`, `forward`, and
+//! `cancel`, and runs sessions and forwards of stdio through it.
 //!
 //! The local and the dynamic forwards of `-O forward` listen here, beside those of the command
-//! line. A remote forward and the end of the master need the session, and go to it as
-//! [`Command`]s. A new session or a forward of stdio through the master is refused for now:
-//! `ssh` then makes a connection of its own.
+//! line. A remote forward, a forward of stdio, a new session, and the end of the master need the
+//! session, and go to it as [`Command`]s. `-O proxy` is refused for now.
 
 use std::io::IoSliceMut;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
 
+use ssj_proto::bootstrap::{Launch, Program};
 use ssj_proto::stream::{ListenAt, Target};
+use ssj_proto::{Env, WindowSize};
 use tokio::io::Interest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::forward::{Accepted, Endpoint, Forward, ListenRules, listen_one};
 use crate::mux::{self, ForwardKind, Reply, Request, UNIX_PORT};
@@ -122,6 +124,29 @@ pub fn bind(path: &Path) -> Result<Socket, BindError> {
     }
 }
 
+/// Container for what the master needs to run the sessions of its clients: the identity of its
+/// own session, which the server lets in, and the address of the server for UDP.
+pub struct SessionsOf {
+    pub identity: Arc<ssj_net::Identity>,
+    pub host: std::net::IpAddr,
+}
+
+/// Whether an `ssj` master listens at `path`: it names the extension of `ssj` in its hello.
+pub fn is_ssj_master(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+    let mut length = [0u8; 4];
+    if stream.read_exact(&mut length).is_err() {
+        return false;
+    }
+    let length = u32::from_be_bytes(length) as usize;
+    let mut body = vec![0u8; length.min(mux::MAX_PACKET)];
+    stream.read_exact(&mut body).is_ok() && mux::is_ssj_hello(&body)
+}
+
 /// The local and the dynamic forwards of `-O forward`, with the tasks of their listeners.
 type Opened = Arc<Mutex<Vec<(mux::Forward, Vec<JoinHandle<()>>)>>>;
 
@@ -135,16 +160,29 @@ struct Shared {
     /// `-O stop`: no more clients.
     stop: Arc<Notify>,
     /// The number of the next session of a client.
-    sessions: Arc<AtomicU32>,
+    next_session: Arc<AtomicU32>,
+    /// What the sessions of the clients need, or `None` to refuse them.
+    sessions_of: Option<Arc<SessionsOf>>,
+    /// `-O exit` came, which ends the sessions of the clients as well.
+    terminated: Arc<AtomicBool>,
+    /// What hangs up the sessions of the clients.
+    hangups: Arc<Mutex<Vec<mpsc::UnboundedSender<()>>>>,
+    /// The listeners of the forwards of the command line.
+    listeners: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 /// Answers the clients of the master until `-O stop`, `-O exit`, or the end of the session,
-/// which drops `session`. The socket goes with the end.
+/// which drops `session`. The socket goes with the end. The sessions of the clients end with
+/// `-O exit`; after another end of the session of the master they run on, and the master waits
+/// for them, as an `ssh` master does. Without `sessions_of` a session of a client is refused,
+/// and `ssh` makes a connection of its own.
 pub async fn serve(
     socket: Socket,
     accepted: mpsc::Sender<Accepted>,
     rules: ListenRules,
     session: mpsc::Sender<Command>,
+    sessions_of: Option<SessionsOf>,
+    listeners: Vec<JoinHandle<()>>,
 ) {
     let shared = Shared {
         accepted,
@@ -152,16 +190,22 @@ pub async fn serve(
         session: session.clone(),
         opened: Arc::default(),
         stop: Arc::new(Notify::new()),
-        sessions: Arc::new(AtomicU32::new(1)),
+        next_session: Arc::new(AtomicU32::new(1)),
+        sessions_of: sessions_of.map(Arc::new),
+        terminated: Arc::new(AtomicBool::new(false)),
+        hangups: Arc::default(),
+        listeners: Arc::new(Mutex::new(listeners)),
     };
+    let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             accepted = socket.listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(client(stream, shared.clone()));
+                    clients.spawn(client(stream, shared.clone()));
                 }
                 Err(err) => vlog!(1, "master: cannot take a client: {err}"),
             },
+            Some(_) = clients.join_next(), if !clients.is_empty() => {}
             () = shared.stop.notified() => {
                 vlog!(1, "master: no more clients (-O stop)");
                 break;
@@ -175,6 +219,15 @@ pub async fn serve(
     for (_, tasks) in shared.opened.lock().expect("not poisoned").drain(..) {
         tasks.iter().for_each(JoinHandle::abort);
     }
+    if shared.terminated.load(Ordering::Relaxed) {
+        for hangup in shared.hangups.lock().expect("not poisoned").drain(..) {
+            let _ = hangup.send(());
+        }
+    }
+    if !clients.is_empty() {
+        vlog!(1, "master: waiting for {} clients to end", clients.len());
+    }
+    while clients.join_next().await.is_some() {}
 }
 
 /// Talks with one client of the master until it leaves.
@@ -206,7 +259,24 @@ async fn client(mut stream: UnixStream, shared: Shared) {
             Request::NewStdioForward { id, host, port } => {
                 return stdio_forward(stream, id, host, port, &shared).await;
             }
-            request => answer(request, &mut stream, &shared).await,
+            Request::NewSession {
+                id,
+                tty,
+                subsystem,
+                term,
+                command,
+                env,
+            } => {
+                let asked = Asked {
+                    tty,
+                    subsystem,
+                    term,
+                    command,
+                    env,
+                };
+                return new_session(stream, id, asked, &shared).await;
+            }
+            request => answer(request, &shared).await,
         };
         let Some(reply) = reply else {
             return;
@@ -233,15 +303,26 @@ async fn next_request(stream: &mut UnixStream) -> Option<Result<Request, mux::Ma
 }
 
 /// Carries out one request, and returns the answer, or `None` to end the talk.
-async fn answer(request: Request, stream: &mut UnixStream, shared: &Shared) -> Option<Reply> {
+async fn answer(request: Request, shared: &Shared) -> Option<Reply> {
     let reply = match request {
-        Request::Hello { .. } | Request::NewStdioForward { .. } => return None,
+        Request::Hello { .. } | Request::NewStdioForward { .. } | Request::NewSession { .. } => {
+            return None;
+        }
         Request::AliveCheck { id } => Reply::Alive {
             id,
             pid: std::process::id(),
         },
         Request::Terminate { id } => {
             vlog!(1, "master: told to end (-O exit)");
+            shared.terminated.store(true, Ordering::Relaxed);
+            // the ports are free once `ssh -O exit` returns, as with `ssh`, which closes them
+            // before the session has ended.
+            for listener in shared.listeners.lock().expect("not poisoned").drain(..) {
+                listener.abort();
+            }
+            for (_, tasks) in shared.opened.lock().expect("not poisoned").drain(..) {
+                tasks.iter().for_each(JoinHandle::abort);
+            }
             let _ = shared.session.send(Command::Terminate).await;
             Reply::Ok { id }
         }
@@ -251,13 +332,6 @@ async fn answer(request: Request, stream: &mut UnixStream, shared: &Shared) -> O
         }
         Request::OpenForward { id, forward } => open(id, forward, shared).await,
         Request::CloseForward { id, forward } => close(id, forward, shared).await,
-        Request::NewSession { id, .. } => {
-            // the descriptors of the session follow, and go with the refusal.
-            for _ in 0..3 {
-                receive_descriptor(stream).await.ok()?;
-            }
-            refused(id, "a new session through an ssj master")
-        }
         Request::Other { id, kind } => refused(id, &format!("the request {kind:#010x}")),
     };
     Some(reply)
@@ -306,6 +380,155 @@ fn descriptor_of(stream: &UnixStream) -> std::io::Result<OwnedFd> {
     Err(std::io::Error::other("no descriptor came with the byte"))
 }
 
+/// Container for the session that a client asks for (`MUX_C_NEW_SESSION`).
+struct Asked {
+    tty: bool,
+    subsystem: bool,
+    term: String,
+    command: String,
+    /// `NAME=VALUE`, of `SendEnv` and `SetEnv` of the client.
+    env: Vec<String>,
+}
+
+/// A session through the master (`ssh -S PATH host cmd`): the server starts it beside the session
+/// of the master, and the master runs it on the descriptors of the client until it ends, which
+/// the exit message tells the client. A client that leaves hangs it up.
+async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Shared) {
+    let mut descriptors = Vec::new();
+    for _ in 0..3 {
+        match receive_descriptor(&stream).await {
+            Ok(descriptor) => descriptors.push(descriptor),
+            Err(_) => return,
+        }
+    }
+    let [stdin, stdout, stderr] = <[OwnedFd; 3]>::try_from(descriptors).expect("three");
+    let reply = |reply: Reply| mux::encode_reply(&reply);
+    let Some(sessions_of) = shared.sessions_of.clone() else {
+        let refusal = refused(id, "a new session through this ssj master");
+        let _ = stream.write_all(&reply(refusal)).await;
+        return;
+    };
+    let size = asked
+        .tty
+        .then(|| rustix::termios::tcgetwinsize(&stdin).ok())
+        .flatten()
+        .and_then(|ws| WindowSize::new(ws.ws_row, ws.ws_col))
+        .or_else(|| WindowSize::new(24, 80))
+        .expect("a size");
+    let mut vars: Vec<(String, String)> = asked
+        .env
+        .iter()
+        .filter_map(|var| var.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    if asked.tty && !asked.term.is_empty() {
+        vars.push(("TERM".to_owned(), asked.term.clone()));
+    }
+    let Ok(env) = Env::new(vars) else {
+        let _ = stream
+            .write_all(&reply(failure(id, "the environment is too large")))
+            .await;
+        return;
+    };
+    let program = match (asked.subsystem, asked.command.is_empty()) {
+        (true, _) => Program::Subsystem(asked.command),
+        (false, true) => Program::Shell,
+        (false, false) => Program::Command(asked.command),
+    };
+    let launch = Launch {
+        program,
+        terminal: asked.tty,
+    };
+    let (answer, answered) = oneshot::channel();
+    let spawn = Command::Spawn {
+        size,
+        env: env.clone(),
+        launch,
+        reply: answer,
+    };
+    if shared.session.send(spawn).await.is_err() {
+        let _ = stream
+            .write_all(&reply(failure(id, "the session has ended")))
+            .await;
+        return;
+    }
+    let connect = match answered.await {
+        Ok(Ok(connect)) => connect,
+        Ok(Err(reason)) => {
+            let _ = stream.write_all(&reply(failure(id, &reason))).await;
+            return;
+        }
+        Err(_) => {
+            let _ = stream
+                .write_all(&reply(failure(id, "the session has ended")))
+                .await;
+            return;
+        }
+    };
+    let Some(port) = connect.udp else {
+        let _ = stream
+            .write_all(&reply(failure(id, "the session has no UDP port")))
+            .await;
+        return;
+    };
+    let session = shared.next_session.fetch_add(1, Ordering::Relaxed);
+    if stream
+        .write_all(&reply(Reply::SessionOpened { id, session }))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    vlog!(
+        1,
+        "master: session {session} for a client ({})",
+        connect.id.as_str()
+    );
+    let (hangup, hangups) = mpsc::unbounded_channel();
+    shared
+        .hangups
+        .lock()
+        .expect("not poisoned")
+        .push(hangup.clone());
+    let sibling = crate::run::Sibling {
+        identity: sessions_of.identity.duplicate(),
+        addr: std::net::SocketAddr::new(sessions_of.host, port),
+        connect,
+        env,
+        size,
+        terminal: asked.tty,
+        stdin,
+        stdout,
+        stderr,
+        hangups,
+    };
+    let running = crate::run::run_sibling(sibling);
+    tokio::pin!(running);
+    // the client sends nothing more: the end of its talk is its end.
+    let mut byte = [0u8; 1];
+    let finished = loop {
+        tokio::select! {
+            finished = &mut running => break finished,
+            read = stream.read(&mut byte) => {
+                if matches!(read, Ok(0) | Err(_)) {
+                    vlog!(1, "master: the client of session {session} left: hanging it up");
+                    let _ = hangup.send(());
+                    break running.await;
+                }
+            }
+        }
+    };
+    let status = match finished {
+        Ok(crate::run::Finished::Exited(code)) => u32::from(code),
+        Ok(crate::run::Finished::Forwarded) => 0,
+        // as `ssh` ends on an error of its own.
+        _ => 255,
+    };
+    let _ = stream
+        .write_all(&reply(Reply::ExitMessage { session, status }))
+        .await;
+}
+
 /// A forward of stdio through the master (`ssh -S PATH -W HOST:PORT`): one stream of the session
 /// on the stdin and the stdout of the client, which the master holds until the stream ends. The
 /// end of the talk tells the client.
@@ -341,7 +564,7 @@ async fn stdio_forward(mut stream: UnixStream, id: u32, host: String, port: u32,
         let _ = stream.write_all(&mux::encode_reply(&reply)).await;
         return;
     }
-    let session = shared.sessions.fetch_add(1, Ordering::Relaxed);
+    let session = shared.next_session.fetch_add(1, Ordering::Relaxed);
     let opened = Reply::SessionOpened { id, session };
     if stream.write_all(&mux::encode_reply(&opened)).await.is_err() {
         return;

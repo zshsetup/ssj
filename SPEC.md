@@ -1329,8 +1329,16 @@ end the socket after the last byte, and a stream that failed stops both tasks.
 
 An `ssj` master (`master`) listens on the `ControlPath` and speaks the protocol of the control
 socket of `ssh` (`PROTOCOL.mux` of OpenSSH, `mux`), so that the real `ssh` and `ssj`, which
-passes `-O` on to it, ask it unchanged. The protocol is version 4 without extensions, so
-`-O conninfo` is refused by `ssh` itself.
+passes `-O` on to it, ask it unchanged. The protocol is version 4. Its hello names the extension
+`ssj-master@ssj`, which `ssh` skips and `ssj` knows its masters by; without the `info` extension
+`ssh` itself refuses `-O conninfo`.
+
+The master runs with the hidden `--master`. `-M` and `ControlMaster yes` or `ask` still run the
+real `ssh`, until the master answers `-O proxy` (the client speaks the connection protocol of SSH
+to the master) and `-O conninfo`, which the regress test `multiplex` asks for. With the switch
+the tests `forward-control` and `connection-timeout` become known failures: they check limits of
+sshd (`PermitOpen`, `AllowTcpForwarding`, `UnusedConnectionTimeout`), which a master in
+`ssj-server` does not follow, as with `cfgmatch`.
 
 - The socket is bound under a name of its own and linked to the path once it is ready, as `ssh`
   does, so a socket at the path, of another master or a stale one, is never taken over
@@ -1358,9 +1366,23 @@ passes `-O` on to it, ask it unchanged. The protocol is version 4 without extens
   client of the master may join, and `SpawnFailed` with the reason. The answer waits for a link
   as those of the listeners do; a link that is lost meanwhile fails the request, since the
   server forgets the answers of a link.
-- A new session through the master is refused (`MUX_S_FAILURE`), and `ssh` then makes a
-  connection of its own. Until sessions through it work, `-M` and `ControlMaster yes` run the real
-  `ssh` (see the proposal for the steps).
+- A session through the master (`ssh -S PATH host cmd`, `MUX_C_NEW_SESSION`) gets the three
+  descriptors of the client, asks the session of the master for a session beside it
+  (`master::Command::Spawn`), answers `MUX_S_SESSION_OPENED`, and runs it in the master
+  (`run::run_sibling`): over UDP to the server of the master, with its identity, on the
+  descriptors, and with no status in a stream of the client. The client puts its terminal into raw
+  mode itself, and passes its `SIGWINCH` to the master, which reads the size of each terminal
+  again. The end sends `MUX_S_EXIT_MESSAGE` with the exit code (255 for any other end), and a
+  client that leaves hangs its session up. A session that the server cannot start (no UDP, no
+  such subsystem, a lost link) is refused, and `ssh` makes a connection of its own.
+- `ssj` for a `ControlPath` where an `ssj` master listens (`master::is_ssj_master`) runs the real
+  `ssh` with the line, which asks the master: the session runs there, and survives a lost network.
+- The logins of the master get `-o ControlMaster=no -o ControlPath=none` and no `-S`
+  (`tunnel::NOT_A_MASTER`), since they would take its socket; `ssh -G` gets `-S` and `-M`, and
+  says where the socket is.
+- `-O exit` closes the listeners of the forwards at once, before it answers, as `ssh` frees the
+  ports before the session has ended, and hangs up the sessions of the clients. After another end
+  of its own session the master waits for theirs, as an `ssh` master does.
 
 ### Surviving a server process restart (optional, later)
 

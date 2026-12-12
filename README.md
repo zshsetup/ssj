@@ -159,7 +159,8 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
-- `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
+- `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead), and
+  so is `-2`, since protocol 2 is the only one.
 - `-L`, `-R`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding"),
   `-N` a session that only carries them, and `-W` one forward on stdin and stdout.
 - `-f` goes to the background once the session runs, after any password, as `ssh -f` does.

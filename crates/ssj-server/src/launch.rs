@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -334,7 +334,17 @@ pub fn run_parent(args: &Args) -> ExitCode {
 /// (`ClientFrame::Spawn`), as the process that `ssh` starts does for a login: a daemon with the
 /// arguments of this one, a new id, and no name, which gets the pin of the client and a start
 /// line. Returns its `SSJ CONNECT` line.
-fn spawn_sibling(prestart: &Prestart, pin: &[u8; 32]) -> Result<String, String> {
+fn spawn_sibling(
+    prestart: &Prestart,
+    pin: &[u8; 32],
+    sshd_config: &Path,
+) -> Result<String, String> {
+    // a subsystem that is not there fails here, as for a login, and the client asks sshd.
+    if let Program::Subsystem(name) = &prestart.launch.program
+        && crate::subsystem::find(name, sshd_config).is_none()
+    {
+        return Err(format!("no subsystem {name:?}"));
+    }
     let exe = std::env::current_exe().map_err(|err| format!("cannot find the server: {err}"))?;
     let id = daemon::random_session_id().map_err(|err| format!("no session id: {err}"))?;
     let start = format_start(prestart).ok_or("the start cannot be sent")?;
@@ -489,6 +499,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         .unwrap_or_else(|| "/bin/sh".into());
     let launch = input.start.as_ref().map(|start| &start.launch);
     let subsystem = |name: &str| crate::subsystem::find(name, settings.sshd_config());
+    let sshd_config = settings.sshd_config().to_owned();
     let (program, shell_args, raw) = program_of(&args, launch, shell, subsystem);
     let config = SessionConfig {
         id: id.clone(),
@@ -518,7 +529,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         forwarding: settings.forwarding,
         // the client of the session is the master of its clients, and so the one to connect.
         siblings: Some(Siblings(Arc::new(move |prestart| {
-            spawn_sibling(&prestart, &pin)
+            spawn_sibling(&prestart, &pin, &sshd_config)
         }))),
     };
 
