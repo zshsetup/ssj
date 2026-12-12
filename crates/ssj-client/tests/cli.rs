@@ -715,6 +715,20 @@ fn the_forwards_go_only_to_ssh_g_which_merges_them_with_the_config() {
 }
 
 #[test]
+fn no_command_makes_a_session_that_only_carries_the_forwards() {
+    let parsed = args(&["-NL", "8080:db:5432", "host"]).unwrap();
+    assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
+    assert!(parsed.no_command);
+    assert_eq!(parsed.forward_options, ["-L", "8080:db:5432"]);
+    // a session without a terminal cannot be joined, so it has no name to join it by.
+    assert!(args(&["-N", "--name", "work", "host"]).is_err());
+    // going to the background is not in ssj yet, and the real ssh runs.
+    let parsed = args(&["-fN", "host"]).unwrap();
+    let words = vec!["-fN".to_owned(), "host".to_owned()];
+    assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));
+}
+
+#[test]
 fn send_env_is_kept_for_the_session_to_add_to_the_patterns_of_ssh() {
     let parsed = args(&["--send-env", "LC_THEME", "--send-env", "EDITOR", "host"]).unwrap();
     assert_eq!(parsed.send_env_add, ["LC_THEME", "EDITOR"]);

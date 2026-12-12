@@ -517,7 +517,7 @@ redraw.
   `-G`, which print what the `ssh` build supports and the configuration of a host and make no
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), `-s`,
   whose subsystem (`sftp` for `sftp`, `scp`, and sshfs) sshd chooses on the host, and the options
-  that are not in `ssj` yet: `-W -w -X -Y -N -f -M -O -Z`. Such a connection does not
+  that are not in `ssj` yet: `-W -w -X -Y -f -M -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
   owes its callers. The value of `-W -w -O` is no destination. The proposal has how `ssj`
   could take them over.
@@ -1279,6 +1279,14 @@ on the server and the client run one.
   while no client is connected, and the client connects it to the target of that forward. The
   listeners live as long as the session, and a client without the forward refuses its streams.
 - A remote forward without a target (`-R PORT`, SOCKS on the host) runs the real `ssh`.
+- `-N` makes a session without a terminal that runs no command and only carries the forwards
+  (`Args::no_command`). The client reads nothing from stdin and asks the server for
+  `--raw --no-command`, and the server runs `/bin/sh -c 'exec sleep 2147483647'` in place of the
+  shell of the user, so that no startup file prints anything and the session ends as any other:
+  when the client hangs up (Ctrl-C, `SIGTERM`, `SIGHUP`), or `ssjs kill` ends it. A lost
+  connection keeps it, and the forwards go on after the reconnect. `-N` with `--name` or
+  `--auto-attach` is an error. `SessionType none` in the config still runs the real `ssh`, since
+  the server starts before `ssh -G` answers.
 - The forwards are made by `ssj-server`, which runs as the user, and not by sshd, so the
   `AllowTcpForwarding`, `PermitOpen`, and `PermitListen` of sshd do not limit them: the user could
   make the same connections with any program on the host. `forwarding = false` in `server.toml`

@@ -3296,3 +3296,35 @@ fn a_remote_forward_that_cannot_listen_ends_ssj_as_ssh_after_a_command_that_ende
         "{output:?}"
     );
 }
+
+#[test]
+fn without_a_command_the_session_carries_the_forwards_until_ssj_is_told_to_end() {
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    let ssh = fake_ssh(FORWARD_SSH);
+    // stdin stays open and is not read, as with `ssh -N`.
+    let client = raw_command(&ssh, &["-N", "-L", &forward])
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut socket = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(socket) => break socket,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(err) => panic!("nothing listens on {port}: {err}"),
+        }
+    };
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    echoes(&mut socket);
+    let status = Command::new("kill")
+        .arg(client.id().to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let output = client.wait_with_output().unwrap();
+    // `ssj` hangs up the session, as for a command, and prints nothing of its own.
+    assert_eq!(output.status.code(), Some(129), "{output:?}");
+    assert_eq!(text(&output.stdout), "", "{output:?}");
+}

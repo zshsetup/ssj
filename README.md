@@ -160,7 +160,8 @@ Of the options of `ssh`, `ssj` takes these and passes them on:
 - `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y` reach every `ssh` to the
   host. `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on.
 - `-e none` is accepted, since `ssj` has no escape character (it has the detach key instead).
-- `-L`, `-R`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding").
+- `-L`, `-R`, `-D`, and `-g` make forwards that survive a lost network (see "Port forwarding"),
+  and `-N` a session that only carries them.
 
 For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without the options of
 `ssj`, so such a connection does not survive a lost network:
@@ -171,7 +172,7 @@ For the other options of `ssh`, `ssj` runs the real `ssh` with the line, without
 - forwarding of stdio and tunnels: `-W -w`
 - X11 forwarding: `-X -Y`
 - connection sharing: `-M -O`
-- and `-N -f -Z`
+- and `-f -Z`
 
 The same holds for a setting of the ssh config that `ssj` does not take yet: a `RemoteForward`
 without a target, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `Tunnel`, and
@@ -182,6 +183,7 @@ without a target, `ForwardX11 yes`, `SessionType`, `ForkAfterAuthentication`, `T
 | `user@host:2222`, `ssh://user@host:2222` | Port of the ssh server, as `-p 2222`. |
 | `-t`, `-tt`, `-T` | A terminal on the host (see "Running a command"). |
 | `-n` | Reads nothing from stdin. |
+| `-N` | Runs no command, for a session that only carries the forwards. |
 | `-A`, `-a` | Agent forwarding, or none. |
 | `-v`, `-vv`, `-vvv`, `--log-file FILE` | Debug output. |
 | `-q`, `--quiet` | No lines about connecting, disconnecting, and detaching. |
@@ -432,6 +434,8 @@ A job keeps running while no client is connected.
 `db:5432` as the host reaches it, as with `ssh`. A connection through the forward survives a lost
 network and a change of it, as the shell does: it waits, and no byte is lost or repeated.
 
+- `ssj -N -L 8080:db:5432 host` runs no command, and keeps the forward until you end `ssj`
+  (Ctrl-C), as `ssh -N` does.
 - `ssj -R 8080:localhost:3000 host` listens on port 8080 of the host and passes each connection to
   port 3000 of your machine. `-R 0:localhost:3000` prints the port that the host picked.
 - `ssj -D 1080 host` answers SOCKS 4, 4a, and 5 on port 1080, for a browser or for

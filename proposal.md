@@ -220,7 +220,7 @@ As implemented in 0.4.0, the shape differs from the plan below:
   program under another name, which the release archive has as links.
 - For an option of `ssh` that `ssj` does not take yet, `ssj` runs the real `ssh` with the line
   (`cli::PASSED_ON`): the queries `-Q` and `-G`, `-s`, and
-  `-W -w -X -Y -N -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
+  `-W -w -X -Y -f -M -O -Z`. So does a setting of the ssh config that `ssj` does
   not take yet (a `RemoteForward` without a target, `ForwardX11`, `SessionType`,
   `ForkAfterAuthentication`, `Tunnel`, and `RemoteCommand`). Nothing is refused: an option moves
   from the real `ssh` to `ssj` when `ssj` does it, with its tests and the regress tests of
@@ -447,7 +447,8 @@ streams start on the client and `-R` streams on the server:
 - The forwards end with the client (exit, detach, give-up time); `-R` listeners close
   with the last connection of the client, as `ssh` closes them with the session.
 - `-N` is a session without a process: the server starts no shell, and the session
-  carries the forwards until the client ends it.
+  carries the forwards until the client ends it. Done, with an idle program in place of
+  the shell (see Forwards in the spec).
 
 ### UDP forwards
 

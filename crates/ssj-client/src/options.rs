@@ -153,6 +153,9 @@ pub struct SshOptions {
     /// Read nothing from stdin, which is /dev/null
     #[arg(short = 'n')]
     pub null_input: bool,
+    /// Run no command: the session only carries the forwards
+    #[arg(short = 'N')]
+    pub no_command: bool,
 }
 
 /// Container for the command line of `ssjs`.

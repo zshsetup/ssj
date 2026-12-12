@@ -386,10 +386,19 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
     } else {
         args.shell_args.clone()
     };
+    // without a command the session waits for its end with a program that does nothing, so that
+    // it ends as any other: when the client hangs up, or the session is killed. No shell of the
+    // user runs, as with `ssh -N`, so nothing of its startup files reaches the client.
+    let (program, shell_args) = if args.no_command {
+        let idle = ["-c", "exec sleep 2147483647"];
+        ("/bin/sh".into(), idle.map(OsString::from).to_vec())
+    } else {
+        (shell, shell_args)
+    };
     let config = SessionConfig {
         id: id.clone(),
         template: SpawnTemplate {
-            program: shell,
+            program,
             args: shell_args,
             env: base_env(),
             cwd: None,

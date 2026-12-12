@@ -118,6 +118,9 @@ pub struct Args {
     /// The session runs without a terminal: its input, output, and errors are pipes, as with
     /// `ssh host command` and no `-t`.
     pub raw: bool,
+    /// `-N`: the session runs no command and only carries the forwards. It has no terminal and
+    /// reads nothing from stdin.
+    pub no_command: bool,
     /// How often `-t` was given: once for a terminal on the host with a command, twice also when
     /// the input is not a terminal.
     pub tty: u8,
@@ -196,6 +199,7 @@ impl Args {
             server_args: Vec::new(),
             remote_command: None,
             raw: false,
+            no_command: false,
             tty: 0,
             no_tty: false,
             null_input: false,
@@ -304,7 +308,7 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
 /// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
 /// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
 /// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
-pub const PASSED_ON: [(char, &str, bool); 12] = [
+pub const PASSED_ON: [(char, &str, bool); 11] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
     ('s', "subsystems such as sftp", false),
@@ -312,7 +316,6 @@ pub const PASSED_ON: [(char, &str, bool); 12] = [
     ('w', "tunnel devices", true),
     ('X', "X11 forwarding", false),
     ('Y', "X11 forwarding", false),
-    ('N', "a connection without a command", false),
     ('f', "going to the background", false),
     ('M', "connection sharing", false),
     ('O', "connection sharing", true),
@@ -488,6 +491,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         .map_err(|e| format!("invalid destination {:?}: {e}", cli.destination))?;
     (args.destination, args.ssh_port) = (parsed.target(), parsed.port);
     cli.ssh_options.apply(&mut args)?;
+    if args.no_command && (args.name.is_some() || args.auto_attach) {
+        return Err(
+            "-N cannot be combined with --name or --auto-attach, since a session without a \
+             terminal cannot be joined"
+                .to_owned(),
+        );
+    }
     Ok(args)
 }
 
@@ -672,6 +682,7 @@ impl SshOptions {
         (args.ssh_options, args.jump_options) = (words, jump);
         args.forward_options = forwards;
         args.null_input = self.null_input;
+        args.no_command = self.no_command;
         Ok(())
     }
 }

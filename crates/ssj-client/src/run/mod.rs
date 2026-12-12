@@ -242,7 +242,12 @@ async fn session(mut args: Args) -> u8 {
         vlog!(2, "ssh is this program: using {}", real.display());
         args.ssh_command = vec![real.to_string_lossy().into_owned()];
     }
-    if args.command == Command::Connect {
+    if args.command == Command::Connect && args.no_command {
+        // as `ssh -N`, which runs no command, wants no terminal, and reads nothing.
+        (args.raw, args.null_input, args.remote_command) = (true, true, None);
+        args.server_args
+            .extend(["--raw", "--no-command"].map(str::to_owned));
+    } else if args.command == Command::Connect {
         let input_terminal =
             !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
         let (terminal, warning) = wants_terminal(&args, input_terminal);
@@ -251,7 +256,7 @@ async fn session(mut args: Args) -> u8 {
         }
         args.raw = !terminal;
     }
-    if args.raw {
+    if args.raw && !args.no_command {
         args.server_args.push("--raw".to_owned());
     }
     if let Some(command) = &args.remote_command {
