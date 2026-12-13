@@ -7,7 +7,11 @@ fn args(words: &[&str]) -> ssj_client::cli::Args {
 }
 
 fn launch(program: Program, terminal: bool) -> Launch {
-    Launch { program, terminal }
+    Launch {
+        program,
+        terminal,
+        compress: false,
+    }
 }
 
 fn command(text: &str) -> Program {
@@ -88,4 +92,15 @@ fn a_command_on_the_line_and_one_in_the_config_are_refused_as_by_ssh() {
     assert_eq!(refused, "Cannot execute command-line and remote command.");
     // a session that may run already cannot run the command of the config.
     assert!(decide(&args(&["--name", "work", "host"]), Some(&config), true).is_err());
+}
+
+#[test]
+fn compression_of_ssh_goes_with_the_launch_for_the_server() {
+    let on = parse_ssh_config("compression yes\n");
+    assert!(decide(&args(&["host"]), Some(&on), true).unwrap().0.compress);
+    assert!(decide(&args(&["-N", "host"]), Some(&on), true).unwrap().0.compress);
+    let off = parse_ssh_config("compression no\n");
+    assert!(!decide(&args(&["host"]), Some(&off), true).unwrap().0.compress);
+    // without an answer of `ssh -G`, nothing is compressed, as the default of `ssh`.
+    assert!(!decide(&args(&["host"]), None, true).unwrap().0.compress);
 }

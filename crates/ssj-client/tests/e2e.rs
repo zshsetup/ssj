@@ -2192,7 +2192,7 @@ fn ssj_edit(config: &Path, editor: &Path, words: &[&str], input: &str) -> Output
 fn edit_without_a_host_changes_client_toml_and_saves_it_privately() {
     use std::os::unix::fs::PermissionsExt;
     let config = short_dir();
-    let editor = editor_script(r#"echo 'compress = "auto"' >> "$1""#);
+    let editor = editor_script(r#"echo 'relay = "none"' >> "$1""#);
     let output = ssj_edit(&config, &editor, &["edit"], "");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
@@ -2204,21 +2204,19 @@ fn edit_without_a_host_changes_client_toml_and_saves_it_privately() {
     let saved = std::fs::read_to_string(&file).unwrap();
     // the template of a new file is kept, and the edit is at the end.
     assert!(saved.contains("#auto_install"), "{saved}");
-    assert!(saved.ends_with("compress = \"auto\"\n"), "{saved}");
+    assert!(saved.ends_with("relay = \"none\"\n"), "{saved}");
     assert_eq!(
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
     assert!(
-        ssj_client::config::Config::from_text(&saved)
-            .unwrap()
-            .compress
-            == Some(ssj_net::Compress::Auto)
+        ssj_client::config::Config::from_text(&saved).unwrap().relay
+            == ssj_client::cli::Relay::None
     );
 
     // a second edit starts from the file.
     let again =
-        editor_script(r#"grep -q 'compress = "auto"' "$1" && echo 'local_echo = "auto"' >> "$1""#);
+        editor_script(r#"grep -q 'relay = "none"' "$1" && echo 'local_echo = "auto"' >> "$1""#);
     let output = ssj_edit(&config, &again, &["edit"], "");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
@@ -2259,14 +2257,14 @@ fn an_invalid_file_can_be_edited_again_and_then_saved() {
     let marker = config.join("second-run");
     // the first run writes a typo, the second one fixes it.
     let editor = editor_script(&format!(
-        r#"if [ -e '{m}' ]; then sed 's/compres /compress /' "$1" > "$1.new" && mv "$1.new" "$1"; else touch '{m}'; echo 'compres = "auto"' >> "$1"; fi"#,
+        r#"if [ -e '{m}' ]; then sed 's/rela /relay /' "$1" > "$1.new" && mv "$1.new" "$1"; else touch '{m}'; echo 'rela = "none"' >> "$1"; fi"#,
         m = marker.display()
     ));
     let output = ssj_edit(&config, &editor, &["edit"], "y\n");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("not valid"));
     let saved = std::fs::read_to_string(config.join("ssj/client.toml")).unwrap();
-    assert!(saved.contains("compress = \"auto\""), "{saved}");
+    assert!(saved.contains("relay = \"none\""), "{saved}");
 }
 
 #[test]
@@ -2341,7 +2339,7 @@ fn the_templates_of_the_two_files_hold_valid_settings_only() {
     assert!(client.lines().count() >= 4, "{client}");
     Config::from_text(&client).unwrap();
     let server = uncommented(&server_template);
-    assert!(server.lines().count() >= 10, "{server}");
+    assert!(server.lines().count() >= 6, "{server}");
     for text in [server_template.as_str(), server.as_str()] {
         let mut child = Command::new(server_binary())
             .arg("--check-config")
@@ -2371,7 +2369,7 @@ fn a_file_that_changed_while_it_was_edited_is_not_overwritten_and_the_text_is_ke
     let dir = config.join("ssj");
     std::fs::create_dir_all(&dir).unwrap();
     for (name, words, other_edit) in [
-        ("client.toml", vec!["edit"], r#"compress = "auto""#),
+        ("client.toml", vec!["edit"], r#"relay = "none""#),
         (
             "server.toml",
             vec!["edit", "user@localhost"],

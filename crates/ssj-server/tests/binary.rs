@@ -90,6 +90,7 @@ async fn run_from_the_start_line(program: Program, script: &str) {
         launch: Launch {
             program,
             terminal: true,
+            compress: false,
         },
     })
     .unwrap();
@@ -389,6 +390,7 @@ async fn a_session_asks_the_server_for_another_beside_it() {
     let launch = Launch {
         program: Program::Command("echo sibling-$((6*7)); exit 5".to_owned()),
         terminal: true,
+        compress: false,
     };
     let spawn = ClientFrame::Spawn {
         request: 7,

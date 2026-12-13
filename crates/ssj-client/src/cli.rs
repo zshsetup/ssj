@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use clap::FromArgMatches;
-use ssj_net::Compress;
 use ssj_proto::{PROTOCOL, SessionName};
 
 use crate::config::AutoInstall;
@@ -154,8 +153,6 @@ pub struct Args {
     /// Join the only session without a client instead of starting another one.
     pub auto_attach: bool,
     pub local_echo: LocalEcho,
-    /// Compression of input and output; `None` leaves it to the files.
-    pub compress: Option<Compress>,
     /// `None` leaves it to the files and the default.
     pub congestion: Option<ssj_net::Congestion>,
     /// `list` prints JSON.
@@ -221,7 +218,6 @@ impl Args {
             relay: Relay::Auto,
             auto_attach: false,
             local_echo: LocalEcho::Off,
-            compress: None,
             congestion: None,
             json: false,
             verbose: 0,
@@ -246,9 +242,6 @@ impl Args {
         }
         if self.congestion.is_none() {
             self.congestion = config.congestion;
-        }
-        if self.compress.is_none() {
-            self.compress = config.compress;
         }
         if !self.explicit.local_echo {
             self.local_echo = config.local_echo;
@@ -752,7 +745,6 @@ impl Session {
             (args.local_echo, args.explicit.local_echo) = (echo, true);
         }
         args.congestion = self.congestion;
-        args.compress = self.compress;
         if let Some(range) = self.port_range {
             args.server_args.extend(["--port-range".to_owned(), range]);
         }

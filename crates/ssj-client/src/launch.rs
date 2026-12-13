@@ -39,9 +39,12 @@ pub fn decide(
     config: Option<&SshConfig>,
     input_terminal: bool,
 ) -> Result<(Launch, Option<&'static str>), String> {
+    // `Compression` of `ssh`, which `-C` turns on.
+    let compress = config.is_some_and(|c| c.compression);
     let nothing = Launch {
         program: Program::Nothing,
         terminal: false,
+        compress,
     };
     if args.no_command || config.is_some_and(|c| c.no_session) {
         return Ok((nothing, None));
@@ -92,5 +95,10 @@ pub fn decide(
                 .to_owned(),
         );
     }
-    Ok((Launch { program, terminal }, warning))
+    let launch = Launch {
+        program,
+        terminal,
+        compress,
+    };
+    Ok((launch, warning))
 }

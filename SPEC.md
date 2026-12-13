@@ -565,7 +565,7 @@ redraw.
   `server.toml` has is an `Option` there, and `Config::with` puts the given ones over the file. The
   bootstrap process starts the daemon with its own arguments and `--daemon-child --session-id ID`,
   and the daemon reads the file itself.
-- The options with a fixed set of values (`--transport`, `--local-echo`, `--compress`,
+- The options with a fixed set of values (`--transport`, `--local-echo`,
   `--congestion`, and `--slow-client` of the server) are enums with `clap::ValueEnum` and
   `serde::Deserialize`, so one definition serves the command line, the config files, and the
   completions: the three shells offer the values after a space and after `=` (Zsh with the doc
@@ -578,7 +578,7 @@ redraw.
   man pages, and the completions come from the definitions of `ssj` and `ssjs`. `ssj-assets` copies the tree
   without the hidden options (`completion_tree`), since the generators list those too, and
   `clap_complete` writes from it the options of each command, their values (the fixed ones of
-  `--transport`, `--local-echo`, `--congestion`, and `--compress`, and files for `-E`,
+  `--transport`, `--local-echo`, and `--congestion`, and files for `-E`,
   `--server-path`, and `--server-binary`), and the commands for the first
   word. What `clap` cannot know is added by `ssj-assets` to each file:
   the hosts of `~/.ssh/config` for the destination and for `--udp-host` (`_ssh_hosts` in Zsh,
@@ -753,7 +753,7 @@ host: `ssj` runs without root and does not change it. Compression helps without 
 The tables below are from the container and loopback runs of an earlier version, with the removed
 `tcp` rows left out. The bulk column is MB/s, the latency is the median in milliseconds, and the
 paste is 8 MiB (2 MiB on the slow link, 4 MiB on the lossy one) in seconds. `udp-z` is `ssj` with
-`compress = "auto"`, and `ssh-C` is `ssh -C`.
+compression (measured with `compress = "auto"`, which is `-C` now), and `ssh-C` is `ssh -C`.
 
 Loopback, zeros (`--raw-bulk`, 256 MiB; this measures the transport and the program):
 
@@ -926,11 +926,13 @@ as the base) times the start until the shell answers a command, and the end afte
   `HostName` and the jump host come from the same answer. The lookup of the address for UDP runs
   while the bootstrap `ssh` runs, and no longer after it.
 
-### Compression (`compress`)
+### Compression (`Compression` of `ssh`)
 
-Optional and off by default (`compress = "auto"` in `client.toml` or `server.toml`, or
-`--compress auto`; the client passes its value to the server it starts). It exists for slow links:
-a build log or a pasted text shrinks to a fifth or less.
+Optional and off by default, as `Compression` of `ssh`, which `ssh -G` reports (also from `-C`).
+The client compresses its input when it is on, and tells the server of a new session in the
+start line (`Launch::compress`); a session through a master does not compress, since the
+protocol of the socket does not carry it. `ssj` has no setting of its own for it. It exists for
+slow links: a build log or a pasted text shrinks to a fifth or less.
 
 - Both directions have a compressed frame: `Compressed` of the server for output and
   `Compressed` of the client for input. The body is a zstd frame of what the plain frame

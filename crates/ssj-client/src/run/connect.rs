@@ -973,7 +973,9 @@ pub(super) async fn connect_session(
             .as_ref()
             .filter(|c| args.master || c.control_master)
             .and_then(|c| c.control_path.clone());
-        Ok::<_, String>((ready, forwards, launch, master))
+        // `Compression` of `ssh`: the input is compressed while the link is the limit.
+        let compress = ssh.as_ref().is_some_and(|c| c.compression);
+        Ok::<_, String>((ready, forwards, launch, master, compress))
     }
     .await;
     let (
@@ -981,6 +983,7 @@ pub(super) async fn connect_session(
         mut forwards,
         launch,
         master,
+        compress,
     ) = match prepared {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -1124,7 +1127,7 @@ pub(super) async fn connect_session(
             hangup_detaches: !args.raw && std::env::var_os("SSH_TTY").is_some(),
             attach,
             local_echo: terminal_out && args.local_echo == LocalEcho::Auto,
-            compress: args.compress == Some(ssj_net::Compress::Auto),
+            compress,
             agent,
             announce: (raw.is_some() && !args.quiet).then(|| Announce {
                 destination: args.destination.clone(),

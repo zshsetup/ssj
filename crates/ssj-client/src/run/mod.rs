@@ -246,11 +246,6 @@ async fn session(mut args: Args) -> u8 {
         }
     };
     args.apply_config(&config);
-    // the server compresses its output when the user asked for compression (or for none)
-    if let Some(choice) = args.compress {
-        args.server_args
-            .extend(["--compress".to_owned(), ssj_net::word(choice)]);
-    }
     if args.ssh_command == ["ssh"]
         && let Some(real) = crate::real_ssh::find()
     {

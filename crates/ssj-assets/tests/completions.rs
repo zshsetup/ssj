@@ -170,7 +170,7 @@ fn bash_offers_the_sessions_of_the_host_after_attach_and_kill() {
     assert_eq!(hosts("ssj me@box ''", 2), "");
     // the values of options: the fixed ones, files, and the hosts of the ssh config
     assert_eq!(hosts("ssj --transport ''", 2), "auto udp stdio");
-    assert_eq!(hosts("ssjs attach me@box --compress ''", 4), "off auto");
+    assert_eq!(hosts("ssjs attach me@box --local-echo ''", 4), "off auto");
     assert_eq!(hosts("ssj --udp-host ''", 2), "boxa boxb");
     assert_eq!(hosts("ssjs attach me@box --udp-host ''", 4), "boxa boxb");
     // an option that the command does not read has no values
@@ -377,9 +377,8 @@ fn fish_offers_the_commands_and_the_hosts() {
 }
 
 /// Options with a fixed set of values, and the values.
-const FIXED: [(&str, &str); 4] = [
+const FIXED: [(&str, &str); 3] = [
     ("--local-echo", "auto off"),
-    ("--compress", "auto off"),
     ("--congestion", "auto bbr cubic"),
     ("--transport", "auto stdio udp"),
 ];
@@ -487,7 +486,7 @@ fn zsh_lists_the_values_of_options_with_a_fixed_set() {
 
 /// The long options of `ssj`.
 const SSJ: &str = "verbose quiet name auto-attach no-auto-attach relay transport \
-    local-echo congestion compress ssh-command server-path server-arg port-range detached-timeout \
+    local-echo congestion ssh-command server-path server-arg port-range detached-timeout \
     install no-install download-url server-binary udp-host detach-key";
 
 /// The options that each command reads, written out again and not taken from the definition that
@@ -499,7 +498,7 @@ const READS: [(&str, &str); 6] = [
     ),
     (
         "attach",
-        "verbose quiet log-file transport local-echo congestion compress ssh-command server-path \
+        "verbose quiet log-file transport local-echo congestion ssh-command server-path \
          server-arg port-range install no-install download-url server-binary udp-host \
          detach-key",
     ),
@@ -582,7 +581,6 @@ fn positions() -> Vec<Position> {
     add("ssj --transport ", words("auto udp stdio"));
     add("ssj --local-echo ", words("off auto"));
     add("ssj --congestion ", words("auto bbr cubic"));
-    add("ssj --compress ", words("off auto"));
     add("ssj --udp-host ", hosts());
     add("ssj -E ", files());
     add("ssj --server-path ", files());
@@ -597,7 +595,7 @@ fn positions() -> Vec<Position> {
         add(&format!("ssjs {command} me@box -"), dashed(reads));
         for (name, values) in [
             ("transport", "auto udp stdio"),
-            ("compress", "off auto"),
+            ("local-echo", "off auto"),
             ("udp-host", "boxa boxb box-c"),
             ("log-file", "FILES"),
             ("server-binary", "FILES"),

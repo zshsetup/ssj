@@ -11,7 +11,7 @@ use std::time::Duration;
 use ssj_config::parsed;
 use ssj_config::serde::Deserializer;
 use ssj_config::serde::de::{Error, Unexpected, Visitor};
-use ssj_net::{Compress, Congestion};
+use ssj_net::Congestion;
 use ssj_proto::EnvFilter;
 
 use crate::cli::{
@@ -47,9 +47,6 @@ pub struct Config {
     /// Bytes that may wait for a connected client (drop).
     #[config(default = 1048576, deserialize_with = live_backlog)]
     pub live_backlog: usize,
-    /// "off" or "auto": compress output when the link is the limit.
-    #[config(default = "off")]
-    pub compress: Compress,
     /// "auto", "bbr", or "cubic".
     #[config(default = "auto")]
     pub congestion: Congestion,
@@ -164,7 +161,6 @@ impl Config {
         self.away_after = flags.away_after.unwrap_or(self.away_after);
         self.slow_client = flags.slow_client.unwrap_or(self.slow_client);
         self.live_backlog = flags.live_backlog.unwrap_or(self.live_backlog);
-        self.compress = flags.compress.unwrap_or(self.compress);
         self.congestion = flags.congestion.unwrap_or(self.congestion);
         self
     }

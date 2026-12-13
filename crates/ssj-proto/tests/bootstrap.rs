@@ -244,6 +244,7 @@ mod start_line {
             launch: Launch {
                 program: Program::Shell,
                 terminal: true,
+                compress: false,
             },
         }
     }
@@ -258,7 +259,11 @@ mod start_line {
             (Program::Subsystem("sftp".to_owned()), false),
         ] {
             let mut wanted = start(vec![]);
-            wanted.launch = Launch { program, terminal };
+            wanted.launch = Launch {
+                program,
+                terminal,
+                compress: true,
+            };
             let line = format_start(&wanted).unwrap();
             assert!(line.len() <= MAX_START_LINE, "{}", line.len());
             assert_eq!(parse_start(line.as_bytes()), Ok(wanted));
@@ -271,7 +276,11 @@ mod start_line {
             (Program::Command("x".repeat(MAX_COMMAND_LEN + 1)), false),
         ] {
             let mut wanted = start(vec![]);
-            wanted.launch = Launch { program, terminal };
+            wanted.launch = Launch {
+                program,
+                terminal,
+                compress: true,
+            };
             assert_eq!(format_start(&wanted), None);
         }
     }

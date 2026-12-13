@@ -149,6 +149,8 @@ pub struct SshConfig {
     /// `ControlMaster yes` or `ask`: `ssj` is the master of the clients of the `ControlPath`
     /// (see [`crate::master`]).
     pub control_master: bool,
+    /// `Compression`: the session compresses what it sends while the link is the limit.
+    pub compression: bool,
     /// `ControlPath`, as `ssh -G` expands it.
     pub control_path: Option<std::path::PathBuf>,
     /// `ForkAfterAuthentication yes`. `ssj` goes to the background only for `-f`, which it knows
@@ -219,6 +221,7 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 (out.no_session, out.subsystem) = (value == "none", value == "subsystem")
             }
             "forkafterauthentication" => out.fork = value == "yes",
+            "compression" => out.compression = value == "yes",
             // `-M` as a setting: this is to be the master, which a client of `-O` asks. `auto`
             // only uses a master where there is one.
             "controlmaster" => out.control_master = matches!(value, "true" | "ask"),

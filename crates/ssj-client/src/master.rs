@@ -539,9 +539,11 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
         (false, true) => Program::Shell,
         (false, false) => Program::Command(asked.command),
     };
+    // the protocol of the socket does not carry `Compression` of the client.
     let launch = Launch {
         program,
         terminal: asked.tty,
+        compress: false,
     };
     let (answer, answered) = oneshot::channel();
     let spawn = Command::Spawn {

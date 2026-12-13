@@ -1692,6 +1692,7 @@ fn prestarted(script: &str) -> SessionConfig {
         launch: ssj_proto::bootstrap::Launch {
             program: ssj_proto::bootstrap::Program::Shell,
             terminal: true,
+            compress: false,
         },
     });
     cfg
@@ -2061,6 +2062,7 @@ async fn a_session_that_cannot_start_others_refuses_a_spawn_and_goes_on() {
     let launch = ssj_proto::bootstrap::Launch {
         program: ssj_proto::bootstrap::Program::Shell,
         terminal: true,
+        compress: false,
     };
     let spawn = ClientFrame::Spawn {
         request: 3,

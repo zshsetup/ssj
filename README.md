@@ -203,7 +203,7 @@ without a target, `ForwardX11 yes`, `ForkAfterAuthentication` without `-f` on th
 | `--port-range 62000:62100` | UDP ports the server may use. |
 | `--install`, `--no-install` | Install the missing server, or never. |
 | `--auto-attach` | Join the only session without a client, or choose from a menu. |
-| `--local-echo auto`, `--compress auto` | See "Local echo" and "Compression". |
+| `--local-echo auto`, `-C` | See "Local echo" and "Compression". |
 
 Run `ssj --help`, `ssjs --help`, `man ssj`, or `man ssjs` for the full lists.
 
@@ -543,14 +543,14 @@ and the real echo replaces it. It is off by default, because it is a guess.
 
 ### Compression
 
-`compress = "auto"` (in `client.toml` or `server.toml`, or `--compress auto`) compresses input and
-output (zstd) while the link is the limit.
+`Compression yes` in your `ssh` configuration, or `-C`, compresses input and output (zstd) while
+the link is the limit, as it makes `ssh` compress.
 
 - A build log or a pasted text shrinks to a fifth or less.
 - Typing is never compressed, and each frame is compressed alone.
-- It is off by default: compressing text of an attacker together with a secret can leak the
-  secret through the size of the data, as with `ssh -C`. See the specification before turning it
-  on for a shell where you paste secrets or print them next to text from others.
+- It is off by default, as in `ssh`: compressing text of an attacker together with a secret can
+  leak the secret through the size of the data, as with `ssh -C`. See the specification before
+  turning it on for a shell where you paste secrets or print them next to text from others.
 
 ### Debug output
 
@@ -589,7 +589,6 @@ transport = "auto"                    # "auto", "udp", or "stdio"
 relay = "auto"                        # "none", "auto", or "first": UDP to the first jump host
 auto_attach = false                   # `ssj host` joins the only session without a client
 local_echo = "off"                    # "off" or "auto": show typed characters at once
-compress = "off"                      # "off" or "auto": compress while the link is the limit
 congestion = "auto"                   # "auto", "bbr", or "cubic": how fast to send
 ```
 
@@ -601,7 +600,6 @@ detached_timeout = "none"             # seconds without a client (default: none)
 max_detached = "none"                 # limit even after a deliberate detach
 replay_capacity = 4194304             # bytes of output kept for a client that is away
 slow_client = "drop"                  # "drop": the job never waits for the link; "wait": like ssh
-compress = "off"                      # "off" or "auto": compress output when the link is the limit
 congestion = "auto"                   # "auto", "bbr", or "cubic"
 live_backlog = 1048576                # bytes that may wait for a connected client (drop)
 away_after = 10                       # seconds a silent client may block the output (wait)

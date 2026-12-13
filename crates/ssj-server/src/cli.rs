@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use ssj_net::{Compress, Congestion};
+use ssj_net::Congestion;
 use ssj_proto::{SessionId, SessionName, is_selector};
 
 use crate::session::SlowClient;
@@ -106,9 +106,6 @@ pub struct Settings {
     /// Bytes that may wait for a connected client
     #[arg(long, value_name = "BYTES", value_parser = parse_live_backlog)]
     pub live_backlog: Option<usize>,
-    /// Compress output when the link is the limit
-    #[arg(long, value_name = "WHEN")]
-    pub compress: Option<Compress>,
     /// How fast to send
     #[arg(long, value_name = "WAY")]
     pub congestion: Option<Congestion>,

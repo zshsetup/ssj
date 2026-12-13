@@ -18,7 +18,6 @@ fn defaults_apply_without_a_file() {
     assert_eq!(config.replay_capacity, 4 << 20);
     assert_eq!(config.slow_client, SlowClient::Drop);
     assert_eq!(config.live_backlog, 1 << 20);
-    assert_eq!(config.compress, ssj_net::Compress::Off);
     assert_eq!(config.congestion, ssj_net::Congestion::Auto);
 }
 
@@ -55,7 +54,6 @@ fn every_key_is_read() {
          max_detached = 86400\n\
          away_after = 30\n\
          slow_client = \"wait\"\n\
-         compress = \"off\"\n\
          congestion = \"cubic\"\n\
          live_backlog = 300000\n",
     )
@@ -67,7 +65,6 @@ fn every_key_is_read() {
     assert_eq!(a.away_after, Duration::from_secs(30));
     assert_eq!(a.slow_client, SlowClient::Wait);
     assert_eq!(a.live_backlog, 300_000);
-    assert_eq!(a.compress, ssj_net::Compress::Off);
     assert_eq!(a.congestion, ssj_net::Congestion::Cubic);
 }
 
@@ -131,7 +128,8 @@ fn mistakes_are_errors_that_name_the_problem() {
             "slow_client: unknown variant `block`, expected `drop` or `wait`",
         ),
         ("live_backlog = 10", "live_backlog: must be between"),
-        ("compress = \"zlib\"", "compress: unknown variant `zlib`"),
+        // compression follows `Compression` of the `ssh` of the client.
+        ("compress = \"auto\"", "unknown field `compress`"),
         (
             "congestion = \"reno\"",
             "congestion: unknown variant `reno`",

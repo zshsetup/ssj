@@ -362,6 +362,9 @@ pub struct Launch {
     pub program: Program,
     /// Whether the program gets a terminal. Without one it runs on pipes (see `crate::pipes`).
     pub terminal: bool,
+    /// Whether the server compresses its output while the link is the limit (`Compression` of
+    /// `ssh`).
+    pub compress: bool,
 }
 
 /// The program of a session.

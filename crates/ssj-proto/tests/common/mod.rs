@@ -86,6 +86,7 @@ pub fn client_frames() -> Vec<ClientFrame> {
             launch: ssj_proto::bootstrap::Launch {
                 program: ssj_proto::bootstrap::Program::Command("cat data".to_owned()),
                 terminal: false,
+                compress: true,
             },
         },
     ]

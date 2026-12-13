@@ -99,7 +99,8 @@ def mosh(options: Options) -> list[str]:
     ]
 
 
-COMPRESS = ["--compress", "auto"]
+# Compression of ssh, which ssj follows; over stdio the ssh channel compresses as well.
+COMPRESS = ["-C"]
 
 CLIENTS: tuple[Client, ...] = (
     Client("ssh", "OpenSSH", ssh, local="ssh"),

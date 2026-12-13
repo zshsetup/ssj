@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
-use ssj_net::{Compress, Congestion};
+use ssj_net::Congestion;
 use ssj_proto::SessionName;
 
 use crate::cli::{LocalEcho, Relay, Transport, parse_detach_key};
@@ -413,10 +413,6 @@ pub struct Session {
     /// How fast to send (default: auto)
     #[arg(long, value_name = "WAY")]
     pub congestion: Option<Congestion>,
-
-    /// Compress input and output while the link is the limit
-    #[arg(long, value_name = "WHEN")]
-    pub compress: Option<Compress>,
 
     /// UDP ports the server may use, such as 60000-61000, or 0 for any
     #[arg(long, value_name = "RANGE")]

@@ -3,7 +3,7 @@
 //! Flags on the command line override the file.
 
 use ssj_config::parsed;
-use ssj_net::{Compress, Congestion};
+use ssj_net::Congestion;
 use ssj_proto::EnvFilter;
 
 use crate::cli::{LocalEcho, Relay, Transport, parse_detach_key};
@@ -52,9 +52,6 @@ pub struct Config {
     /// "off" or "auto": show typed characters at once, before the server echoes them.
     #[config(default = "off")]
     pub local_echo: LocalEcho,
-    /// "off" or "auto": compress while the link is the limit. Not set: the server decides.
-    /// Compressing text of an attacker together with a secret can leak the secret.
-    pub compress: Option<Compress>,
     /// "auto", "bbr", or "cubic": how fast to send. Not set: the server decides. Auto starts
     /// with CUBIC, the fastest on a clean link, and moves to BBR when packets are lost without a
     /// queue (Wi-Fi, mobile, long paths), where CUBIC crawls.
