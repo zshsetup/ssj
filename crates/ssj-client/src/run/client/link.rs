@@ -350,6 +350,9 @@ impl Client {
             return Attempt::Fatal(message);
         }
         self.send_input_again(&link, welcome.input_offset);
+        if self.input_ended {
+            link.send(ClientFrame::InputEnd(self.input.end()));
+        }
         if self.params.agent.is_some() {
             link.send(ClientFrame::AgentOffer);
         }
@@ -367,6 +370,7 @@ impl Client {
                 None => self.race().await?,
             };
             vlog!(2, "sending {}", hello_name(hello));
+            self.start_sent |= matches!(hello, Hello::Start { .. });
             link.send(ClientFrame::Hello(hello.clone()));
             let reply = link.reader.next().await;
             Ok::<_, String>((link, idx, reply))
@@ -416,6 +420,17 @@ impl Client {
                 ) && self.input.end() == 0 =>
             {
                 self.started = false;
+                Err(Attempt::Again)
+            }
+            // an earlier start arrived, and its welcome was lost with the link.
+            Ok(Some(ServerFrame::Error(ErrorCode::AlreadyStarted)))
+                if matches!(hello, Hello::Start { .. }) && self.start_sent =>
+            {
+                vlog!(
+                    1,
+                    "an earlier start reached the server: resuming the session"
+                );
+                self.started = true;
                 Err(Attempt::Again)
             }
             Ok(Some(ServerFrame::Error(ErrorCode::ReplayGap))) => Err(Attempt::Fatal(

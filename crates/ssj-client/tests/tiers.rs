@@ -55,6 +55,7 @@ fn slow_dial(conns: mpsc::Sender<Connection>, delay: Duration) -> Dial {
 async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_time() {
     let (conns, conns_rx) = mpsc::channel::<Connection>(4);
     let config = SessionConfig {
+        raw: false,
         id: SessionId::parse("abcdef012345").unwrap(),
         template: SpawnTemplate {
             program: "/bin/sh".into(),
@@ -70,6 +71,9 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         hello_timeout: Duration::from_secs(5),
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
+        agent_wait: Duration::from_secs(30),
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
+        siblings: None,
         slow_client: SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,
@@ -90,11 +94,16 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
     let io = Io {
         input: Box::new(typed_rx),
         output: Box::new(shown_tx),
+        errors: Box::new(tokio::io::sink()),
         size: WindowSize::new(24, 80).unwrap(),
         resizes,
         status: Box::new(Quiet),
         net,
         hangups: mpsc::unbounded_channel().1,
+        forwards: mpsc::channel(1).1,
+        stdio: None,
+        background: None,
+        control: None,
     };
     let params = Params {
         connect: Connect {
@@ -129,6 +138,10 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         compress: false,
         agent: None,
         announce: None,
+        reconnect: true,
+        raw: false,
+        remote: Default::default(),
+        linked: Default::default(),
     };
     let client = tokio::spawn(run_session(params, io));
 

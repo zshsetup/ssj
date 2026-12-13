@@ -28,6 +28,8 @@ pub struct SpawnSpec {
     pub env: Vec<(OsString, OsString)>,
     pub cwd: Option<PathBuf>,
     pub size: WindowSize,
+    /// Whether the program runs on pipes, with its output as records.
+    pub raw: bool,
 }
 
 /// Future that resolves when the shell has exited. Dropping it ends the shell.
@@ -37,6 +39,9 @@ pub type ExitFuture = Pin<Box<dyn Future<Output = io::Result<ExitStatus>> + Send
 pub trait ShellWriter: AsyncWrite + Send + Unpin + 'static {
     /// Changes the terminal size seen by the shell.
     fn resize(&self, size: WindowSize) -> io::Result<()>;
+
+    /// Closes the input of a program on pipes. A terminal stays open.
+    fn close_input(&mut self) {}
 }
 
 /// Independent parts of a running shell, so that output and input never wait for each other.
@@ -46,6 +51,8 @@ pub struct Parts<R, W> {
     pub reader: R,
     pub writer: W,
     pub exit: ExitFuture,
+    /// Process group of a program on pipes, which gets `SIGHUP` on hangup.
+    pub group: Option<i32>,
 }
 
 /// Running shell that can be taken apart into its [`Parts`].

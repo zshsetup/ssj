@@ -1,24 +1,14 @@
-//! `ssj edit`: change `client.toml` here, or `server.toml` on a host, in `$EDITOR`.
+//! `ssjs edit host`: edits `server.toml` on a host in `$EDITOR`.
 //!
-//! The text is edited in a private temporary file and judged as soon as the editor ends. A file
-//! that is not valid is never saved: the error is shown and the editor can be opened again, as
-//! `visudo` does. The local file is judged by the client, the remote one by `ssj-server
-//! --check-config` on the host, since only the server knows its own keys and defaults.
-//!
-//! Two editors at the same time must not lose each other's work. The save is a compare and swap: it
-//! happens only if the file still has the content that the editor started from (compared by its
-//! SHA-256), under a lock (a `flock` here, a lock directory on the host) that makes the comparison
-//! and the replacement one step. If the file changed meanwhile, nothing is overwritten, and the
-//! edited text is kept in a file whose name is shown.
+//! The server on the host checks the text before it is saved, and an invalid text can be edited
+//! again, as with `visudo`. The save is a compare and swap under a lock directory on the host. If
+//! the file changed meanwhile, the edited text is kept in a file whose name is shown.
 
-use std::fs;
 use std::io::{BufRead, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::bootstrap::{run_remote, run_remote_command, sh_command};
 use crate::cli::Args;
-use crate::config::Config;
 use crate::install::sha256_hex;
 use crate::vlog;
 
@@ -83,13 +73,6 @@ where
     }
 }
 
-/// Why a text could not be saved.
-enum SaveError {
-    /// The file is not what the editor started from.
-    Changed,
-    Other(String),
-}
-
 /// Keeps the edited text in a private file of its own, so that a refused save loses nothing.
 fn keep_copy(text: &str) -> Option<PathBuf> {
     let mut file = tempfile::Builder::new()
@@ -113,61 +96,9 @@ fn changed_message(what: &str, text: &str) -> String {
     }
 }
 
-/// Writes `text` to `path` if the file still holds `original` (nothing, if it does not exist),
-/// through a file in the same directory (mode 0600), so that a reader never sees half of it. A
-/// lock on a file next to it makes the comparison and the replacement one step.
-fn save_local(path: &Path, original: &str, text: &str) -> Result<(), SaveError> {
-    let other = |what: &str, err: std::io::Error| SaveError::Other(format!("{what}: {err}"));
-    let dir = path
-        .parent()
-        .ok_or_else(|| SaveError::Other("the config file has no directory".to_owned()))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| other(&format!("cannot make {}", dir.display()), e))?;
-    let lock_path = dir.join(".client.toml.lock");
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&lock_path)
-        .map_err(|e| other(&format!("cannot open {}", lock_path.display()), e))?;
-    // another editor holds it for the blink of a save.
-    lock.lock()
-        .map_err(|e| other(&format!("cannot lock {}", lock_path.display()), e))?;
-    let current = match fs::read_to_string(path) {
-        Ok(current) => current,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(other(&format!("cannot read {}", path.display()), err)),
-    };
-    if current != original {
-        return Err(SaveError::Changed);
-    }
-    let written = (|| -> std::io::Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(text.as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
-    })();
-    if let Err(err) = written {
-        return Err(other(&format!("cannot save {}", path.display()), err));
-    }
-    // the lock goes with the file handle.
-    drop(lock);
-    Ok(())
-}
-
-/// `ssj edit`, `ssj edit user@host`. Returns the exit code.
+/// Runs `ssjs edit user@host`, and returns the exit code.
 pub async fn run(args: &Args) -> u8 {
-    let result = if args.destination.is_empty() {
-        edit_local().await
-    } else {
-        edit_remote(args).await
-    };
-    match result {
+    match edit_remote(args).await {
         Ok(message) => {
             println!("{message}");
             0
@@ -176,31 +107,6 @@ pub async fn run(args: &Args) -> u8 {
             eprintln!("ssj: {message}");
             1
         }
-    }
-}
-
-async fn edit_local() -> Result<String, String> {
-    let path = ssj_config::path("client.toml")
-        .ok_or("neither XDG_CONFIG_HOME nor HOME is set, so there is no config file")?;
-    let original = ssj_config::read_file("client.toml")?
-        .map(|(_, text)| text)
-        .unwrap_or_default();
-    let current = if original.is_empty() {
-        Config::template()
-    } else {
-        original.clone()
-    };
-    let edited = edit_text(&current, |text| async move {
-        Config::from_text(&text).map(|_| ())
-    })
-    .await?;
-    match edited {
-        Some(text) => match save_local(&path, &original, &text) {
-            Ok(()) => Ok(format!("saved {}", path.display())),
-            Err(SaveError::Changed) => Err(changed_message(&path.display().to_string(), &text)),
-            Err(SaveError::Other(message)) => Err(message),
-        },
-        None => Ok("no changes".to_owned()),
     }
 }
 
@@ -223,7 +129,7 @@ tries=0
 until mkdir "$lock" 2>/dev/null; do
   tries=$((tries+1))
   if [ "$tries" -gt 5 ]; then
-    echo "another ssj edit holds $lock; remove that directory if no editor runs" >&2
+    echo "another ssjs edit holds $lock; remove that directory if no editor runs" >&2
     exit 4
   fi
   sleep 1
@@ -263,7 +169,7 @@ async fn edit_remote(args: &Args) -> Result<String, String> {
         let template = run_remote(args, &["--config-template".to_owned()], "").await?;
         if template.server_missing() {
             return Err(format!(
-                "ssj-server is not installed on {}; run `ssj install {}` first",
+                "ssj-server is not installed on {}; run `ssjs install {}` first",
                 args.destination, args.destination
             ));
         }
@@ -285,7 +191,7 @@ async fn edit_remote(args: &Args) -> Result<String, String> {
             let checked = run_remote(&args, &["--check-config".to_owned()], &text).await?;
             if checked.server_missing() {
                 return Err(format!(
-                    "ssj-server is not installed on {}; run `ssj install {}` first",
+                    "ssj-server is not installed on {}; run `ssjs install {}` first",
                     args.destination, args.destination
                 ));
             }

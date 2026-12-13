@@ -49,10 +49,11 @@ pub fn runtime_dir() -> PathBuf {
     dir
 }
 
-/// A UDP port that is free now. Fixed ports would collide with daemons of earlier runs.
+/// Returns ten UDP ports from one that is free now, so that a server binds the next one when
+/// another process takes the first. Fixed ports would collide with daemons of earlier runs.
 pub fn free_range() -> (u16, u16) {
     let port = free_port();
-    (port, port)
+    (port, port + 9)
 }
 
 /// A UDP port for a server that is free now.

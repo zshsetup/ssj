@@ -55,12 +55,13 @@ def ssj(options: Options, *extra: str) -> list[str]:
     """The ssj client, with a path to its server file."""
     argv = [
         options.ssj,
-        "connect",
+        # a terminal on the host, as `ssh -tt` gets above
+        "-tt",
         "--server-path",
         options.server,
         "--ssh-command",
         options.ssh_command,
-        # a session that an earlier run left behind must not be joined, whatever client.toml says
+        # a session that an earlier run left must not be joined, whatever SSJ_AUTO_ATTACH says
         "--no-auto-attach",
     ]
     if not options.allow_drop:
@@ -98,7 +99,8 @@ def mosh(options: Options) -> list[str]:
     ]
 
 
-COMPRESS = ["--compress", "auto"]
+# Compression of ssh, which ssj follows; over stdio the ssh channel compresses as well.
+COMPRESS = ["-C"]
 
 CLIENTS: tuple[Client, ...] = (
     Client("ssh", "OpenSSH", ssh, local="ssh"),

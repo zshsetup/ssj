@@ -1,5 +1,6 @@
 //! The client of a running session: the loop that passes bytes, acknowledges, and reconnects.
 
+mod control;
 mod link;
 mod pump;
 
@@ -8,7 +9,10 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use quinn::Endpoint;
+use ssj_net::streams::Hub;
 use ssj_proto::compress::Compressor;
+use ssj_proto::pipes::Parser;
+use ssj_proto::stream::{Side, StreamId};
 use ssj_proto::{ClientFrame, ExitStatus, Hello, ReplayBuffer, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -190,10 +194,16 @@ struct Client {
     compress: bool,
     compressor: Compressor,
     stdin_open: bool,
+    /// Whether the input of a session on pipes ended, which every connection repeats.
+    input_ended: bool,
+    /// Parser of the records of a session on pipes, across connections.
+    records: Parser,
     chunk: Vec<u8>,
     size: WindowSize,
-    /// Whether a `Start` may have reached the server already.
+    /// Whether the session runs: a welcome came, so the next hello is a resume.
     started: bool,
+    /// Whether a `Start` went out, whose welcome may have been lost with its link.
+    start_sent: bool,
     net: Option<mpsc::UnboundedReceiver<Cause>>,
     tracker: Tracker,
     /// The message that should be on the screen, and the one that is.
@@ -201,7 +211,27 @@ struct Client {
     status_shown: Option<String>,
     /// Since when the status waits for the end of a sequence of the remote side.
     status_blocked_since: Option<Instant>,
+    /// Forwarded streams, which outlive the links.
+    hub: Hub,
+    /// Whether the server answered each remote forward, so each is reported once.
+    answered: Vec<bool>,
+    /// Exit code held back until every remote forward is answered (`ExitOnForwardFailure`).
+    held_exit: Option<u8>,
+    /// Sender for finished connects of streams that the server opens.
+    connects: mpsc::UnboundedSender<(StreamId, Connected)>,
+    connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
+    /// Stream of `-W` and the task that writes it to stdout.
+    stdio: Option<(StreamId, tokio::task::JoinHandle<()>)>,
+    /// Foreground process of `-f`, until the session runs.
+    background: Option<crate::background::Background>,
+    /// Requests of the master clients, if this is a master (`-M`).
+    control: Option<mpsc::Receiver<crate::master::Command>>,
+    /// Remote forwards that the master clients added.
+    added: control::Added,
 }
+
+/// Socket to the target of a stream, or why it was not reached.
+type Connected = Result<Box<dyn ssj_net::streams::Socket>, String>;
 
 /// Runs one session until it ends, and returns how it ended.
 pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
@@ -213,6 +243,16 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
     let compress = params.compress;
     let mut io = io;
     let net = Some(std::mem::replace(&mut io.net, mpsc::unbounded_channel().1));
+    let answered = vec![false; params.remote.forwards.len()];
+    let (connects, connects_rx) = mpsc::unbounded_channel();
+    // the stream of `-W` opens once and continues over every link.
+    let mut hub = Hub::new(Side::Client);
+    let background = io.background.take();
+    let control = io.control.take();
+    let stdio = io.stdio.take().and_then(|stdio| {
+        let id = hub.open(stdio.target, stdio.socket)?;
+        Some((id, stdio.written))
+    });
     Client {
         endpoint: None,
         params,
@@ -237,9 +277,21 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         compress,
         compressor: Compressor::new(),
         stdin_open: true,
+        input_ended: false,
+        records: Parser::new(),
         chunk: vec![0u8; 16 * 1024],
         size,
         started: false,
+        start_sent: false,
+        hub,
+        answered,
+        held_exit: None,
+        connects,
+        connects_rx,
+        stdio,
+        background,
+        control,
+        added: control::Added::default(),
     }
     .run()
     .await
@@ -278,6 +330,11 @@ impl Client {
                             self.clear_status_at_end().await;
                             return Ok(finished);
                         }
+                        Pumped::Lost if !self.params.reconnect => {
+                            vlog!(1, "connection lost, and it is not made again");
+                            self.clear_status_at_end().await;
+                            return Ok(Finished::Lost);
+                        }
                         Pumped::Lost => vlog!(1, "connection lost, reconnecting"),
                         Pumped::Switch(better, tier) => {
                             vlog!(1, "switching to {}", self.params.tiers[tier].name());
@@ -293,6 +350,15 @@ impl Client {
                 Attempt::Retry => {
                     if self.try_next_tier() {
                         continue;
+                    }
+                    if !self.params.reconnect {
+                        vlog!(1, "the attempt failed, and no other is made");
+                        self.clear_status_at_end().await;
+                        return if self.started {
+                            Ok(Finished::Lost)
+                        } else {
+                            Err("the first connection failed, and no other is made".to_owned())
+                        };
                     }
                 }
             }
@@ -331,6 +397,9 @@ impl Client {
         }
         self.failures = 0;
         self.linked_once = true;
+        self.params
+            .linked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.started = true;
         vlog!(
             1,
@@ -356,8 +425,7 @@ impl Client {
         else {
             return;
         };
-        // without the message of the day of a login, nothing else says when the session begins.
-        // The terminal is raw by now, hence the carriage return.
+        // nothing else announces the session. The terminal is raw, hence the carriage return.
         let what = if *started || matches!(hello, Hello::Start { .. }) {
             "started session"
         } else {
@@ -370,8 +438,10 @@ impl Client {
         // no transport: the first connection is often the `ssh` channel, which hands over to QUIC
         // a moment later, and `-v` tells both.
         let line = format!("[{what} {session} on {destination}]\r\n");
-        let _ = self.io.output.write_all(line.as_bytes()).await;
+        // stderr, as for `ssh`, so stdout carries only session output. The flush keeps the order
+        // on a shared terminal.
         let _ = self.io.output.flush().await;
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
 
     /// Says that an attempt failed, in the debug output and in the status.
@@ -471,7 +541,7 @@ impl Client {
                                 return Ok(Some(finished));
                             }
                         }
-                        _ => self.stdin_open = false,
+                        _ => self.end_input(None),
                     }
                 }
                 Some(size) = self.io.resizes.recv() => self.size = size,
@@ -505,6 +575,21 @@ impl Client {
         if unacked > 0 && (force || unacked >= ACK_BYTES) {
             let _ = out.send(ClientFrame::OutputAck(self.output_offset));
             self.acked_output = self.output_offset;
+        }
+    }
+
+    /// Records the end of the input, and passes it on for a session on pipes.
+    ///
+    /// A shell on a terminal keeps running, as with `ssh`.
+    fn end_input(&mut self, link: Option<&mpsc::UnboundedSender<ClientFrame>>) {
+        self.stdin_open = false;
+        if !self.params.raw {
+            return;
+        }
+        self.input_ended = true;
+        if let Some(link) = link {
+            vlog!(2, "the input ended after {} bytes", self.input.end());
+            let _ = link.send(ClientFrame::InputEnd(self.input.end()));
         }
     }
 

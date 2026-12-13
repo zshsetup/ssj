@@ -22,6 +22,7 @@ fn info(state: SessionState) -> SessionInfo {
         state,
         age_secs: 3600,
         protocol: 1,
+        raw: false,
     }
 }
 

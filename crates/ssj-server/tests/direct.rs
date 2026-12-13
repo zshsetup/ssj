@@ -16,6 +16,7 @@ fn spec(script: &str, size: WindowSize) -> SpawnSpec {
         env: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
         cwd: None,
         size,
+        raw: false,
     }
 }
 
@@ -98,4 +99,44 @@ async fn shell_gets_only_the_environment_of_the_spec() {
     // the test process itself has these.
     assert!(!output.contains("HOME="), "{output}");
     assert!(!output.contains("CARGO"), "{output}");
+}
+
+#[tokio::test]
+async fn ssh_tty_names_the_terminal_of_the_shell_and_only_with_a_terminal() {
+    // `SSH_TTY` names the terminal of the session, as with sshd.
+    let script = r#"test "$SSH_TTY" = "$(tty)" && echo same; echo "[$SSH_TTY]""#;
+    let shell = Direct
+        .spawn(
+            &id(),
+            SpawnSpec {
+                env: vec![
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                    // the terminal of the login.
+                    ("SSH_TTY".into(), "/dev/pts/999".into()),
+                ],
+                ..spec(script, size(24, 80))
+            },
+        )
+        .await
+        .unwrap();
+    let mut parts = shell.split();
+    let output = read_all(&mut parts.reader).await;
+    assert!(output.contains("same"), "{output}");
+    assert!(!output.contains("999"), "{output}");
+
+    let shell = Direct
+        .spawn(
+            &id(),
+            SpawnSpec {
+                raw: true,
+                ..spec(r#"echo "[$SSH_TTY]""#, size(24, 80))
+            },
+        )
+        .await
+        .unwrap();
+    let mut parts = shell.split();
+    let mut records = Vec::new();
+    parts.reader.read_to_end(&mut records).await.unwrap();
+    // one stdout record: channel, length, and the line.
+    assert!(records.ends_with(b"[]\n"), "{records:?}");
 }

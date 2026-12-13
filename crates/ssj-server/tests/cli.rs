@@ -164,16 +164,16 @@ fn congestion_control_takes_a_known_way() {
     assert!(args(&["--congestion"]).is_err());
 }
 
+// compression comes from the start line.
 #[test]
-fn compression_is_auto_or_off() {
-    assert_eq!(
-        args(&["--compress", "auto"]).unwrap().settings.compress,
-        Some(ssj_net::Compress::Auto)
-    );
-    assert_eq!(
-        args(&["--compress", "off"]).unwrap().settings.compress,
-        Some(ssj_net::Compress::Off)
-    );
-    assert!(args(&["--compress", "on"]).is_err());
-    assert!(args(&["--compress"]).is_err());
+fn compression_has_no_flag() {
+    assert!(args(&["--compress", "auto"]).is_err());
+}
+
+#[test]
+fn a_session_without_a_command_has_no_terminal_and_no_shell_arguments() {
+    let parsed = args(&["--raw", "--no-command"]).unwrap();
+    assert!(parsed.raw && parsed.no_command);
+    assert!(args(&["--no-command"]).is_err());
+    assert!(args(&["--raw", "--no-command", "--shell-arg", "-c"]).is_err());
 }

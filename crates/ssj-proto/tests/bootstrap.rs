@@ -231,7 +231,8 @@ fn the_stream_of_stdio_starts_after_the_sync_header_whatever_came_before() {
 
 mod start_line {
     use ssj_proto::bootstrap::{
-        BootstrapError, MAX_START_LINE, Prestart, format_start, parse_start,
+        BootstrapError, Launch, MAX_COMMAND_LEN, MAX_START_LINE, Prestart, Program, format_start,
+        parse_start,
     };
     use ssj_proto::{Env, WindowSize};
 
@@ -240,6 +241,47 @@ mod start_line {
             size: WindowSize::new(30, 100).unwrap(),
             env: Env::new(vars).unwrap(),
             agent: true,
+            launch: Launch {
+                program: Program::Shell,
+                terminal: true,
+                compress: false,
+            },
+        }
+    }
+
+    #[test]
+    fn the_program_and_the_terminal_of_the_session_go_with_the_start() {
+        for (program, terminal) in [
+            (Program::Shell, false),
+            (Program::Command("tmux new -A -s 'a b'".to_owned()), true),
+            (Program::Command("x".repeat(MAX_COMMAND_LEN)), false),
+            (Program::Nothing, false),
+            (Program::Subsystem("sftp".to_owned()), false),
+        ] {
+            let mut wanted = start(vec![]);
+            wanted.launch = Launch {
+                program,
+                terminal,
+                compress: true,
+            };
+            let line = format_start(&wanted).unwrap();
+            assert!(line.len() <= MAX_START_LINE, "{}", line.len());
+            assert_eq!(parse_start(line.as_bytes()), Ok(wanted));
+        }
+        // nothing on a terminal, and an empty or too long command.
+        for (program, terminal) in [
+            (Program::Nothing, true),
+            (Program::Command(String::new()), false),
+            (Program::Subsystem(String::new()), false),
+            (Program::Command("x".repeat(MAX_COMMAND_LEN + 1)), false),
+        ] {
+            let mut wanted = start(vec![]);
+            wanted.launch = Launch {
+                program,
+                terminal,
+                compress: true,
+            };
+            assert_eq!(format_start(&wanted), None);
         }
     }
 
@@ -294,6 +336,11 @@ mod start_line {
             format!("SSJ START {}\n", &hex[..hex.len() - 2]),
             // a frame that is not a start.
             "SSJ START 0000000105\n".to_owned(),
+            // a start line without the launch, and one with a third field.
+            format!("SSJ START {}\n", hex.split(' ').next().unwrap()),
+            format!("SSJ START {hex} 00\n"),
+            // a launch of nothing on a terminal.
+            format!("SSJ START {} 0201\n", hex.split(' ').next().unwrap()),
             format!("SSJ PIN {hex}\n"),
         ] {
             assert_eq!(

@@ -1,0 +1,18 @@
+# OpenSSH regress tests that fail with ssj as ssh, by cause (see README.md).
+
+# sshd removes the SSH_USER_AUTH file when the login ends
+authinfo
+# a forced command runs instead of the server
+key-options
+cert-userkey
+agent-restrict
+forcecommand
+# a command outlives its connection, so ChannelTimeout does not end it
+channel-timeout
+# ssj-server cannot read the forwarding options of authorized_keys
+cfgmatchlisten
+forward-control
+# UnusedConnectionTimeout does not end the session of an ssj master
+connection-timeout
+# an ssj master has no SSH algorithms to report, and refuses -O proxy
+multiplex

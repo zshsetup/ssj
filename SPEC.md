@@ -43,7 +43,7 @@ the workspace root):
    certificate fingerprint on stdout (`SSJ CONNECT <id> <udp:PORT|none> none <fingerprint> [new] [name=NAME] [socket=PATH]`; the third field was the TCP port of earlier servers, and the client reads and ignores it), and detaches from the `ssh`
    channel. The optional field `new` says that this server has just made the session; a session
    that ran leaves it out, and the client then reads the first line as `attached to session`. The
-   optional field `name=NAME` gives the name of the session, so that `ssj attach HOST` and a join
+   optional field `name=NAME` gives the name of the session, so that `ssjs attach HOST` and a join
    by an id show it too; each field stands once, `new` first, and anything else is an error. The range defaults to 60000 to 61000 and is set with `--port-range LOW:HIGH`, which
    the client also accepts and passes on to `ssj-server`. `--port-range 0` takes any port that the
    kernel gives, for hosts where the range is full or filtered anyway.
@@ -52,12 +52,28 @@ the workspace root):
 
 The shell of a fresh session starts during the bootstrap:
 
-- After the pin line the client writes a second line, `SSJ START <hex>`, where the hex is a
-  `Hello::Start` frame (window size, selected environment, agent flag), the frame that the client
-  sends later anyway, decoded by the same code and under the same limits. A server that does not
-  find the line, or finds a broken one, ignores it, and the shell starts with the `Hello` as before.
-  Only a plain connect sends it, not `ssj attach` and not a join of a running session.
-- The daemon starts the shell at once, with `accept_env` applied as for a `Hello`, and the shell
+- After the pin line the client writes a second line, `SSJ START <hex> <hex>`. The first hex is
+  a `Hello::Start` frame (window size, selected environment, agent flag), the frame that the client
+  sends later anyway, decoded by the same code and under the same limits. The second is a
+  `Launch` in `postcard`: the program (the shell, a command of at most 32 KiB, a subsystem, or
+  nothing) and whether it gets a terminal. A server that does not find the line, or finds a
+  broken one, ignores it, and the shell starts with the `Hello` as before. Only a plain connect
+  sends it, not `ssjs attach` and not a join of a running session.
+- The client writes the line once `ssh -G` has answered, while the login runs. The launch is
+  decided from the line and the config (`launch::decide`), as `ssh` decides it: `-N`, `-W`, or
+  `SessionType none` run nothing; a command of the line or `RemoteCommand` runs with
+  `$SHELL -c`, and both at once end `ssj` with 255 and the message of `ssh`; `-T`, `-t`, `-tt`,
+  and else `RequestTTY` decide the terminal. The daemon takes the launch in place of its arguments
+  (`--raw`, `--no-command`, and the command in `--shell-arg`), which the login was started with
+  before the config was known. Without a start line those arguments stand.
+- The logins of `ssj` read the same config. Where `ssh -G` shows `RemoteCommand` or
+  `SessionType none` or `subsystem`, every login gets `-o RemoteCommand=none` or
+  `-o SessionType=default` before
+  the options of the user, and the login that started without them starts again
+  (`tunnel::login_overrides`; the relay gets those of the jump host). Without the setting the
+  options stay off, since an `ssh` older than it refuses them. `RequestTTY` needs nothing: the
+  logins pass `-T`.
+- The daemon starts the shell at once, with `AcceptEnv` applied as for a `Hello`, and the shell
   runs its startup files while the client makes the handshake. What the shell prints waits in the
   replay buffer.
 - The first `Start` hello of a client then joins the running shell: the welcome is 0 and 0 as for
@@ -137,7 +153,9 @@ protocol version, and two peers talk only if their versions are equal.
   protocol 1, which was written by hand with a type byte and fixed-width integers. Protocol 3
   added the size of the terminal in pixels to the window size (width and height as `u16`, 0 if the
   terminal does not tell). The server sets it on the terminal of the shell, so that programs find
-  the size of a cell as they do over `ssh`.
+  the size of a cell as they do over `ssh`. Protocol 4 added sessions without a terminal (see
+  Running a command): the frame `InputEnd`, the error `NoTerminal`, and the records of stdout and
+  stderr in the output stream (`ssj_proto::pipes`), and the frames of streams (see Streams).
 
 ### Reconnect (client)
 
@@ -156,7 +174,8 @@ was lost for good). Then:
    If the session is gone, or the server claims the client has seen bytes that never existed
    (`ReplayGap`), the client stops with a clear message.
 1. If the first `Start` may not have arrived, the client tries `Resume` first and falls back to
-   `Start` when the server answers `NotStarted`.
+   `Start` when the server answers `NotStarted`. If a `Start` arrived and its welcome was lost, the
+   next `Start` gets `AlreadyStarted`, and the client resumes the session.
 1. While there is no connection, the detach key still works, so the user is never stuck. The server is not
    told, and the session keeps running with its timeout.
 
@@ -231,7 +250,7 @@ client uses this channel instead of a second login. If the client closes the cha
 ends. A server that ends at once (`--no-hold`, or an older one) makes the client log in again, so
 the wire protocol is unchanged. Later streams, spares and mirrors open their own logins.
 
-The choice is `--transport auto|udp|stdio` or `transport` in `client.toml`. `auto`
+The choice is `--transport auto|udp|stdio` or `SSJ_TRANSPORT`. `auto`
 races UDP against the first stream (the `ssh` channel): QUIC starts first, the stream starts 300
 milliseconds later if QUIC has not opened, and the first connection that opens carries the
 session. Before the first connection QUIC is given 1.5 seconds and the stream, which needs a whole
@@ -244,10 +263,10 @@ wins, the QUIC attempt keeps opening, and the session moves to it after one seco
 (`MOVE_TO_QUIC_AFTER`), so a short command ends on the stream and a longer one roams over QUIC.
 The second matters on Wi-Fi: the access point of a host in power save can hold the last packets of
 the handshake for 100 to 300 ms while QUIC already counts as open on the client, and a move then
-stops the output for that long. With `ssj connect host ls` on a LAN over Wi-Fi this took the
+stops the output for that long. With `ssj host ls` on a LAN over Wi-Fi this took the
 command from 0.90 s (`ssh` 0.52 s) to 0.53 s. A server before 0.2.1 does not send the exit status
 again to a connection that replaces another, so a command that ends during the move hangs there;
-`ssj install` updates it.
+`ssjs install` updates it.
 
 A reconnect
 races the same way: when the session runs on a stream, the stream starts at once and
@@ -255,7 +274,7 @@ QUIC beside it, so a network where UDP works again is found without a delay and 
 does not costs nothing. A change of the network while the session is on a stream also tries QUIC
 (1.5 seconds) on the new path, without touching the working connection; if it opens, the client
 resumes over it and drops the stream (`Pumped::Switch`). Auto leaves out UDP when `ssh -G` shows a
-`proxyjump` or `proxycommand` for the host, unless a relay is used (below). After a connection was made, its transport is kept
+`proxyjump` (or, with `SSJ_PROXY_COMMAND=allow`, a `proxycommand`) for the host, unless a relay is used (below). After a connection was made, its transport is kept
 for three failed attempts before the next partner is tried, since the network is the likelier
 culprit. The server offers what it is told to
 (`--no-udp`); the `ssh` channel is always there.
@@ -269,7 +288,7 @@ the packets to the server over `ssh`. The QUIC connection stays between the clie
 server, with the pinned certificates of the direct case, so the jump host sees ciphertext only
 and can drop packets, not read or change them. Hosts after the first jump host stay on `ssh`
 (`ssh -J rest host`); a first jump host behind a jump host of its own gets no relay, and a
-`proxycommand` cannot be followed.
+`proxycommand` cannot be followed (see below).
 
 1. **The relay on the jump host.** Beside the connection to the destination, the client runs
    `ssj-server --relay` on the first jump host through `ssh` (`BatchMode`, so it never asks), and
@@ -317,11 +336,11 @@ and can drop packets, not read or change them. Hosts after the first jump host s
 
 The leg uses the configuration of `ssh` on the jump host, and an agent only if `ForwardAgent` is
 set for the jump host or the destination: the jump host is trusted with the login to the
-destination as it is with `ProxyJump`, but never with the session. `relay = "first"` asks to
-install the server on the jump host when it is missing (`auto_install`), and says if the relay is
-not used; `auto` skips without a word (`-v` says why). The checks of the host key of the destination
-are those of the jump host: with `BatchMode` an unknown key fails (log in once from the jump host),
-and the failure is shown.
+destination as it is with `ProxyJump`, but never with the session. `SSJ_RELAY=first` asks to
+install the server on the jump host when it is missing (`SSJ_AUTO_INSTALL`), and says if the
+relay is not used; `auto` skips without a word (`-v` says why). The checks of the host key of the
+destination are those of the jump host: with `BatchMode` an unknown key fails (log in once from
+the jump host), and the failure is shown.
 
 A stream has no keepalive of QUIC: if the path dies without a sign (a firewall, a hung `ssh`),
 the connection stays open. The client pings every second, shows "no response" after 2 seconds,
@@ -352,7 +371,7 @@ The server replaces the working connection only when the new one sends its hello
 that has been accepted and has said nothing is kept as `incoming`, and a failure or the hello
 timeout of it leaves the working one alone; before this, a spare that merely completed its TLS
 handshake ended the stream it was meant to back up. Servers older than 0.1.0 (the release
-candidates) do the old thing, so a host needs `ssj install` for spares to be harmless; the protocol
+candidates) do the old thing, so a host needs `ssjs install` for spares to be harmless; the protocol
 version is the same.
 The tests (`reconnect.rs`, `session.rs`, `transports.rs`) type a hundred lines and print two
 hundred through the move with the old connection swallowed, held back and delivered late, or
@@ -363,6 +382,13 @@ The first stream is the `ssh` that started the server (see above). Every later o
 cannot ask for a passphrase (`BatchMode=yes`), so they need an agent or a shared connection
 (`ControlMaster auto`, `ControlPersist`) when the key has a passphrase. The same holds for the
 reconnects of a session that started over UDP and later fell back.
+
+A shared connection serves only the logins before the session has run over a link
+(`Params::linked`). A master holds one TCP connection, which a change of network kills without
+the master noticing, and a new `ssh` that goes through it hangs. So every login after that gets
+`-o ControlPath=none` before the options of the user (`ssh` takes the first value), and `-S` is
+left out, since it would set the socket again. Such a login needs an agent for a key with a
+passphrase, and QUIC needs no login at all.
 
 Small packets. Under `ssh` the second of two small writes in the direction to the client can wait
 for the acknowledgement timer of the receiver (40 to 100 ms on Linux), so `ssj` never lets a small
@@ -377,25 +403,67 @@ packet that nobody answers stand in front of the next one:
 
 UDP never showed the effect. `bench/wprobe.py` shows it without `ssj`.
 
+### A `ProxyCommand` on the way
+
+`ssj` cannot see what a `ProxyCommand` does, and every new `ssh` runs it again: a login in the
+browser (Cloudflare, Teleport), a session of a cloud service that takes seconds (AWS SSM, Google
+IAP), or a packet that wakes a machine. Running it once per connection is what `ssh` does too; running
+it on every reconnect and for every spare goes against the premise that a reconnect is cheap and
+has no side effects. So for such a host the session runs on the `ssh` of the login, and no other
+`ssh` is started. No form of the command is parsed, not even `ssh -W %h:%p jump` (which is
+`ProxyJump jump`, and gets the relay that way).
+
+- It counts when `ssh -G` shows a `proxycommand` for the destination, or for the first jump host
+  of its `proxyjump` (and the jump hosts that one stands behind, as `ssh` would follow them). The
+  jump hosts after the first do not count: `ssh` reaches them with `-J`, which overrides their
+  `ProxyCommand`. A jump host whose configuration cannot be read does not count either; `ssh`
+  decides then.
+- The check runs beside the login, so it does not slow down other hosts.
+- The environment variable `SSJ_PROXY_COMMAND` says what happens:
+  - unset or `once` (the default): the session runs on the `ssh` of the login, which has run the
+    command once. Nothing else starts an `ssh`: no reconnect, no spare, and no new login when the
+    first connection cannot carry the stream. A silent stream is not given up either; it lasts
+    as long as its `ssh`, as plain `ssh` would. When that `ssh` ends, the client ends with exit
+    status 255 (as `ssh` does) and the line
+    `[connection lost; the session keeps running, and the ProxyCommand runs again with: ssjs attach HOST ID]`;
+    the session keeps running on the server, and `ssjs attach` joins it with one more run of the
+    command, by the choice of the user. A command without a terminal, which only its own client
+    may join, gets
+    `[connection lost; the command keeps running on the host, but without a terminal nothing can join it again]`
+    instead. UDP is left out as for every jump host (`auto`); a
+    `--transport udp` that asks for it is kept, and it never runs the command.
+  - `refuse`: an error (exit status 1) that names the host and suggests `ProxyJump`; the login
+    that began beside the check is ended. Killed with `SIGKILL`, `ssh` cannot end the command
+    itself: it ends when it reads the end of its input, as such commands do.
+  - `allow`: the session reconnects through new `ssh`, with spares, as earlier versions did, and
+    every one of them runs the command again. For tests, such as those of OpenSSH, which reach
+    `sshd -i` through a `ProxyCommand`.
+  - Any other value is an error.
+- An installation (`SSJ_AUTO_INSTALL`) runs a few more `ssh` before the session, each with the
+  command, as `ssjs install` does. `ssjs list`, `kill`, `detach`, `install` and `edit` run one
+  `ssh` each, as `ssh` itself would, and are not affected.
+
 ### Destination, address, and names
 
 The destination is `[user@]host[:port]` or `ssh://[user@]host[:port]`, with IPv6 addresses in
 brackets (`[2001:db8::1]:22`) or bare (`2001:db8::1`, without a port). The text goes to `ssh` and
 to DNS, so only the characters of names and addresses are accepted (letters, digits, `.`, `_`,
-`-`, and for the user `+`), and never a leading `-` or `.`. The client gives `ssh` the user and
-host, and the port as `-p`.
+`-`, and for the user `+` and `:`), and never a leading `-` or `.`. The `:` lets a user carry the
+style of BSD authentication (`user:skey@host`), which `ssh` passes on to the server; it cannot
+lead. The client gives `ssh` the user and host, and the port as `-p`.
 
 The address of the server for UDP is, in this order: `--udp-host`; the `HostName` that `ssh -G`
 reports for the destination (the destination may be an alias from the `ssh` configuration);
 the host part of the destination. DNS is asked again during reconnects, see above. `ssh -G` also
-shows a jump host or proxy command, which makes `auto` leave out UDP.
+shows a jump host (or a proxy command, with `SSJ_PROXY_COMMAND=allow`), which makes `auto` leave
+out UDP.
 
-A session may have a name (`ssj connect --name work user@host`): 1 to 32 characters of letters, digits,
-`.`, `_`, `-`, not starting with `.` or `-`. The server keeps it and `ssj list` shows it. Names are
+A session may have a name (`ssj --name work user@host`): 1 to 32 characters of letters, digits,
+`.`, `_`, `-`, not starting with `.` or `-`. The server keeps it and `ssjs list` shows it. Names are
 unique per user and host. The command joins the session of that name if it runs and starts one
 otherwise; the client always begins with an attach, and a session without a shell answers
-`NotStarted`, on which the client sends a start. `ssj attach`, `ssj kill`, and `ssj detach` take an id or a name.
-`auto_attach = true` in `client.toml` (or `--auto-attach`) makes a plain `ssj connect user@host` join the
+`NotStarted`, on which the client sends a start. `ssjs attach`, `ssjs kill`, and `ssjs detach` take an id or a name.
+`SSJ_AUTO_ATTACH=yes` (or `--auto-attach`) makes a plain `ssj user@host` join the
 only session that has no client connected, and start a new one when there is none or more than one
 (a session with a client is never taken away). On a terminal, several sessions without a client are not a reason to start another: the client shows a menu (see "Choosing a session"). The names and the state travel in the line `SSJ SESSION <id> <state> <age> <protocol> <name|->` of the control socket, which is not part of the
 protocol between client and server.
@@ -405,7 +473,7 @@ protocol between client and server.
 `-v` writes its lines to the terminal, over whatever the program in the session has drawn. The
 client therefore makes the program draw again 400 milliseconds after the last such line (level 1
 and 2; level 3 logs every frame, which would never settle), by the same trick as an attach: a
-narrower window for 60 ms, then the real size. `--log-file` keeps the screen intact and needs no
+narrower window for 60 ms, then the real size. `-E FILE` keeps the screen intact and needs no
 redraw.
 
 ### Choosing a session
@@ -425,11 +493,11 @@ redraw.
 - A server of an earlier release does not know `--choose` and answers with an unknown argument,
   which the client shows. There is no fallback: install the server of the same release.
 
-- `ssj kill` and `ssj detach` take any number of ids or names after the destination, in one call
+- `ssjs kill` and `ssjs detach` take any number of ids or names after the destination, in one call
   to the host (`--kill ID ID...`). Each is answered on its own: a session that cannot be reached is
   reported on stderr, the others are still handled, and the exit code is 1 if any failed.
 
-- `ssj kill [-f] DESTINATION` without an id: with a terminal, the only session is ended after
+- `ssjs kill [-f] DESTINATION` without an id: with a terminal, the only session is ended after
   `End the session <NAME> (<ID>) on <DESTINATION> (<STATE>, <AGE>)? [Y/n]` (Enter and `y`
   agree, anything else does not, and `-f` skips the question), and several sessions go into the menu, which is the consent.
   Without a terminal the client refuses unless `-f` is given, and says "no running session" first
@@ -443,88 +511,130 @@ redraw.
 - `ssj <command> --help` shows the help of the command.
 
 - The completion offers further ids for `kill` and `detach`, and `detach` offers only sessions
-  that had a client at the last refresh of the cache (`ssj --complete HOST --connected`). The
+  that had a client at the last refresh of the cache (`ssjs --complete HOST --connected`). The
   cache file marks them: a line is `name` or `name connected`.
 
 ### Command line, completions, and release files
 
 - The client parses its command line with `clap` (derive). The definition lives in
   `crates/ssj-client/src/options.rs`, and every value has its type there (a parser of its own for
-  the detach key, the session name, and the `ssh` command). A word is a command (`list`, `attach`,
-  `kill`, `detach`, `install`) only when a destination follows it, so a host named `list` still
-  works. An option given twice takes the last value, except `--server-arg` and `--send-env`, which
-  collect.
+  the detach key, the session name, and the `ssh` command). An option given twice takes the last
+  value, except `--server-arg`, `-i`, and `-o`, which collect.
+- The name of the program picks the command line (`main.rs`): `ssjs` and `ssj-sessions` get the
+  commands for the sessions (`SessionsCli`: `list`, `attach`, `kill`, `detach`, `install`,
+  `edit`), and any other name, `ssj` and `ssh` above all, gets the command line of `ssh` (`Cli`).
+  The background refresh of the cache runs the program under the name `ssjs`, so a link is not
+  needed for it.
+- `ssj` reads the words as `ssh` does (`cli::split_line`): options, the destination, more
+  options, and the command from the first word after the destination that is no option (or after
+  a `--`). Clusters (`-tt`, `-vp22`) and values in the same word (`-p22`) are split, and the
+  options go to `clap` as `-xVALUE` and `--long=VALUE`, so that a value that starts with a dash
+  stays a value. Long options are those of `ssj`; `ssh` has none.
+- The options of `ssh` that `ssj` takes go to every `ssh` to the destination (`Args::ssh_options`):
+  `-4 -6 -B -b -c -C -E -F -I -i -J -K -k -l -m -o -P -p -S -x -y`, in a fixed order. `-l`
+  replaces the user and `-p` the port of the destination. A jump host gets `-F`, `-4`, and `-6`
+  only (`Args::jump_options`), which is what `ssh -J` passes on to it. `-e none` is accepted, and
+  any other escape character refused, since `ssj` has the detach key. `-n` reads nothing.
+- For the other options of `ssh` the real `ssh` runs (`cli::PASSED_ON`, `Command::Ssh`,
+  `real_ssh::exec`): `ssj` replaces itself with it, passes the words without its own long
+  options, and so gets the output and the exit code of `ssh`. These are the queries `-Q` and
+  `-G`, which print what the `ssh` build supports and the configuration of a host and make no
+  connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), and
+  the options that are not in `ssj` yet: `-w -X -Y -O -Z`. Such a connection does not
+  survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
+  owes its callers. The value of `-w -O` is no destination.
+- A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
+  of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
+  target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
+  `ClearAllForwardings yes`), `ForwardX11 yes`, `ForkAfterAuthentication yes` without `-f` on
+  the line, and `Tunnel`.
+  `ssh -G` answers while the login of `ssj` already runs, which is killed then. `ssjs attach` has
+  no line of `ssh` to pass on, and ignores these settings.
+- When `ssj` runs as `ssh` and the `ssh` command is the default, it runs the first `ssh` in the
+  `PATH` that is not `ssj` (`real_ssh::find`), so a link `~/.local/bin/ssh` to `ssj` in front of
+  the real one does not call itself. An `ssh` is `ssj` when it resolves to this program, or when
+  it answers `-V` with `ssj VERSION`: that catches a copy of the binary and a script that runs it,
+  which would otherwise run `ssj` again without end. The probe makes no connection, takes about 5
+  ms, and an `ssh` that does not answer within 2 seconds counts as a real one.
+- `ssjs dropin enable [--dir DIR]` makes that link (`DIR` is `~/.local/bin` by default), and
+  `disable` removes it (`dropin.rs`). Both touch only a link to `ssj` (this program, or another
+  file named `ssj`, such as the build before an upgrade); any other file named `ssh` there is an
+  error and stays. `enable` refuses without another `ssh` in the `PATH`, and adds a note when
+  `DIR` is not in the `PATH` or comes after the real `ssh`.
 - `ssj-server` parses its command line with `clap` (derive) as well. Each setting that
   `server.toml` has is an `Option` there, and `Config::with` puts the given ones over the file. The
   bootstrap process starts the daemon with its own arguments and `--daemon-child --session-id ID`,
   and the daemon reads the file itself.
-- The options with a fixed set of values (`--transport`, `--local-echo`, `--compress`,
+- The options with a fixed set of values (`--transport`, `--local-echo`,
   `--congestion`, and `--slow-client` of the server) are enums with `clap::ValueEnum` and
   `serde::Deserialize`, so one definition serves the command line, the config files, and the
   completions: the three shells offer the values after a space and after `=` (Zsh with the doc
   comment of each value), and clap and serde reject anything else with the list.
-- Every line of `ssj` starts with a command (`connect`, `list`, `attach`, `kill`, `detach`,
-  `install`, `edit`), so a host may have any name. The commands are a `clap` derive in
-  `options.rs` (`Cli`, `CommandLine`): each takes the groups of options that it reads (`Ssh`,
+- Every line of `ssjs` starts with a command (`list`, `attach`, `kill`, `detach`, `install`,
+  `edit`), so a host may have any name. The commands are a `clap` derive in `options.rs`
+  (`SessionsCli`, `CommandLine`): each takes the groups of options that it reads (`Ssh`,
   `Server`, `Upload`, `Session`, `Connection`), and `clap` refuses any other option, and any
-  option before the command word. The parser, the help of each command (`ssj kill --help`), the
-  man page, and the completions come from that one definition. `ssj-assets` copies the tree
+  option before the command word. The parser, the help of each command (`ssjs kill --help`), the
+  man pages, and the completions come from the definitions of `ssj` and `ssjs`. `ssj-assets` copies the tree
   without the hidden options (`completion_tree`), since the generators list those too, and
   `clap_complete` writes from it the options of each command, their values (the fixed ones of
-  `--transport`, `--local-echo`, `--congestion`, and `--compress`, and files for `--log-file`,
+  `--transport`, `--local-echo`, and `--congestion`, and files for `-E`,
   `--server-path`, and `--server-binary`), and the commands for the first
   word. What `clap` cannot know is added by `ssj-assets` to each file:
   the hosts of `~/.ssh/config` for the destination and for `--udp-host` (`_ssh_hosts` in Zsh,
   `_known_hosts_real` of bash-completion in Bash when it is loaded, `__fish_print_hostnames` in
   Fish), the sessions of the host for `attach` (one), `kill`, and `detach` (any number), and the
   sessions for `--name`.
-- The shells complete the same: the commands for the first word, the hosts for the word after a
-  command, the sessions after the host of a command that takes them, the options of a command,
-  and the values of options. After the destination of `connect` the words belong to the command
-  that runs on the host: files, since its layout (`~/.local/share/...`) is mostly the one of this
-  machine, and no options (`ssj connect host ls -l`). Zsh does it with a rest
-  that completes nothing (so that its `_arguments` does not offer the options before a dash), Bash
-  through the default completion that follows an empty answer, Fish by its default for words that
-  no rule takes.
+- The shells complete the same. For `ssjs`: the commands for the first word, the hosts for the
+  word after a command, the sessions after the host of a command that takes them, the options of
+  a command, and the values of options. For `ssj`: the hosts for the destination, the options and
+  their values before it, and from the first word of the command on, files, since its layout
+  (`~/.local/share/...`) is mostly the one of this machine, and no options (`ssj host ls -l`).
+  Zsh does that with the rest of `clap` (`*::`), Bash through the default completion that follows
+  an empty answer, Fish with a condition on the options (`__ssj_before_command`) and its default
+  for words that no rule takes. Bash and Fish also offer the options between the destination and
+  the command; Zsh does not.
 - Options with a free text (`--ssh-command`, `--download-url`, and the like) complete nothing in
   all three shells, files included. An option that the command does not read
   completes nothing, and no sessions are offered while the value of an option is being typed.
 - The Zsh function ends with the status of the completion (`return ret`). A function that ends with 1
   is run again for each further matcher of the `matcher-list` style, as oh-my-zsh sets it, and the
-  words of all runs are shown: `ssj connect -` listed every option three times, and hosts with a dash,
+  words of all runs are shown: `ssj -` listed every option three times, and hosts with a dash,
   which the later matchers take for the typed `-`. The Zsh tests use that style and a host
   `box-c`, and require that each option is shown exactly once.
 - One table in `completions.rs` (`positions`) says for every position what it offers and what it
-  does not: the start, each command with its host, ids, options, and the values of every option,
-  `connect`, a host that is no command, and `--`. The same table runs in Bash (with `COMP_WORDS`),
+  does not: the start of `ssjs`, each command with its host, ids, options, and the values of
+  every option, and the destination, the options, and the command of `ssj`. The same table runs in Bash (with `COMP_WORDS`),
   Fish (with `complete -C`), and Zsh (with the completion system in a pseudo terminal, `zpty`, so
   that the functions of `clap` run for real). The options that each command reads are written out
   again there, from the code of the commands, and not taken from the table that `ssj-assets` reads.
-- The crate `ssj-assets` makes the man page (`ssj.1`, with a section on running a command and a
-  FILES section for `client.toml` and `server.toml`) and the completions for Bash, Zsh, and Fish
-  from the parser of the client; the release workflow writes them with
+- The crate `ssj-assets` makes the man pages (`ssj.1`, with sections on running a command, the
+  terminal, the names, the options of `ssh` that it does not take, an ENVIRONMENT section for the
+  `SSJ_*` variables, and a FILES section for `server.toml`; and `ssjs.1`) and the completions for
+  Bash, Zsh, and Fish of both from the parser of the client; the release workflow writes them with
   `cargo run -p ssj-assets -- DIR`, and its tests run the completions in the shells. The options
   for internal use (`--complete`, `--batch`) are left out.
-- `ssj list` prints one line for each session (id, state, age, protocol, name). On a terminal a
+- `ssjs list` prints one line for each session (id, state, age, protocol, name). On a terminal a
   header line (`ID STATE AGE PROTOCOL NAME`) comes first; a pipe gets the rows alone.
-- `ssj list --json` prints a JSON array of `{"id", "name", "state", "age_secs", "protocol"}`.
+- `ssjs list --json` prints a JSON array of `{"id", "name", "state", "age_secs", "protocol"}`.
   The name is `null` for an unnamed session.
-- Completion of session ids and names reads a cache, never the network. Every `ssj list` writes
+- Completion of session ids and names reads a cache, never the network. Every `ssjs list` writes
   `$XDG_CACHE_HOME/ssj/sessions/<destination>.list` (default `~/.cache`): a first line
   `@<destination>`, an optional `@port=<n>`, then one id or name per line. The directory is mode
-  0700, the file is replaced by rename. `ssj --complete [DESTINATION]` prints the names of one host
-  or of all, and starts `ssj --batch list <destination>` in the background for each list older
+  0700, the file is replaced by rename. `ssjs --complete [DESTINATION]` prints the names of one host
+  or of all, and starts `ssjs --batch list <destination>` in the background for each list older
   than 10 seconds. `--batch` adds `-o BatchMode=yes -o ConnectTimeout=2` to the `ssh` command, so
   that a refresh never asks for a passphrase or a key, and takes a lock (`flock`) on a file next to the
   list so that one refresh per host runs at a time; the lock goes with the process. Lines read
   back from the cache are checked again: a name must be a valid selector, and the destination must
   parse as one without a port, since it reaches `ssh` later.
-- The id or name comes after the destination (`ssj attach host ID`), so the completion knows the
+- The id or name comes after the destination (`ssjs attach host ID`), so the completion knows the
   host and offers only the names of its sessions. Without a host (`--name`) it offers the names of
   all hosts with a list.
 - A release publishes one archive per client platform, `ssj-<version>-<target>.tar.gz`, that holds
-  a directory with `ssj`, `ssj.1`, `completions/`, `README.md`, and `LICENSE`. The release
-  also lists the server files `ssj-server-<target>` of all five builds as separate assets, which `ssj install` downloads, a `SHA256SUMS` of everything, and the build
+  a directory with `ssj`, the links `ssjs` and `ssj-sessions` to it, `ssj.1`, `ssjs.1`,
+  `completions/`, `README.md`, and `LICENSE`. The release
+  also lists the server files `ssj-server-<target>` of all five builds as separate assets, which `ssjs install` downloads, a `SHA256SUMS` of everything, and the build
   provenance attestation for all of them.
 
 ### Benchmark
@@ -548,7 +658,7 @@ missing is skipped and the reason is printed. `--only a,b` picks clients. To add
 to `CLIENTS`: its name, a function that builds the command line, the executables it needs on this
 machine and on the host, and whether it delivers every byte (`mosh` shows the latest screen and
 skips what went by, so its bulk rate says nothing about the transport). Every `ssj` row runs with
-`--no-auto-attach`, so a setting in `client.toml` cannot join a session that an earlier run left, and
+`--no-auto-attach`, so `SSJ_AUTO_ATTACH` cannot join a session that an earlier run left, and
 with `slow_client = "wait"`, so every byte arrives.
 
 **Against a real host.** `bench.py --host user@host --ssj PATH --server PATH-ON-THE-HOST`. A server
@@ -643,7 +753,7 @@ host: `ssj` runs without root and does not change it. Compression helps without 
 The tables below are from the container and loopback runs of an earlier version, with the removed
 `tcp` rows left out. The bulk column is MB/s, the latency is the median in milliseconds, and the
 paste is 8 MiB (2 MiB on the slow link, 4 MiB on the lossy one) in seconds. `udp-z` is `ssj` with
-`compress = "auto"`, and `ssh-C` is `ssh -C`.
+compression (measured with `compress = "auto"`, which is `-C` now), and `ssh-C` is `ssh -C`.
 
 Loopback, zeros (`--raw-bulk`, 256 MiB; this measures the transport and the program):
 
@@ -816,11 +926,13 @@ as the base) times the start until the shell answers a command, and the end afte
   `HostName` and the jump host come from the same answer. The lookup of the address for UDP runs
   while the bootstrap `ssh` runs, and no longer after it.
 
-### Compression (`compress`)
+### Compression (`Compression` of `ssh`)
 
-Optional and off by default (`compress = "auto"` in `client.toml` or `server.toml`, or
-`--compress auto`; the client passes its value to the server it starts). It exists for slow links:
-a build log or a pasted text shrinks to a fifth or less.
+Optional and off by default, as `Compression` of `ssh`, which `ssh -G` reports (also from `-C`).
+The client compresses its input when it is on, and tells the server of a new session in the
+start line (`Launch::compress`); a session through a master does not compress, since the
+protocol of the socket does not carry it. `ssj` has no setting of its own for it. It exists for
+slow links: a build log or a pasted text shrinks to a fifth or less.
 
 - Both directions have a compressed frame: `Compressed` of the server for output and
   `Compressed` of the client for input. The body is a zstd frame of what the plain frame
@@ -875,25 +987,25 @@ Location and name:
   uses its own.
 - Installing a newer release with the same protocol replaces the file of that protocol by atomic
   rename, which does not disturb a running session, since the running process keeps its old file.
-  `ssj install` prints the version it replaced; `--install` never replaces a file.
+  `ssjs install` prints the version it replaced; `--install` never replaces a file.
 - The client starts the server by this absolute path and does not rely on `PATH`, because the
   `PATH` of a non-interactive `ssh` command often lacks `~/.local/bin`. `--server-path` overrides
   the location for servers installed elsewhere (for example by an administrator).
 - A session stays on the protocol it was started with. After updating the client to a newer
-  protocol, the old sessions are attached with an older client or ended. `ssj list` shows the
+  protocol, the old sessions are attached with an older client or ended. `ssjs list` shows the
   protocol of each session, and the attach error says which release to use.
 - The server files of older protocols stay on the host (`ssj-server-pN`, a few megabytes each);
-  remove one by hand when no session runs on its protocol (`ssj list` shows the protocol of each).
+  remove one by hand when no session runs on its protocol (`ssjs list` shows the protocol of each).
 
 Two ways to get it there:
 
-1. Explicit: `ssj install user@host` uploads the matching binary.
-1. On first use: when `ssj connect user@host` finds no server file for its protocol, the wrapper of the
+1. Explicit: `ssjs install user@host` uploads the matching binary.
+1. On first use: when `ssj user@host` finds no server file for its protocol, the wrapper of the
    remote command reports `SSJ MISSING` with exit code 66, which the client tells apart from every
-   other failure. What happens next follows the policy `auto_install`:
+   other failure. What happens next follows the policy `SSJ_AUTO_INSTALL`:
    - `ask` (default): on a terminal, the client asks `Install it now? [Y/n]`: Enter or `y`
      installs, and any other key, or a missing terminal, does not. Without a terminal there is nobody to ask, so nothing is installed and the message
-     names `ssj install` and `--install`.
+     names `ssjs install` and `--install`.
    - `always`: installs without asking. `never`: never installs and says how to do it by hand.
    - The flags `--install` and `--no-install` override the config file for one run.
    - `attach`, `list`, `kill`, and `detach` never install. Without a server there are no sessions.
@@ -993,7 +1105,7 @@ QUIC has drained the connections, so the server waits for that and retries a bus
 two seconds. Without this a narrow port range would refuse an immediate re-attach.
 
 The client keeps the session ID and host in `$XDG_STATE_HOME/ssj/` as a hint. The ID is not a
-secret. `ssj list user@host` shows the sessions of a host.
+secret. `ssjs list user@host` shows the sessions of a host.
 
 ### Ending and leaving a session
 
@@ -1007,11 +1119,11 @@ Ending (the session is over):
   confirms the status with `Close`. If the connection breaks without it, the status may not have
   arrived, so the session stays, sends the status again to the next connection, and ends when that
   client closes, or after `exit_grace` (60 seconds) without a client.
-- `ssj kill user@host [ID]` ends a session from another terminal. The server sends `SIGHUP` to the
+- `ssjs kill user@host [ID]` ends a session from another terminal. The server sends `SIGHUP` to the
   process group of the shell, as a closing terminal would, and ends after the shell has exited.
-- `SIGTERM` or `SIGINT` to the server process does the same as `ssj kill`.
+- `SIGTERM` or `SIGINT` to the server process does the same as `ssjs kill`.
 - Closing the terminal window, or `SIGHUP` or `SIGTERM` to the client (`kill ssj`): inside an
-  `ssh` session (`SSH_TTY` is set, `Params::hangup_detaches`) the client sends `Detach` and exits
+  `ssh` or `ssj` session (`SSH_TTY` is set, `Params::hangup_detaches`) the client sends `Detach` and exits
   as after the detach key, since the end of that connection is more likely a loss than a wish. Otherwise the
   client sends `Hangup` and exits with code 129. The server hangs up the terminal of the shell, as a
   closing terminal would for `ssh`, and ends after the shell has exited. Without a connection
@@ -1025,10 +1137,10 @@ Leaving (the shell keeps running):
 - A connection that is lost (a network change, a sleeping laptop, a client that is killed with
   `SIGKILL` or crashes) is an involuntary disconnect. The session survives, because surviving is
   the purpose of the tool, and the detached timeout applies. The server cannot tell these from a
-  client that never returns, so `ssj list` and `ssj kill` clean up after a client that did.
-- The detach key detaches on purpose: the client sends `Detach`, prints `[detached from session; it keeps running: ssj attach <DESTINATION>]`, and exits with code 0.
+  client that never returns, so `ssjs list` and `ssjs kill` clean up after a client that did.
+- The detach key detaches on purpose: the client sends `Detach`, prints `[detached from session; it keeps running: ssjs attach <DESTINATION>]`, and exits with code 0.
   The key works anywhere, also in the middle of a line or of a full-screen program
-  (`--detach-key KEY` or `detach_key` in `client.toml`). It is a control byte, `ctrl-A` to
+  (`--detach-key KEY` or `SSJ_DETACH_KEY`). It is a control byte, `ctrl-A` to
   `ctrl-Z` or `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_` (also written `^]`), or `none`, which turns it
   off. The default is `ctrl-\`. The byte is not sent to the program. Tab and Enter (`ctrl-I`, `ctrl-J`,
   `ctrl-M`) are refused, and `ctrl-[` (Escape) is not accepted, since every line and key sequence
@@ -1039,12 +1151,14 @@ Leaving (the shell keeps running):
   channel, which hands over to QUIC a second later (see Transports), and `-v` logs both. The name and the brackets around the id are left out when the
   session has no name the user gave. The first word is `started` for a session that the server made for this client (its `CONNECT`
   line says `new`) and `attached to` for one that ran. The line goes in front of the output of the session,
-  and `[disconnected from <DESTINATION>]` after the shell has ended. The first goes to the
-  terminal in raw mode, ahead of the output of the session, and the second to the standard error
-  output. These two appear only when the standard input is a terminal (the detach line appears
+  and `[disconnected from <DESTINATION>]` after the shell has ended. Both go to the standard
+  error output, as the lines of `ssh` do, so the standard output carries only the output of the
+  session, also into a pipe (`ssj host ls | xxd`); the first ends in `\r\n`, since the
+  terminal is in raw mode by then. When the standard output is not a terminal, the status goes to
+  the standard error output as a line instead of into the title, and there is no local echo. These two appear only when the standard input is a terminal (the detach line appears
   always), and `-q` (`--quiet`) turns all three off. Errors are not affected, and a hangup prints
   nothing, since the terminal is gone.
-- `ssj detach DESTINATION [ID...]` detaches the connected client from another terminal. It runs
+- `ssjs detach DESTINATION [ID...]` detaches the connected client from another terminal. It runs
   `ssj-server --detach [ID...]`, which sends `DETACH` on the control socket. The server answers
   `ERR no client is connected` when the state is not connected. Otherwise the session sends the
   frame `Detached` to the client, waits 300 ms so that the frame can leave before the
@@ -1065,7 +1179,7 @@ Leaving (the shell keeps running):
   and the open port of an involuntary disconnect is limited to handshake attempts, which are
   bounded by retry and by the limits listed under Hardening requirements. What a session without
   timeout costs is a live shell in the background, such as resources and forgotten jobs.
-  `ssj list user@host` shows all sessions with their state and age, and the server config can set
+  `ssjs list user@host` shows all sessions with their state and age, and the server config can set
   `max_detached` as a hard upper limit even for deliberate detaches (default: none).
 
 Frames: `Detach` is a client frame of its own. `Close` means that the client is done, for
@@ -1074,9 +1188,13 @@ connection.
 
 ### Agent forwarding (`-A`)
 
-Opt-in: `-A` / `--forward-agent` on the command line, or `forward_agent = true` in `client.toml`
-(`--no-forward-agent` overrides the file). Without it nothing of the agent is offered, and the
-server makes no socket. The client needs `SSH_AUTH_SOCK` and stops with a message if it is not set.
+Opt-in: `ForwardAgent` other than `no` in what `ssh -G` reports for the destination, which
+`ssj` asks with `-A` and `-a` of its command line, so that they combine with the ssh config and
+`-o ForwardAgent=...` as for `ssh`: `-a` turns it off, and `-A` forwards `SSH_AUTH_SOCK`. There
+is no setting of `ssj` for it. Without it nothing of the agent is offered, and the server makes
+no socket. The agent is `SSH_AUTH_SOCK`, or the socket that
+`ForwardAgent` names, as `ssh` resolves it (a path, `~/`, or `$VARIABLE`); without one the
+client warns and connects without it.
 
 - `Hello::Start` carries a flag `agent`. When set, the server makes a socket
   `<control dir>/<session id>.agent` (mode 0600, in the private control directory) before it starts
@@ -1084,7 +1202,10 @@ server makes no socket. The client needs `SSH_AUTH_SOCK` and stops with a messag
   session ends.
 - A client that serves its agent sends the frame `AgentOffer` after each `Hello` (also `Resume` and
   `Attach`, which carry no flag). Only then does the server open channels. A program that connects
-  while no connection offers the agent sees the socket closed at once.
+  while no connection offers the agent (the shell of a fresh session starts before the client has
+  connected, and a reconnect takes a moment) waits for one, up to 30 seconds
+  (`SessionConfig::agent_wait`), and then sees the socket closed. At most 16 such connections
+  wait; more are closed at once.
 - A connection of a program to the socket becomes a channel with a number chosen by the server:
   `AgentOpen(id)`, then `Agent(id, bytes)` in both directions, and `AgentClose(id)` from whoever
   sees its side end. The client connects to its agent on `AgentOpen`. Channel frames are not part of
@@ -1099,6 +1220,189 @@ server makes no socket. The client needs `SSH_AUTH_SOCK` and stops with a messag
 - The host never sees a private key, but anyone who can use the socket there (the user, and root)
   can have the agent sign while the session is connected, as with `ssh -A`. Keys added with
   `ssh-add -c` ask the user for each use.
+
+### Streams
+
+Byte streams between the client and the server that survive a lost connection, for forwarded
+connections (`-L`, `-R`, and `-D`). `ssj_proto::stream` holds the frames and the
+state of the streams of one side (`Streams`), without IO. `ssj_net::streams::Hub` puts the local
+sockets around it, with a task that reads each socket and one that writes it, and both the session
+on the server and the client run one. `Hub::handle` returns the streams that the other side opens
+and those of this side that it refused. A stream that is done in both directions lets its writer
+end the socket after the last byte, and a stream that failed stops both tasks.
+
+- Both sides send the same frames, inside `ClientFrame::Stream` and `ServerFrame::Stream`, since
+  `-L` and `-D` streams start on the client and `-R` streams on the server. The client numbers its
+  streams even and the server odd, from 0 and 1 up, so neither waits for the other.
+- `Open(id, target)` opens a stream to a host and port, a Unix socket, or the remote forward of an
+  index, whose target only the client knows. Data may follow at once. `Opened(id)` or
+  `Refused(id, reason)` answers it.
+- `Data(id, offset, bytes)` carries the bytes from `offset` on. The receiver drops the bytes it has
+  already, and a gap is a violation. `End(id, at)` says that the sender is done after `at` bytes (a
+  half-close). `Ack(id, received, end)` says how many bytes the local socket took in all, and
+  whether the end came. `Close(id)` drops a stream that failed, or that the sender does not know.
+- Each side keeps the bytes that the other has not acknowledged, at most 256 KiB per stream (the
+  window, which is also the flow control). The receiver acknowledges once its socket has taken
+  the bytes, all of them when it has taken everything that came, or each quarter of the window, so
+  a slow socket slows the sender down instead of filling memory. A full window stops the writer
+  until `Room`.
+- After a reconnect each side sends again what may be lost: the opens without an answer, the
+  answers to the opens of the other side, an `Ack` for every stream, and the bytes after the last
+  acknowledgement. The numbers only go up, so an `Open` that comes again for a stream that is gone
+  gets `Close`, and so does an `Ack` for one.
+- A stream is done when both ends are acknowledged and the socket took all the bytes; both sides
+  then drop it. At most 128 streams run at once; more are refused. A host name has at most 255
+  bytes, and a path or a reason at most 1024.
+- The fuzz target `streams` feeds random frames to the state of the server.
+- A socket is read only while its stream has room, so the hub holds at most one read of 32 KiB
+  per stream beyond the window. A socket is written in the order the bytes came, and its stream
+  is acknowledged as the writes end.
+- The streams belong to the session on the server and to the client, not to a connection: a new
+  connection calls `reconnect` on both sides after the `Welcome`, and the stream frames take turns
+  with the output, so that neither waits for the other.
+
+### Forwards (`-L`, `-R`, and `-D`)
+
+- `-L`, `-R`, `-D`, and `-g` only reach `ssh -G`, which merges them with `LocalForward`,
+  `RemoteForward`, `DynamicForward`, and `GatewayPorts` of the config, and `ssj` reads the
+  forwards from its output (`forward::parse_forward`). Every `ssh` that `ssj` runs to log in, to
+  a jump host or to the destination, gets `-o ClearAllForwardings=yes` before the options of the
+  user (`tunnel::NO_FORWARDS`), so that it makes none of them. `ssjs attach` makes the forwards
+  of the config as well.
+- The client listens before the session starts. Without an address a forward listens on
+  `127.0.0.1` and `::1`, and with `GatewayPorts yes`, `*`, or an empty address on all of them;
+  the IPv6 socket takes no IPv4 connections. With port 0 the system picks one, the same on every
+  address. A Unix socket gets the mode that `StreamLocalBindMask` leaves, and
+  `StreamLocalBindUnlink yes` removes a file in its way first.
+- A forward listens if one of its addresses works. One that cannot listen is a warning
+  (`ssj: warning: cannot listen on port 8080: ...`), and with `ExitOnForwardFailure yes` ends
+  `ssj` with 255 before the session starts, as it ends `ssh`.
+- A connection to a dynamic forward names its target over SOCKS (`socks::request`): versions 4,
+  4a, and 5, the `CONNECT` command, and no authentication, as with `ssh`. It has 30 seconds for
+  its request. The client answers with success at once, as `ssh` does, and a target that the
+  server cannot reach closes the connection after. Other commands and methods get the refusal of
+  their version.
+- Each connection opens a stream to the target. The server connects with a timeout of 10 seconds
+  and refuses with the reason when it fails, or when sshd would not allow it (see below); the
+  client then closes the connection.
+- Connections that come while the client reconnects wait, at most 64, and their streams open on
+  the next connection. The forwards end with the client: open connections are cut when the session
+  ends, and `ssj` does not wait for them as `ssh` does.
+- A remote forward has the index of its place among the remote forwards, below 64. On every
+  connection, after the `Welcome`, the client sends `ClientFrame::Listen { index, at }` for each,
+  and the server answers each with `ServerFrame::Listening { index, port }` or
+  `ServerFrame::ListenFailed { index, reason }`. The first `Listen` of an index makes the
+  listener, and the later ones get the same port, so `-R 0` keeps the port that the system picked.
+  The client reports the first answer: `Allocated port N for remote forward to HOST:PORT` for
+  port 0 (unless `-q`), as `ssh` does, and a failure as a warning, or under
+  `ExitOnForwardFailure yes` as the end of the session (the client hangs up, and ends with 255).
+  Under that setting the client holds the exit status of a command that ended before all the
+  answers came, and a failed forward still ends it with 255. Unlike with `ssh`, the command may
+  have run by then: the server starts it before the client asks for the listeners.
+- The server listens on the loopback addresses only, whatever address the client asks for, as
+  sshd does with its default `GatewayPorts no`, and a socket file gets the mode 0600 and goes with
+  the session. Each connection that it takes opens a stream with `Target::Forward(index)`, also
+  while no client is connected, and the client connects it to the target of that forward. The
+  listeners live as long as the session, and a client without the forward refuses its streams.
+- A remote forward without a target (`-R PORT`, SOCKS on the host) runs the real `ssh`.
+- `-N` makes a session without a terminal that runs no command and only carries the forwards
+  (`Args::no_command`). The client reads nothing from stdin and asks the server for
+  `--raw --no-command`, and the server runs `/bin/sh -c 'exec sleep 2147483647'` in place of the
+  shell of the user, so that no startup file prints anything and the session ends as any other:
+  when the client hangs up (Ctrl-C, `SIGTERM`, `SIGHUP`), or `ssjs kill` ends it. A lost
+  connection keeps it, and the forwards go on after the reconnect. `-N` and `-W` with `--name` or
+  `--auto-attach` are an error. `SessionType none` of the config makes the same session (see the
+  start line in the bootstrap).
+- `-W HOST:PORT` (or `-W PATH`) is a session of `-N` with one stream, which the client opens to
+  that target on stdin and stdout (`forward::Stdio`). `ssh -G` gets `-W` with the forwards, and
+  says as for `ssh` that the other forwards are off and `ExitOnForwardFailure` on, unless the
+  config turns them back. The stream writes into a pipe, from which a task of its own copies to
+  stdout, so that the last bytes are written after the hub let the stream go. Once the stream is
+  done in both directions and stdout took the rest, the client hangs up the session and exits
+  with 0. A refused stream ends it with 255 and `stdio forwarding failed: REASON`, as with `ssh`.
+  A bad target is `Bad stdio forwarding specification`, and a second `-W` an error.
+- The forwards are made by `ssj-server`, which runs as the user, and follow what sshd allows the
+  login (`sshd_config::Forwarding`): `DisableForwarding`, `AllowTcpForwarding` and
+  `AllowStreamLocalForwarding` (`local` for the streams that the client opens, `remote` for the
+  listeners), `PermitOpen` for the targets of the streams, and `PermitListen` for the listeners,
+  with `any`, `none`, and `HOST:PORT` (`*` for any port; a port that the server picks only with
+  `*`). `PermitOpen` compares the host exactly, with `*` for any. `PermitListen` matches it as a
+  pattern, reads a bare `PORT` as `*:PORT`, and checks a listener without an address as
+  `localhost`, and one at `*` as an empty host, as sshd does. The `Match` blocks count as for the
+  subsystems; one that only sshd can check counts with what it allows least, and `PermitOpen` or
+  `PermitListen` in one allows nothing. A refusal says `administratively prohibited`, as sshd does.
+  A config that cannot be read allows what sshd allows by default, which is all. `permitopen=` and
+  `permitlisten=` of `authorized_keys` are not read: the server does not know the key of the
+  login. The user could make the same connections with any program on the host, so this is the
+  rule of the admin and not a wall.
+
+### Shared connections (`-M` and `-O`)
+
+An `ssj` master (`master`) listens on the `ControlPath` and speaks the protocol of the control
+socket of `ssh` (`PROTOCOL.mux` of OpenSSH, `mux`), so that the real `ssh` and `ssj`, which
+passes `-O` on to it, ask it unchanged. The protocol is version 4. Its hello names the extension
+`info` and `ssj-master@ssj`, which `ssh` skips and `ssj` knows its masters by.
+
+- `-O conninfo` (`info` of `connection`) names the session, the transport of its link, and the
+  address of the other end, as the session says them (`master::Command::Describe`). A master of
+  `ssj` has no connection of SSH, and so no key exchange, cipher, or compression of one to name.
+  `-O chaninfo` (`channels`) counts the streams of the forwards, the forwards of the clients, and
+  the sessions of the clients.
+
+`-M` (`-MM` too, without the question) and `ControlMaster yes` or `ask` make the master;
+`ControlMaster auto` does not, and the logins of `ssj` use a master of `ssh` as before. Three
+regress tests are known failures: `multiplex` reads the algorithms of SSH from `-O conninfo`,
+which a master of `ssj` does not have, and asks for `-O proxy` (the client speaks the connection
+protocol of SSH to the master), which is refused; `forward-control` sets `permitopen=` and
+`permitlisten=` in `authorized_keys`, which `ssj-server` cannot read, and `connection-timeout`
+waits for `UnusedConnectionTimeout` of sshd, which does not end the session of an `ssj` master.
+
+- The socket is bound under a name of its own and linked to the path once it is ready, as `ssh`
+  does, so a socket at the path, of another master or a stale one, is never taken over
+  (`BindError::Exists`). It has mode 600, and goes with the master.
+- `check` answers with the process id, `stop` closes the socket and keeps the session, and `exit`
+  hangs up the session (`master::Command::Terminate`).
+- `forward` and `cancel` of a local or a dynamic forward listen in the master, beside the
+  listeners of the command line, and pass their connections to the same streams. One that runs
+  already is fine, as with `ssh`, and `cancel` removes the socket of a Unix listener.
+- `forward -R` goes to the session, which asks the server with an index after those of the
+  command line, answers with the port for one of port 0 (`MUX_S_REMOTE_PORT`), and asks again on
+  every link. `cancel -R` sends `ClientFrame::Unlisten`, the server closes the listener, and the
+  index is not used again.
+- A forward of stdio through the master (`ssh -S PATH -W HOST:PORT`, `MUX_C_NEW_STDIO_FWD`) is a
+  stream of the session of the master (`master::Command::OpenStream`) on the stdin and the
+  stdout of the client, whose descriptors come over the socket (`SCM_RIGHTS`, one on each byte
+  after the request, close-on-exec once they are in). The master reads a packet exactly, and not
+  a byte after it, since a plain read of those bytes would drop the descriptors. The end of the
+  stream closes the talk, and `ssh` ends with 0.
+- A session beside the one of the master starts without a login: `ClientFrame::Spawn` carries
+  what the start line of a login would (size, environment, and `Launch`), and the session of the
+  server starts a daemon as the process that `ssh` starts does (`SessionConfig::siblings`): its
+  own arguments with a new id and without the name, the pin of its client, and the start line.
+  `ServerFrame::Spawned` answers with the `SSJ CONNECT` line of the new session, which only the
+  client of the master may join, and `SpawnFailed` with the reason. The answer waits for a link
+  as those of the listeners do; a link that is lost meanwhile fails the request, since the
+  server forgets the answers of a link.
+- A session through the master (`ssh -S PATH host cmd`, `MUX_C_NEW_SESSION`) gets the three
+  descriptors of the client, asks the session of the master for a session beside it
+  (`master::Command::Spawn`), answers `MUX_S_SESSION_OPENED`, and runs it in the master
+  (`run::run_sibling`): over UDP to the server of the master, with its identity, on the
+  descriptors, and with no status in a stream of the client. The client puts its terminal into raw
+  mode itself, and passes its `SIGWINCH` to the master, which reads the size of each terminal
+  again. The end sends `MUX_S_EXIT_MESSAGE` with the exit code (255 for any other end), and a
+  client that leaves hangs its session up. A session that the server cannot start (no UDP, no
+  such subsystem, a lost link) is refused, and `ssh` makes a connection of its own.
+- `ssj` for a `ControlPath` where an `ssj` master listens (`master::is_ssj_master`) runs the real
+  `ssh` with the line, which asks the master: the session runs there, and survives a lost network.
+- The logins of the master get `-o ControlMaster=no -o ControlPath=none` and no `-S`
+  (`tunnel::NOT_A_MASTER`), since they would take its socket; `ssh -G` gets `-S` and `-M`, and
+  says where the socket is.
+- `-O exit` closes the listeners of the forwards at once, before it answers, as `ssh` frees the
+  ports before the session has ended, and hangs up the sessions of the clients. After another end
+  of its own session the master waits for theirs, as an `ssh` master does.
+- After `-O stop` a master whose session runs nothing (`-N`) and carries no forward ends with its
+  last client (`master::Idle::Ends`), as an `ssh -N` master ends once its socket and its clients
+  are gone. Another one runs on with its session.
 
 ### Surviving a server process restart (optional, later)
 
@@ -1233,7 +1537,7 @@ Rules (nobody listens, and `wait` mode):
   slower than the writer. This is a property of that system and happens without `ssj` too, so the
   tests of exact byte streams turn the output processing of the terminal off (`stty -opost`).
 
-### Running a command (`ssj connect DESTINATION -- COMMAND...`)
+### Running a command (`ssj DESTINATION COMMAND...`)
 
 The session starts the command and not an interactive shell, and ends with its exit code.
 
@@ -1242,72 +1546,158 @@ The session starts the command and not an interactive shell, and ends with its e
   does for `ssh host command`: not as a login shell, so `.zprofile` and `.bash_profile` are not
   read (an earlier version passed `-l`, which made a command differ from `ssh host command`). The words are joined with spaces and the shell of the host reads
   the result, so one quoted word is a whole shell command line.
-- The command has a terminal like every session (the output of `ssh -t host command`): the
-  session survives a lost connection, the command can be joined again with `ssj attach`, and the
-  exit status is that of the shell.
-- Where the command starts, as with `ssh`: the destination of `connect` is its first word that is
-  not an option (or the value of one), and every word after it, options included, belongs to the
-  command: `ssj connect host ls -l`, and `ssj connect host --name x` runs `--name x` on the host.
-  A `--` directly after the destination is dropped, so `ssj connect host -- ls -l` works too.
-  Options of `connect` stand before the destination.
-- The other commands take their options before or after the destination
-  (`ssj list host --json`), and only those that they read: any other, such as `--send-env` for
-  `list`, is an error of `clap`. A setting for every connection belongs in `client.toml`.
-- `ssj list` without a destination is an error that names it; `ssj edit` alone is the editor of
-  `client.toml`.
+- The terminal follows `ssh`: a shell gets one when stdin is a terminal, a command only with
+  `-t`, and `-tt` gives one even when stdin is not a terminal. `-t` without a terminal prints a
+  warning and gives none, and `-T` gives none. Without a terminal the session is a session
+  without a terminal (below). With one it is a session like any other: it survives a lost
+  connection, can be joined again with `ssjs attach`, and ends with the exit status of the shell.
+- Where the command starts, as with `ssh`: the first word after the destination that is not an
+  option (or the value of one), and every word after it, options included, belongs to the
+  command: `ssj host ls -l`, and `ssj host -p 22 ls` takes `-p 22` itself. A `--` ends the
+  options, so `ssj host -- --name x` runs `--name x` on the host.
+- The commands of `ssjs` take their options before or after the destination
+  (`ssjs list host --json`), and only those that they read: any other, such as `--detach-key` for
+  `list`, is an error of `clap`. A setting for every connection belongs in an `SSJ_*` variable.
+- `ssjs list` and `ssjs edit` without a destination are errors that name it.
 - `--name` and `--auto-attach` are refused with a command, and the command is ignored by an
   `attach`, since the shell of a session that runs already is not started again.
 
-### Editing the config files (`ssj edit`)
+#### A session without a terminal
 
-`ssj edit` edits `client.toml`, and `ssj edit [user@]host` edits `server.toml` on the host. The
-word `edit` alone is the command (a host with that name is `ssj connect edit`, or `user@edit`); with a destination it
-follows the rule of the other commands.
+The server starts the program with pipes for stdin, stdout, and stderr (`ssj-server --raw`), in a
+process group of its own. This is what `ssj host cmd | xxd` and `tar c dir | ssj host tar x` need:
+
+- Every byte passes unchanged in both directions: no line ends of a terminal, no detach key, no
+  local echo, no status in the title, and no line about the start or the end of the session.
+- Stdout and stderr stay apart. The output stream of the session carries records
+  `channel:u8 | length:u32 | data` (1 for stdout, 2 for stderr), so it resumes at byte offsets as
+  the output of a terminal does, and a record that a lost connection cuts continues on the next.
+- The end of the input reaches the program. `InputEnd(n)` says that the input ends after `n`
+  bytes: the server closes the stdin of the program once it has written them, and the client
+  sends the frame again on every connection.
+- No output is ever dropped, whatever `slow_client` says: the program waits while nobody takes
+  its output, also while the client is away. A resume therefore never has a gap.
+- Only the own client resumes the session. An `Attach` gets `NoTerminal`, `ssjs attach` without a
+  session id skips such sessions, `--reuse` never picks one, and the line of the control socket
+  ends in `raw`.
+- A hangup (SIGHUP or SIGTERM of the client, or Ctrl-C, which is no byte of the input here) sends
+  SIGHUP to the process group. An output that cannot be written (`ssj host yes | head -1`) hangs
+  the session up as well, and the client ends with 141, as after `SIGPIPE`.
+
+#### Subsystems (`-s`)
+
+`ssj -s host NAME` (and `SessionType subsystem` with the command of the line or `RemoteCommand`)
+runs the subsystem `NAME` in a session without a terminal: `sftp`, `scp` (SFTP since OpenSSH
+9.0), and sshfs then survive a lost network. The start line carries `Program::Subsystem(NAME)`,
+and the server runs what sshd would run (`sshd_config::subsystem`), with the shell of the user and
+`-c`, as sshd does:
+
+- The first `Subsystem NAME COMMAND` of `sshd_config` (`/etc/ssh/sshd_config`, or `sshd_config`
+  of `server.toml`) and the files of its `Include` lines, in their order, with `*` and `?` in the
+  name of a file sorted as sshd sorts them; the first of a `Match` block that applies overrides
+  it, as in sshd.
+- `Match` blocks are checked as sshd checks them (`sshd_config::Login`) for what the server knows:
+  `All`, `User` and `Group` (the user of the server, and its groups from `/etc/group`), and
+  `Address`, `LocalAddress`, and `LocalPort` (from `SSH_CONNECTION` of the login, which is
+  `UNKNOWN` over a `ProxyCommand`), with lists, `!`, wildcards, and networks. A block with
+  another criterion (`Host`, `RDomain`, `Version`) only sshd can check: a subsystem that one
+  names is not found here, and sshd is asked.
+- `internal-sftp`, and `sftp` where a file cannot be read (600 on RHEL and Fedora), run
+  `sftp-server` with the same arguments from the known places: `/usr/lib/openssh` (Debian,
+  Ubuntu), `/usr/libexec/openssh` (RHEL, Fedora), `/usr/libexec` (macOS), and `/usr/lib/ssh`
+  (Arch).
+- Whoever runs `ssj-server` has a shell and could run the program by hand, so this passes no
+  rule of sshd by. A user whom sshd allows only SFTP (`ForceCommand internal-sftp`) cannot start
+  `ssj-server`.
+- A subsystem that is not found ends the process that `ssh` started with
+  `NO_SUBSYSTEM_EXIT_CODE` (68), before a session and without a word, and the client runs the
+  real `ssh` with the line (`StartError::NoSubsystem`), which asks sshd. A second login can ask
+  for a password again.
+- So does a login that worked and did not start the server (`ssh` ends with another code than
+  255): a host that allows only SFTP runs its forced command (`ForceCommand internal-sftp`) in
+  place of `ssj-server`, and sshd knows the subsystem. The regress test `sftp-uri` is such a
+  host.
+
+#### Going to the background (`-f`)
+
+`ssj -f` goes to the background once the session runs, as `ssh -f` does after the login, so that
+a password is asked first. `ssj` runs on threads by then, which a `fork` would not take along,
+and the workspace has no `unsafe` code. So it starts itself again at once (`background`):
+
+- The `ssj` of the command line starts the same program with the same words and
+  `--foreground-pid PID`, with stdin on `/dev/null` (`-f` implies `-n`), before it opens the log
+  or starts a thread, and waits.
+- The second `ssj` does what any `ssj` does: it asks for passwords on the terminal, which `ssh`
+  reads from `/dev/tty`, and makes the session. Once the session runs over a link, and under
+  `ExitOnForwardFailure` once the server has answered for every remote forward, it leaves the
+  session of the terminal (`setsid`) and sends `SIGUSR1` to the first, which ends with 0. Stdout
+  and stderr stay, as with `ssh -f`.
+- A second `ssj` that ends before that ends the first with its exit code, and one that runs the
+  real `ssh` in its place passes `-f` on with the line.
+- `-f` with neither a command, `-N`, `-W`, `RemoteCommand`, nor `SessionType none` ends with 255
+  and the message of `ssh`. `ForkAfterAuthentication yes` without `-f` on the line runs the real
+  `ssh`, since the config is read after the threads have started.
+
+### The settings of the client (`SSJ_*`)
+
+`ssj` has no config file. What the ssh config can say, it takes from `ssh -G` (`ForwardAgent`,
+`SendEnv`, `Compression`, `ControlPath`, and the others), and the rest are environment variables,
+as `SSH_AUTH_SOCK` is for `ssh`: `SSJ_AUTO_INSTALL`, `SSJ_DETACH_KEY`, `SSJ_SSH_COMMAND`,
+`SSJ_TRANSPORT`, `SSJ_RELAY`, `SSJ_AUTO_ATTACH` (`yes` or `no`), `SSJ_LOCAL_ECHO`, and
+`SSJ_CONGESTION`. Each takes the words of the flag of the same name, which overrides it
+(`Args::apply_config`). An empty variable counts as one that is not set; a bad value ends `ssj`
+with exit code 2 and a message that names the variable. The list (`config::VARIABLES`) also makes
+the ENVIRONMENT section of the man page. A key in the ssh config was not an option: `ssh` refuses
+a config with a keyword it does not know, unless `IgnoreUnknown` names it, and `ssh -G` does not
+print such keywords.
+
+### Editing the config file of the server (`ssjs edit`)
+
+`ssjs edit [user@]host` edits `server.toml` on the host.
 
 - The editor is `$EDITOR`, else `$VISUAL`, else `vi`, split into shell words (`dialoguer`, no shell
   runs) so that it may have arguments.
 - The text is edited in a private temporary file (mode 0600, name `edit-<random>.toml`, made by `dialoguer`),
   which is removed at the end. A file that does not exist starts as a template with every setting
-  as a comment. Both templates are generated by `confique` from the `Config` structs (doc comments
-  and defaults): the client writes its own (`Config::template`), and for `server.toml` it asks the
-  host with `ssj-server --config-template`. A test checks that every line is valid when it is
-  switched on. A text that is unchanged is not saved.
-- Validation happens at once after the editor ends and before anything is saved. The local file is
-  parsed by the client (`Config::from_text`). The remote file goes to `ssj-server --check-config`
-  on the host, which reads the text on stdin and prints `OK` or the first error with exit code 1,
-  since only that server knows its keys (and the host may run another version than the client
-  expects). An invalid text is shown with its error, and the user can edit again (default) or
-  discard it. A missing server is reported with the hint to run `ssj install`.
-- Saving writes a file next to the target (`.client.toml.<pid>` / `.server.toml.<pid>`, mode
-  0600\) and renames it over the target. On the host a small `sh` script does that, with
-  `umask 077`, and the server reads the file when a session starts, so running sessions keep their
-  settings.
+  as a comment, generated by `confique` from the `Config` struct of the server (doc comments and
+  defaults), which the client asks the host for with `ssj-server --config-template`. A test checks
+  that every line is valid when it is switched on. A text that is unchanged is not saved.
+- Validation happens at once after the editor ends and before anything is saved. The text goes to
+  `ssj-server --check-config` on the host, which reads it on stdin and prints `OK` or the first
+  error with exit code 1, since only that server knows its keys (and the host may run another
+  version than the client expects). An invalid text is shown with its error, and the user can edit
+  again (default) or discard it. A missing server is reported with the hint to run `ssjs install`.
+- Saving writes a file next to the target (`.server.toml.<pid>`, mode 0600) and renames it over
+  the target. A small `sh` script on the host does that, with `umask 077`, and the server reads
+  the file when a session starts, so running sessions keep their settings.
 - Reading the current text of `server.toml` on the host is `cat` of
   `${XDG_CONFIG_HOME:-$HOME/.config}/ssj/server.toml` through `ssh`.
 - Two editors at the same time must not lose each other's work, so a save is a compare and swap.
   The editor remembers the SHA-256 of the bytes it started from (of nothing, for a file that does
   not exist), and the file is replaced only if it still has that digest. Comparison and
-  replacement are one step under a lock: a `flock` on `.client.toml.lock` here, and on the host a
-  lock directory `.server.toml.lock` (`mkdir` is atomic; five tries one second apart, then the
-  error names the directory, which can be removed if no editor runs; the script removes it when it
-  ends, also when `ssh` hangs up). The lock is held for the save only, not while the editor is
-  open, so a crashed editor leaves no stale lock, and the digest is what covers the long wait.
+  replacement are one step under a lock directory `.server.toml.lock` on the host (`mkdir` is
+  atomic; five tries one second apart, then the error names the directory, which can be removed if
+  no editor runs; the script removes it when it ends, also when `ssh` hangs up). The lock is held
+  for the save only, not while the editor is open, so a crashed editor leaves no stale lock, and
+  the digest is what covers the long wait.
 - If the file changed meanwhile, nothing is overwritten. The edited text is written to a private
   file `ssj-edit-kept-<pid>-<n>.toml` in the temporary directory, whose name the error shows, and
   the command ends with an error. Merging is by hand.
 
 ### Debug output (`-v`)
 
-`-v`, `-vv`, and `-vvv` (`--verbose`, counted, at most three) switch on `log.rs`, and
-`--log-file FILE` sends the lines to a file (append, mode 0600) instead of the standard error
-output. A line is `[ssj <seconds since the start>s] <text>`; on a terminal it ends in `\r\n`, since
+`-v`, `-vv`, and `-vvv` (`--verbose`, counted, at most three) switch on `log.rs`, and `-E FILE`
+sends the lines to a file (append, mode 0600) instead of the standard error output: the file
+where `ssh` writes its log, which gets `-E` as well, as for `ssh`. The commands of `ssjs`, which
+have no `-E`, take `--log-file FILE`. A line is `[ssj <seconds since the start>s] <text>`; on a
+terminal it ends in `\r\n`, since
 the terminal is in raw mode during a session. The `vlog!(level, ...)` macro does not format when
 the level is off. The levels are described in the README. The pin and the content of the session
 never appear in the output: frames are named by kind and size. The server writes no log.
 
-### Local echo (`local_echo`)
+### Local echo (`SSJ_LOCAL_ECHO`)
 
-Optional and off by default (`--local-echo auto`, or `local_echo = "auto"` in `client.toml`). It
+Optional and off by default (`--local-echo auto`, or `SSJ_LOCAL_ECHO=auto`). It
 lives in the client alone (`echo.rs`) and changes nothing on the wire. A typed character is drawn
 faint at once and taken back before any byte of the server reaches the terminal, so the real echo
 always draws over a clean place.
@@ -1335,18 +1725,27 @@ them.
     system files, read with `ssh -G` (2 seconds at most; an answer counts only with a `hostname`
     line). When `ssh` gives no answer (another command, an error), `LANG` and `LC_*` stand in for it, so that
     the host does not lose the locale. An answer without a `SendEnv` sends no locale, as `ssh` does;
-  - `send_env` of `client.toml` (a list, empty by default), on top;
-  - every `--send-env PATTERN` of the command line (repeatable), on top, as `-o SendEnv` is in
+  - nothing of `ssj` itself: more variables go with `-o SendEnv=PATTERN` or the ssh config, as for
     `ssh`.
     `TERM` is always sent, as `ssh` sends it with the request for the terminal: a shell without it
     takes the terminal for a dumb one, and the prompt and the line editor draw wrongly.
-- Server: the accepted names come from the server config file (`server.toml` in the config
-  directory below, key `accept_env`), default: `TERM`, `LANG`, and `LC_*`. They are never taken
-  from the command line that the client passes through `ssh`, since that would let the client
-  override the filter. When the server drops variables that the client sent, it writes one line
-  to the start of the output of the session, before the shell's output (`ssj: the host does not accept FOO, BAR (accept_env in its server.toml)`; six names at most, then "and N more"). The
-  output is the one way to reach a client of any version, and a session that is joined later has
-  the line in its replay.
+- Server: the accepted names are those of `AcceptEnv` in the config of sshd (`sshd_config`
+  module: the lines add up over the files of `Include` and the `Match` blocks that apply), and
+  `TERM`, which `ssh` passes with the terminal and not as a variable. Where a file of that config
+  cannot be read (600 on RHEL and Fedora), they are `TERM`, `LANG`, and `LC_*`. `ssj` has no
+  setting of its own for them. Where the config of sshd is comes from `sshd_config` of
+  `server.toml` and never from the command line that the client passes through `ssh`, since that
+  would let the client choose its filter.
+- A session that a login starts has the variables that sshd took with the login (`SendEnv` and
+  `SetEnv` of the `ssh` of the login, filtered by `AcceptEnv`) as well, since the shell gets the
+  environment of the server. A session through a master (see "Shared connections") has no login,
+  and gets the variables of its client only through the filter of the server.
+- When the server drops variables that the client sent, it writes one line to the start of the
+  output of the session, before the shell's output: `ssj: the host does not accept FOO, BAR`,
+  with six names at most, then "and N more", and where the names come from in parentheses.
+  A variable that sshd took with the login, and which the server has already with the same value,
+  is not named. The output is the one way to reach a client of any version, and a session that is
+  joined later has the line in its replay.
 - The variables travel in the session start frame inside the encrypted QUIC connection, never in
   the `ssh` bootstrap command.
 - They are applied once, when the shell is created. After a reconnect the client does not resend
@@ -1354,9 +1753,13 @@ them.
 - Validation on the server: names match `[A-Za-z_][A-Za-z0-9_]*`, values contain no NUL byte,
   and the limits are 64 variables, 256 bytes per name, 8 KiB per value, and 64 KiB in total. A
   violation rejects the whole set and the session start fails with a clear message.
+- The client keeps within these limits, so that a selection never fails the connection, as sshd
+  leaves out what it does not accept: it leaves out a variable that is not valid alone, and those
+  beyond the limits, which `SendEnv *` reaches easily. `TERM` comes first, then the variables that
+  a pattern names without a wildcard, then the others by name; `-v` names what was left out.
 - Loader and startup variables (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, and
   `SSH_*`) are never matched by a wildcard. They are accepted only when named exactly in
-  `accept_env`.
+  `AcceptEnv`.
 
 The filter is protection against mistakes and unexpected variables, not a privilege boundary.
 A client with the pinned key already has a full shell as the same user.
@@ -1365,8 +1768,7 @@ A client with the pinned key already has a full shell as the same user.
 
 Paths follow the XDG Base Directory specification, on Linux and on macOS alike.
 
-- Config: `$XDG_CONFIG_HOME/ssj/` (default `~/.config/ssj/`), holding `server.toml` and
-  `client.toml`.
+- Config: `$XDG_CONFIG_HOME/ssj/` (default `~/.config/ssj/`), holding `server.toml` on the host.
 - State: `$XDG_STATE_HOME/ssj/` (default `~/.local/state/ssj/`), holding the optional log file.
 - A variable with a relative path is invalid and ignored, as the specification requires.
 - Runtime: `$XDG_RUNTIME_DIR/ssj/` holds one control socket per session. macOS has no
@@ -1438,10 +1840,16 @@ Session and shell (server):
 - The shell is the one of `--shell`, else `$SHELL`, which `sshd` sets to the login shell of the
   user from the password database. The client never selects the shell, the command, the
   environment, or the working directory (`--server-arg` runs as the user and is theirs to give).
-- The shell starts with a clean environment. `SSH_*` and `XDG_SESSION_*` variables inherited
-  from the bootstrap session are removed, because they describe a connection that no longer
-  exists. The only variables the client can add are the ones allowed by the rules under
-  Environment forwarding.
+- The shell starts with a clean environment. Of the `SSH_*` variables inherited from the
+  bootstrap login it keeps `SSH_CONNECTION` and `SSH_CLIENT`, which name the client and the
+  server of that login as they do in a shell of `ssh` (which keeps them as well when the client
+  moves), so that a prompt or an rc file can tell that it runs on a remote host. The others are
+  removed, with `XDG_SESSION_*`, since they name what ends with the login: its agent socket
+  (`SSH_AUTH_SOCK`, which the agent forwarding of `ssj` sets again), its terminal (`SSH_TTY`,
+  which the server sets to the terminal of the session, as sshd does, and leaves unset in a
+  session without one), its command (`SSH_ORIGINAL_COMMAND`, the bootstrap), and the file of
+  `ExposeAuthInfo` (`SSH_USER_AUTH`, which sshd removes). The only variables the client can add
+  are the ones allowed by the rules under Environment forwarding.
 - Window size, frame lengths, and offsets are range checked. An offset outside the retained
   replay buffer closes the connection.
 - While a client is connected and acknowledging, a full replay buffer stops the reading from the
@@ -1467,8 +1875,16 @@ Bootstrap (client):
   starts with `-` is rejected, to prevent option injection such as `-oProxyCommand`.
 - `ssh` runs without a terminal, so output is not altered and stdin is not echoed.
 - The client accepts exactly one line with a fixed prefix, `SSJ CONNECT <id> <udp:PORT|none> none <fingerprint> [new] [name=NAME] [socket=PATH]`, of
-  bounded length, and ignores other output such as banners and `.bashrc` noise. Remote text is
-  never printed to the terminal unfiltered, because it could contain escape sequences.
+  bounded length, and ignores other output for the protocol. Remote text is never printed to the
+  terminal unfiltered, because it could contain escape sequences.
+- What the first login prints is shown as `ssh` shows it, filtered: the error output of `ssh`
+  (the `Banner` of sshd, warnings about host keys) goes to the error output of `ssj` while the
+  server starts, unless `-q`, and the text on stdout before the connect line (the output of a
+  `LocalCommand`, and of startup files of the shell on the host) goes to the output of `ssj`.
+  Both go on in whole lines, with every control character but the tab and the end of a line
+  replaced by `?`, as OpenSSH filters a banner. Once the server has answered, the error output of
+  that `ssh` is only kept for messages, since it would draw over the session, and the logins of a
+  reconnect show nothing. A failed login does not repeat in its message what was shown.
 - The server reads the client fingerprint from stdin with a length limit and a timeout.
 - The status line of the client (such as "reconnecting") is drawn by the client itself and never
   contains text from the server.
@@ -1526,21 +1942,46 @@ UDP phase:
 - Server code uses only portable POSIX calls (via `rustix`), so no Linux-only APIs such as
   `epoll` or `/proc` outside of optional, feature-gated code.
 
+## Planned
+
+- UDP forwards (`--udp-forward [BIND:]PORT:HOST:PORT` and `--udp-remote-forward`, names not
+  final), which `ssh` lacks. Datagrams go as QUIC datagrams (RFC 9221) when UDP gets through, and
+  as length-framed frames in the session stream otherwise. They are lost rather than queued: a
+  queue per direction bounded by age (100 to 200 ms), no replay after a reconnect, and a datagram
+  larger than a QUIC datagram is dropped. Each source address gets an association with a socket
+  connected to the target, which ends after 60 to 180 s of silence.
+- `-O proxy`, where the client speaks the connection protocol of SSH to the master, if a tool
+  needs it, and `ControlPersist` with `-f`.
+- A relay on a later jump host (`relay = last`), or a race of the QUIC handshakes over every
+  hop, if a real chain needs it.
+- One QUIC stream per forwarded connection on the QUIC transport, so that the streams do not
+  block each other.
+
+A forward hides outages shorter than the shortest timeout of the application inside it
+(heartbeats of Zed, WebSocket, or gRPC, and read timeouts), and no longer: `ssj` cannot make up
+bytes of a stream that the application checks.
+
 ## Out of scope for v1
 
-- Port forwarding and X11 forwarding.
+- `-w`, SOCKS on the host (`-R PORT`), and X11 forwarding.
 - `sftp` or `scp` replacements.
 - Windows client and server.
 
 ## Considered and not planned
 
+- Following a `ProxyCommand`: reading the old jump form (`ssh -W %h:%p jump`, `ssh jump nc %h %p`)
+  as a jump host for the relay, trying UDP beside the command, or retrying more slowly through it.
+  Each needs rules for commands that `ssj` cannot see into, and the reconnects would still run
+  them. The session stays on the one `ssh` of the login instead (see "A `ProxyCommand` on the
+  way"). Handing such a host to plain `ssh` was built and replaced by that: the shell then survived
+  no outage at all.
 - Skipping the QUIC retry for new clients: it costs one round trip, and skipping it would let a spoofed address amplify traffic up to three times.
 - Larger UDP socket buffers: at 180 MB/s on a clean link the default buffer drops 0.9 percent of the datagrams, and throughput is on par with `ssh`. A request above `net.core.rmem_max` is clamped, and that equals the default (212992) on a stock Linux.
 - Zeroing the private keys after the handshake: each side needs its key for every reconnect, and the key copy inside the TLS library cannot be reached from safe code.
 - Offering two protocol versions in the ALPN list: against the decision to keep the code small.
 - Power-state APIs for sleep and wake: they need a run loop or D-Bus for no gain, since waking always brings the interfaces back and fires the network watch.
 - Extra OSCs sent by `ssj` itself (desktop notification, progress indicator, badge): kept out for now.
-- `ControlMaster` for the second `ssh` of the stdio transport: a stale master socket after a network change hangs new `ssh` calls, which is what `ssj` exists to avoid.
+- `ControlMaster` for the logins of the stdio transport after a lost connection: a stale master socket after a network change hangs new `ssh` calls, which is what `ssj` exists to avoid. They use `ControlPath=none`, and only the logins before the session has run may use a master.
 - A server-side terminal emulator or `smcup` tracking: against the dumb-pipe rule. Full-screen programs are covered by the escape rule.
 - Hole punching for hosts behind NAT: the `ssh` channel covers them.
 - A standby connection with the session mirrored on it, a path probe, and staggered copies of the
@@ -1554,8 +1995,8 @@ UDP phase:
 
 ## Decisions
 
-- The detached timeout has no default. A lost client leaves a live shell behind, and `ssj list`
-  and `ssj kill` are the tools to find and end it. A user who wants a limit sets
+- The detached timeout has no default. A lost client leaves a live shell behind, and `ssjs list`
+  and `ssjs kill` are the tools to find and end it. A user who wants a limit sets
   `detached_timeout`.
 - `ssj-server` runs as root with a warning on stderr (root is never needed, but refusing helps
   nobody who has a reason).

@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -13,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use ssj_proto::SessionId;
 use ssj_proto::bootstrap::{
-    MAX_START_LINE, Prestart, format_connect, format_pin, parse_connect, parse_pin, parse_start,
+    Launch, MAX_START_LINE, Prestart, Program, format_connect, format_pin, format_start,
+    parse_connect, parse_pin, parse_start,
 };
 use ssj_proto::control::{Reply, SessionState, format_reply};
 use tokio::net::UnixListener;
@@ -30,8 +32,9 @@ use crate::control_socket::{SocketFile, agent_path, control_dir, ensure_private_
 use crate::daemon;
 use crate::frontend::Frontend;
 use crate::session::{
-    Session, SessionCommand, SessionConfig, SessionEnd, SessionEvent, SpawnTemplate,
+    Session, SessionCommand, SessionConfig, SessionEnd, SessionEvent, Siblings, SpawnTemplate,
 };
+use crate::sshd_config::{Login, SshdConfig};
 
 /// Longest line the bootstrap accepts from stdin or from the daemon.
 pub(crate) const MAX_LINE: usize = 512;
@@ -49,6 +52,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const LOST_AFTER: Duration = Duration::from_secs(60);
 /// How long a finished session waits for the confirmation of its exit status.
 const EXIT_GRACE: Duration = Duration::from_secs(60);
+/// How long an agent connection waits for a client.
+const AGENT_WAIT: Duration = Duration::from_secs(30);
 
 /// Reads one line of at most [`MAX_LINE`] bytes in a thread, so that the wait has a limit.
 pub(crate) fn read_line_with_timeout(
@@ -131,6 +136,43 @@ pub(crate) fn read_bootstrap_input(
     })
 }
 
+/// Returns the program of a new session, its arguments, and whether it runs on pipes.
+///
+/// The start line takes precedence over the arguments of the server.
+fn program_of(
+    args: &Args,
+    launch: Option<&Launch>,
+    shell: PathBuf,
+    subsystem: impl Fn(&str) -> Option<String>,
+) -> (PathBuf, Vec<OsString>, bool) {
+    let shell_args = if args.shell_args.is_empty() {
+        vec!["-l".into()]
+    } else {
+        args.shell_args.clone()
+    };
+    let (program, raw) = match launch {
+        Some(launch) => (launch.program.clone(), !launch.terminal),
+        None if args.no_command => (Program::Nothing, true),
+        // the shell arguments hold the command, if any.
+        None => (Program::Shell, args.raw),
+    };
+    match program {
+        Program::Shell => (shell, shell_args, raw),
+        // as `ssh host command`, without `-l`.
+        Program::Command(command) => (shell, vec!["-c".into(), command.into()], raw),
+        // the login process checked already that the subsystem exists.
+        Program::Subsystem(name) => match subsystem(&name) {
+            Some(command) => (shell, vec!["-c".into(), command.into()], raw),
+            None => ("/bin/sh".into(), vec!["-c".into(), "exit 127".into()], raw),
+        },
+        // a program that does nothing keeps the session alive without running startup files.
+        Program::Nothing => {
+            let idle = ["-c", "exec sleep 2147483647"];
+            ("/bin/sh".into(), idle.map(OsString::from).to_vec(), raw)
+        }
+    }
+}
+
 fn fail(message: &str, code: u8) -> ExitCode {
     eprintln!("ssj-server: {message}");
     ExitCode::from(code)
@@ -172,7 +214,10 @@ fn existing_session(args: &Args) -> Result<Existing, String> {
     let mut free: Vec<_> = sessions
         .into_iter()
         .filter(|f| {
-            f.info.protocol == ssj_proto::PROTOCOL && f.info.state != SessionState::Connected
+            // only its own client resumes a session without a terminal.
+            f.info.protocol == ssj_proto::PROTOCOL
+                && f.info.state != SessionState::Connected
+                && !f.info.raw
         })
         .collect();
     Ok(match free.len() {
@@ -187,9 +232,10 @@ fn existing_session(args: &Args) -> Result<Existing, String> {
 pub fn run_parent(args: &Args) -> ExitCode {
     daemon::close_inherited_descriptors();
     // the daemon reads the file again; a broken one is reported here, where the client sees it.
-    if let Err(message) = Config::load() {
-        return fail(&message, 2);
-    }
+    let settings = match Config::load() {
+        Ok(settings) => settings.with(&args.settings),
+        Err(message) => return fail(&message, 2),
+    };
     if daemon::is_root() {
         eprintln!("ssj-server: warning: running as root, the session shell will be a root shell");
     }
@@ -212,6 +258,12 @@ pub fn run_parent(args: &Args) -> ExitCode {
             return ExitCode::from(ssj_proto::bootstrap::CHOICE_EXIT_CODE);
         }
         Ok(Existing::None) => {}
+    }
+    // an unknown subsystem ends silently, and the client asks sshd.
+    if let Some(Program::Subsystem(name)) = input.start.as_ref().map(|s| &s.launch.program)
+        && crate::sshd_config::subsystem(name, &settings.sshd()).is_none()
+    {
+        return ExitCode::from(ssj_proto::bootstrap::NO_SUBSYSTEM_EXIT_CODE);
     }
 
     let exe = match std::env::current_exe() {
@@ -275,6 +327,72 @@ pub fn run_parent(args: &Args) -> ExitCode {
     }
 }
 
+/// Starts a sibling session daemon with the arguments of this one and a new id.
+///
+/// Returns its `SSJ CONNECT` line.
+fn spawn_sibling(
+    prestart: &Prestart,
+    pin: &[u8; 32],
+    sshd_config: &Path,
+) -> Result<String, String> {
+    // an unknown subsystem fails here, and the client asks sshd.
+    if let Program::Subsystem(name) = &prestart.launch.program
+        && crate::sshd_config::subsystem(name, &SshdConfig::read(sshd_config, &Login::current()))
+            .is_none()
+    {
+        return Err(format!("no subsystem {name:?}"));
+    }
+    let exe = std::env::current_exe().map_err(|err| format!("cannot find the server: {err}"))?;
+    let id = daemon::random_session_id().map_err(|err| format!("no session id: {err}"))?;
+    let start = format_start(prestart).ok_or("the start cannot be sent")?;
+    let mut child = Command::new(exe)
+        .args(sibling_args(std::env::args_os().skip(1), &id))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("cannot start the server process: {err}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let input = format!("{}{start}", format_pin(pin));
+    if stdin.write_all(input.as_bytes()).is_err() {
+        let _ = child.kill();
+        return Err("the server process did not start".to_owned());
+    }
+    drop(stdin);
+    let stdout = child.stdout.take().expect("piped");
+    let connect = read_line_with_timeout(stdout, START_TIMEOUT)
+        .and_then(|line| parse_connect(&line).ok().flatten());
+    let Some(mut connect) = connect else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("the server process did not start".to_owned());
+    };
+    // a thread reaps the daemon when it ends.
+    std::thread::spawn(move || child.wait());
+    connect.new = true;
+    Ok(format_connect(&connect).trim_end().to_owned())
+}
+
+/// Returns the daemon arguments for a sibling: those of `own` with `id`, and without the name and
+/// the session choice.
+fn sibling_args(own: impl Iterator<Item = OsString>, id: &str) -> Vec<OsString> {
+    let mut args = Vec::new();
+    let mut own = own.peekable();
+    while let Some(word) = own.next() {
+        let text = word.to_string_lossy();
+        match text.as_ref() {
+            "--session-id" | "--name" => {
+                own.next();
+            }
+            "--reuse" | "--choose" => {}
+            _ if text.starts_with("--session-id=") || text.starts_with("--name=") => {}
+            _ => args.push(word),
+        }
+    }
+    args.extend(["--session-id".into(), id.into()]);
+    args
+}
+
 fn report_child_failure(child: &mut std::process::Child) -> ExitCode {
     let mut message = Vec::new();
     if let Some(stderr) = child.stderr.take() {
@@ -285,15 +403,21 @@ fn report_child_failure(child: &mut std::process::Child) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// Environment of the shell before the variables of the client: the own one without leftovers
-/// of the bootstrap session.
+/// Variables of the login that the shell keeps, as a shell of `ssh` does.
+const KEPT_FROM_LOGIN: [&str; 2] = ["SSH_CONNECTION", "SSH_CLIENT"];
+
+/// Returns the environment of the shell before the client variables.
+///
+/// It drops the `SSH_*` variables that end with the login, such as its agent socket and terminal.
+/// The backend sets `SSH_TTY` again.
 fn base_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
-            !(name.starts_with("SSH_")
-                || name.starts_with("XDG_SESSION_")
-                || name.starts_with("SSJ_"))
+            KEPT_FROM_LOGIN.contains(&name.as_ref())
+                || !(name.starts_with("SSH_")
+                    || name.starts_with("XDG_SESSION_")
+                    || name.starts_with("SSJ_"))
         })
         .collect()
 }
@@ -363,32 +487,36 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         eprintln!("ssj-server: cannot release stdio: {err}");
     }
 
-    let shell = settings
+    // the login shell, which sshd sets in `$SHELL`.
+    let shell = args
+        .settings
         .shell
         .clone()
         .or_else(|| std::env::var_os("SHELL").map(Into::into))
         .unwrap_or_else(|| "/bin/sh".into());
-    let shell_args = if args.shell_args.is_empty() {
-        vec!["-l".into()]
-    } else {
-        args.shell_args.clone()
-    };
+    let launch = input.start.as_ref().map(|start| &start.launch);
+    let sshd = settings.sshd();
+    let subsystem = |name: &str| crate::sshd_config::subsystem(name, &sshd);
+    let sshd_config = settings.sshd_config().to_owned();
+    let (program, shell_args, raw) = program_of(&args, launch, shell, subsystem);
     let config = SessionConfig {
         id: id.clone(),
         template: SpawnTemplate {
-            program: shell,
+            program,
             args: shell_args,
             env: base_env(),
             cwd: None,
         },
-        accept_env: settings.accept_env.clone(),
+        raw,
+        accept_env: settings.accept_env(),
         replay_capacity: settings.replay_capacity,
         away_after: settings.away_after,
         slow_client: settings.slow_client,
         live_backlog: settings.live_backlog,
         // the directory exists: the control socket was made in it.
         agent_socket: control_dir().ok().map(|dir| agent_path(&dir, id.as_str())),
-        compress: settings.compress == ssj_net::Compress::Auto,
+        // from `Compression` of the client, carried by the start line.
+        compress: launch.is_some_and(|launch| launch.compress),
         prestart: input.start,
         first_client_timeout: FIRST_CLIENT_TIMEOUT,
         detached_timeout: settings.detached_timeout,
@@ -396,6 +524,13 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         hello_timeout: HELLO_TIMEOUT,
         lost_after: LOST_AFTER,
         exit_grace: EXIT_GRACE,
+        agent_wait: AGENT_WAIT,
+        // the forwarding rules of sshd for this login.
+        forwarding: crate::sshd_config::forwarding(&sshd),
+        // the client of this session is the master that connects its siblings.
+        siblings: Some(Siblings(Arc::new(move |prestart| {
+            spawn_sibling(&prestart, &pin, &sshd_config)
+        }))),
     };
 
     let (events, mut events_rx) = tokio_mpsc::unbounded_channel();
@@ -407,6 +542,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         state: std::sync::Mutex::new(SessionState::Disconnected),
         frontend: Mutex::new(frontend),
         commands: commands.clone(),
+        raw,
     });
     tokio::spawn(serve_control(listener, context.clone()));
 
@@ -425,8 +561,8 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         }
     });
 
-    // closing like a terminal: the same as `ssj kill`. SIGHUP is ignored, since the end of the
-    // `ssh` channel of the bootstrap can send it.
+    // SIGTERM and SIGINT end the session like `ssjs kill`. SIGHUP is ignored, since the end of
+    // the bootstrap `ssh` can send it.
     for kind in [SignalKind::terminate(), SignalKind::interrupt()] {
         if let Ok(mut signal) = signal(kind) {
             let commands = commands.clone();

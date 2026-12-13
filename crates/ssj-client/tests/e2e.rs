@@ -77,17 +77,36 @@ fn no_config() -> &'static Path {
     })
 }
 
+/// Returns the command for `word`, which runs an `ssjs` command under the name `ssjs`.
+fn program(exe: &Path, word: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(exe);
+    // the settings of the developer do not reach the tests.
+    for variable in &ssj_client::config::VARIABLES {
+        command.env_remove(variable.name);
+    }
+    if word != "ssj" {
+        command.arg0("ssjs").arg(word);
+    }
+    command
+}
+
 /// The options that the command of `words`, the first word, reads, among those that the helpers
 /// give every line: a command refuses the options of the connection, so each line gets only its
 /// own.
 fn reads(words: &[&str], option: &str) -> bool {
-    let command = ssj_client::options::command();
     let long = option.trim_start_matches("--");
-    command.find_subcommand(words[0]).is_some_and(|found| {
-        found
+    let has = |command: &clap::Command| {
+        command
             .get_arguments()
             .any(|arg| arg.get_long() == Some(long))
-    })
+    };
+    if words[0] == "ssj" {
+        return has(&ssj_client::options::command());
+    }
+    ssj_client::options::sessions_command()
+        .find_subcommand(words[0])
+        .is_some_and(has)
 }
 
 /// The options of the helpers that the command of `words` reads.
@@ -192,7 +211,7 @@ fn run_client_to(
 ) -> Output {
     let port = free_port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ssj"));
-    command.env("XDG_CONFIG_HOME", no_config()).arg("connect");
+    command.env("XDG_CONFIG_HOME", no_config());
     command
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
@@ -263,12 +282,11 @@ fn shell_command_runs_through_bootstrap_quic_and_pty_and_its_exit_code_is_return
     assert_eq!(output.status.code(), Some(3), "stderr: {stderr:?}");
 }
 
-/// Runs `ssj connect user@localhost <words>` with a shell of /bin/sh on the host.
+/// Runs `ssj user@localhost <words>` with a shell of /bin/sh on the host.
 fn run_with_command(ssh: &Path, words: &[&str]) -> Output {
     let port = free_port();
     let child = Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--port-range", &port_range(port)])
@@ -309,6 +327,85 @@ fn a_command_after_the_destination_runs_in_the_session_and_its_exit_code_is_retu
     }
 }
 
+/// Starts `ssj user@localhost <words>` without a terminal, with `input` on stdin.
+fn spawn_raw(ssh: &Path, words: &[&str], input: &[u8]) -> std::process::Child {
+    let mut child = raw_command(ssh, words).spawn_locked().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    // the writer may wait for the session to take the input.
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    child
+}
+
+/// Returns the command of [`spawn_raw`] with piped stdio.
+fn raw_command(ssh: &Path, words: &[&str]) -> Command {
+    let port = free_port();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ssj"));
+    command
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["--ssh-command", ssh.to_str().unwrap()])
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args(["--port-range", &port_range(port)])
+        .args(["--udp-host", "127.0.0.1"])
+        .args(LEAK_GUARD)
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .arg("user@localhost")
+        .args(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn a_command_without_a_terminal_passes_every_byte_unchanged() {
+    let mut input: Vec<u8> = (0..=255u8).collect();
+    // line ends, the detach key, Ctrl-C, and Ctrl-D.
+    input.extend_from_slice(b"\r\n\x1c\x03\x04");
+    input.extend((0..200_000u32).map(|i| (i % 251) as u8));
+    let output = spawn_raw(&fake_ssh(FAKE_SSH), &["cat"], &input)
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout == input, "stdout differs from the input");
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn a_command_without_a_terminal_keeps_stdout_and_stderr_apart() {
+    let output = spawn_raw(
+        &fake_ssh(FAKE_SSH),
+        &["echo out; echo err >&2; wc -c; exit 5"],
+        b"abcd",
+    )
+    .wait_with_output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(text(&output.stdout).replace(' ', ""), "out\n4\n");
+    assert_eq!(text(&output.stderr), "err\n");
+}
+
+#[test]
+fn a_closed_output_ends_a_command_without_a_terminal() {
+    let mut child = spawn_raw(&fake_ssh(FAKE_SSH), &["yes"], b"");
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 4];
+    std::io::Read::read_exact(&mut stdout, &mut first).unwrap();
+    assert_eq!(&first, b"y\ny\n");
+    drop(stdout);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "ssj did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(141));
+}
+
 #[test]
 fn every_ssh_that_runs_a_command_gets_no_escape_character() {
     let log = fake_ssh("").with_file_name("args.log");
@@ -317,12 +414,20 @@ fn every_ssh_that_runs_a_command_gets_no_escape_character() {
         log.display(),
         &FAKE_SSH["#!/bin/sh\n".len()..]
     );
-    let output = run_client(&fake_ssh(&script), &["-c", "exit 0"], "");
+    let output = run_client_with(
+        &fake_ssh(&script),
+        &["-c", "exit 0"],
+        "",
+        &["-o", "ServerAliveInterval=7", "-4"],
+    );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let logged = std::fs::read_to_string(&log).unwrap();
     let calls: Vec<&str> = logged.lines().collect();
     assert!(!calls.is_empty());
     for call in calls {
+        // the ssh options reach every ssh to the destination.
+        assert!(call.contains("-o ServerAliveInterval=7"), "{call}");
+        assert!(call.split(' ').any(|word| word == "-4"), "{call}");
         // only the query of the configuration (`-G`) does not open a session.
         if call.split(' ').any(|word| word == "-G") {
             continue;
@@ -373,7 +478,6 @@ fn terminal_session(extra: &[&str]) -> (String, Option<i32>) {
     pty.resize(pty_process::Size::new(31, 97)).unwrap();
     let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(extra)
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
@@ -483,6 +587,54 @@ fn quiet_leaves_out_the_lines_about_connecting_and_disconnecting() {
     assert!(!seen.contains("[disconnected"), "{seen:?}");
 }
 
+#[test]
+fn a_pipe_gets_only_the_output_of_the_command() {
+    // `ssj -t host ls | xxd`: the start line goes to stderr.
+    use std::io::Read;
+    use std::sync::mpsc;
+
+    let ssh = fake_ssh(FAKE_SSH);
+    let port = free_port();
+    let (pty, pts) = pty_process::blocking::open().unwrap();
+    let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
+        .env("XDG_CONFIG_HOME", no_config())
+        .stdout(Stdio::piped())
+        .args(["--ssh-command", ssh.to_str().unwrap()])
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args(["--udp-host", "127.0.0.1", "--port-range", &port_range(port)])
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .args(["-t", "me@localhost", "echo", "hi"])
+        .spawn(pts)
+        .unwrap();
+
+    let fd: std::os::fd::OwnedFd = pty.into();
+    let mut reader = std::fs::File::from(fd);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    let status = child.wait().unwrap();
+    let mut terminal = String::new();
+    while let Ok(bytes) = rx.recv_timeout(Duration::from_millis(500)) {
+        terminal.push_str(&String::from_utf8_lossy(&bytes));
+    }
+
+    assert_eq!(status.code(), Some(0), "terminal: {terminal:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "hi\r\n",
+        "terminal: {terminal:?}"
+    );
+    assert!(terminal.contains("[started session "), "{terminal:?}");
+}
+
 /// A new directory with a short path (a socket path is short). The process ids come round on a
 /// machine that runs the tests often, and a directory of an earlier run with the same name has the
 /// state of that run in it, so the directory is created exclusively and the next name is tried if
@@ -518,11 +670,10 @@ const LEAK_GUARD: [&str; 8] = [
 
 fn ssj(runtime: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
     let (word, rest) = words.split_first().expect("a command word");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ssj"))
+    let mut child = program(Path::new(env!("CARGO_BIN_EXE_ssj")), word)
         .env("XDG_CONFIG_HOME", no_config())
         .env("XDG_RUNTIME_DIR", runtime)
         .env("XDG_CACHE_HOME", runtime)
-        .arg(word)
         .args(given(
             words,
             &[
@@ -535,6 +686,9 @@ fn ssj(runtime: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
             ],
         ))
         .args(given(words, &LEAK_GUARD))
+        // a person types into the session, which has a terminal on the host as on a
+        // terminal here.
+        .args((*word == "ssj").then_some("-tt"))
         .args(rest)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -567,11 +721,10 @@ fn ssj_typing(runtime: &Path, ssh: &Path, words: &[&str], steps: &[(&str, &str)]
     use std::sync::{Arc, Mutex};
 
     let (word, rest) = words.split_first().expect("a command word");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ssj"))
+    let mut child = program(Path::new(env!("CARGO_BIN_EXE_ssj")), word)
         .env("XDG_CONFIG_HOME", no_config())
         .env("XDG_RUNTIME_DIR", runtime)
         .env("XDG_CACHE_HOME", runtime)
-        .arg(word)
         .args(given(
             words,
             &[
@@ -584,6 +737,9 @@ fn ssj_typing(runtime: &Path, ssh: &Path, words: &[&str], steps: &[(&str, &str)]
             ],
         ))
         .args(given(words, &LEAK_GUARD))
+        // a person types into the session, which has a terminal on the host as on a
+        // terminal here.
+        .args((*word == "ssj").then_some("-tt"))
         .args(rest)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -797,7 +953,7 @@ fn detach_from_another_terminal_lets_the_client_leave_and_the_shell_stays() {
     let first = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "user@localhost", "--", &script],
+        &["ssj", "-t", "user@localhost", "--", &script],
         &[("one\n", "got:one:1")],
     );
     let detached = helper.join().unwrap();
@@ -838,7 +994,7 @@ fn the_detach_key_leaves_in_the_middle_of_a_line() {
     let output = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "--detach-key", "ctrl-]", "user@localhost"],
+        &["ssj", "--detach-key", "ctrl-]", "user@localhost"],
         // typed in the middle of a line.
         &[("half a line\x1d", "")],
     );
@@ -862,7 +1018,7 @@ fn kill_ends_several_sessions_in_one_call() {
         let output = ssj_typing(
             &runtime,
             &ssh,
-            &["connect", "--detach-key", "ctrl-]", "user@localhost"],
+            &["ssj", "--detach-key", "ctrl-]", "user@localhost"],
             &[("x\x1d", "")],
         );
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
@@ -952,13 +1108,25 @@ impl Host {
 
     /// Like [`Host::ssj`] with another build of the client.
     fn ssj_with(&self, exe: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
+        self.ssj_in(exe, &[], ssh, words, input)
+    }
+
+    /// Runs [`Host::ssj_with`] with these environment variables.
+    fn ssj_in(
+        &self,
+        exe: &Path,
+        vars: &[(&str, &str)],
+        ssh: &Path,
+        words: &[&str],
+        input: &str,
+    ) -> Output {
         let (word, rest) = words.split_first().expect("a command word");
-        let mut child = Command::new(exe)
+        let mut child = program(exe, word)
+            .envs(vars.iter().copied())
             .env("XDG_DATA_HOME", &self.data)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("XDG_CACHE_HOME", &self.runtime)
-            .arg(word)
             .args(given(
                 words,
                 &[
@@ -969,6 +1137,9 @@ impl Host {
                 ],
             ))
             .args(given(words, &LEAK_GUARD))
+            // a person types into the session, which has a terminal on the host as on a
+            // terminal here.
+            .args((*word == "ssj").then_some("-tt"))
             .args(rest)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -995,7 +1166,7 @@ impl Host {
     /// The words that start a short session without naming the server file.
     fn session_words(&self, extra: &[&str]) -> Vec<String> {
         let port = free_port();
-        let mut words = vec!["connect".to_owned()];
+        let mut words = vec!["ssj".to_owned()];
         words.extend(extra.iter().map(|w| (*w).to_owned()));
         for arg in [
             "--port-range",
@@ -1204,63 +1375,51 @@ fn a_missing_server_is_a_reason_to_install_for_auto_attach_and_name_but_not_for_
 }
 
 #[test]
-fn the_config_file_and_the_flags_decide_in_this_order() {
+fn the_variables_and_the_flags_decide_in_this_order() {
     let host = host();
     let ssh = fake_ssh(FAKE_SSH);
     let dir = server_binary();
-    std::fs::create_dir_all(host.config.join("ssj")).unwrap();
-    let config = host.config.join("ssj/client.toml");
-    let write = |text: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&config, text).unwrap();
-        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
-    };
+    let exe = Path::new(env!("CARGO_BIN_EXE_ssj"));
+    let never = [("SSJ_AUTO_INSTALL", "never")];
+    let always = [("SSJ_AUTO_INSTALL", "always")];
 
-    // "never" in the config stops an installation that would otherwise happen.
-    write("auto_install = \"never\"\n");
+    // "never" stops an installation.
     let session = host.session_words(&["--server-binary", dir.to_str().unwrap()]);
-    let output = host.ssj(&ssh, &words(&session), "go\n");
+    let output = host.ssj_in(exe, &never, &ssh, &words(&session), "go\n");
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        text(&output.stderr).contains("ssj install"),
+        text(&output.stderr).contains("ssjs install"),
         "{}",
         text(&output.stderr)
     );
     assert!(!host.installed().exists());
 
-    // the flag wins over the config.
+    // the flag wins over the variable.
     let session = host.session_words(&["--install", "--server-binary", dir.to_str().unwrap()]);
-    assert_eq!(
-        host.ssj(&ssh, &words(&session), "go\n").status.code(),
-        Some(3)
-    );
+    let output = host.ssj_in(exe, &never, &ssh, &words(&session), "go\n");
+    assert_eq!(output.status.code(), Some(3));
     assert!(host.installed().exists());
     std::fs::remove_file(host.installed()).unwrap();
 
-    // "always" in the config installs without a flag.
-    write("auto_install = \"always\"\n");
+    // "always" installs without a flag.
     let session = host.session_words(&["--server-binary", dir.to_str().unwrap()]);
-    assert_eq!(
-        host.ssj(&ssh, &words(&session), "go\n").status.code(),
-        Some(3)
-    );
+    let output = host.ssj_in(exe, &always, &ssh, &words(&session), "go\n");
+    assert_eq!(output.status.code(), Some(3));
     assert!(host.installed().exists());
     std::fs::remove_file(host.installed()).unwrap();
 
     // and --no-install wins over "always".
     let session = host.session_words(&["--no-install", "--server-binary", dir.to_str().unwrap()]);
-    assert_eq!(
-        host.ssj(&ssh, &words(&session), "go\n").status.code(),
-        Some(1)
-    );
+    let output = host.ssj_in(exe, &always, &ssh, &words(&session), "go\n");
+    assert_eq!(output.status.code(), Some(1));
     assert!(!host.installed().exists());
 
-    // a broken config is an error, not a silent default.
-    write("auto_instal = \"always\"\n");
-    let output = host.ssj(&ssh, &["list", "user@localhost"], "");
+    // a bad value is an error.
+    let bad = [("SSJ_AUTO_INSTALL", "allways")];
+    let output = host.ssj_in(exe, &bad, &ssh, &["list", "user@localhost"], "");
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        text(&output.stderr).contains("unknown field"),
+        text(&output.stderr).contains("SSJ_AUTO_INSTALL"),
         "{}",
         text(&output.stderr)
     );
@@ -1392,12 +1551,18 @@ fn on_terminal(host: &Host, ssh: &Path, words: &[String]) -> OnTerminal {
 
     let (pty, pts) = pty_process::blocking::open().unwrap();
     pty.resize(pty_process::Size::new(24, 80)).unwrap();
-    let child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
+    // an `ssjs` command runs through a link of that name.
+    let names = linked_names();
+    let (exe, first) = match words[0].as_str() {
+        "ssj" => (PathBuf::from(env!("CARGO_BIN_EXE_ssj")), None),
+        word => (names.join("ssjs"), Some(word)),
+    };
+    let child = pty_process::blocking::Command::new(exe)
         .env("XDG_DATA_HOME", &host.data)
         .env("XDG_CONFIG_HOME", &host.config)
         .env("XDG_RUNTIME_DIR", &host.runtime)
         .env("XDG_CACHE_HOME", &host.runtime)
-        .arg(&words[0])
+        .args(first)
         .args(given(
             &words.iter().map(String::as_str).collect::<Vec<_>>(),
             &[
@@ -1592,13 +1757,7 @@ fn verbose_output_goes_to_the_log_file_and_names_the_steps() {
         &ssh,
         &ASK,
         "xyz\n",
-        &[
-            "-vvv",
-            "--transport",
-            "udp",
-            "--log-file",
-            log.to_str().unwrap(),
-        ],
+        &["-vvv", "--transport", "udp", "-E", log.to_str().unwrap()],
     );
     assert_session(&output);
     // nothing of the log is on the terminal.
@@ -1786,7 +1945,7 @@ fn a_named_session_is_started_and_joined_again_by_its_name() {
         "--server-arg",
         "stty -echo; n=0; while read l; do n=$((n+1)); echo \"got:$l:$n\"; done",
     ];
-    let mut words = vec!["connect", "--name", "work"];
+    let mut words = vec!["ssj", "--name", "work"];
     words.extend(shell);
     words.push("user@localhost");
 
@@ -1817,7 +1976,7 @@ fn a_named_session_is_started_and_joined_again_by_its_name() {
     let second = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "--name", "work", "user@localhost"],
+        &["ssj", "--name", "work", "user@localhost"],
         &[("two\n", "got:two:2"), ("\x1c", "")],
     );
     assert!(
@@ -1869,7 +2028,7 @@ fn auto_attach_joins_the_only_session_without_a_client() {
         "--server-arg",
         "stty -echo; n=0; while read l; do n=$((n+1)); echo \"got:$l:$n\"; done",
     ];
-    let mut words = vec!["connect", "--auto-attach"];
+    let mut words = vec!["ssj", "--auto-attach"];
     words.extend(shell);
     words.push("user@localhost");
     let first = ssj_typing(
@@ -1887,7 +2046,7 @@ fn auto_attach_joins_the_only_session_without_a_client() {
     let second = ssj_typing(
         &runtime,
         &ssh,
-        &["connect", "--auto-attach", "user@localhost"],
+        &["ssj", "--auto-attach", "user@localhost"],
         &[("two\n", "got:two:2"), ("\x1c", "")],
     );
     assert!(
@@ -1911,7 +2070,6 @@ fn typed_on_a_terminal(local_echo: &str) -> String {
     pty.resize(pty_process::Size::new(24, 80)).unwrap();
     let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--udp-host", "127.0.0.1", "--local-echo", local_echo])
@@ -2003,13 +2161,12 @@ fn editor_script(body: &str) -> PathBuf {
 fn ssj_edit(config: &Path, editor: &Path, words: &[&str], input: &str) -> Output {
     let ssh = fake_ssh(FAKE_SSH);
     let (word, rest) = words.split_first().expect("a command word");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ssj"));
+    let mut command = program(Path::new(env!("CARGO_BIN_EXE_ssj")), word);
     command
         .env("XDG_CONFIG_HOME", config)
         .env("XDG_CACHE_HOME", config)
         .env("EDITOR", editor)
         .env_remove("VISUAL")
-        .arg(word)
         .args(given(
             words,
             &[
@@ -2036,68 +2193,28 @@ fn ssj_edit(config: &Path, editor: &Path, words: &[&str], input: &str) -> Output
 }
 
 #[test]
-fn edit_without_a_host_changes_client_toml_and_saves_it_privately() {
-    use std::os::unix::fs::PermissionsExt;
-    let config = short_dir();
-    let editor = editor_script(r#"echo 'compress = "auto"' >> "$1""#);
-    let output = ssj_edit(&config, &editor, &["edit"], "");
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        text(&output.stdout).contains("saved"),
-        "{}",
-        text(&output.stdout)
-    );
-    let file = config.join("ssj/client.toml");
-    let saved = std::fs::read_to_string(&file).unwrap();
-    // the template of a new file is kept, and the edit is at the end.
-    assert!(saved.contains("#auto_install"), "{saved}");
-    assert!(saved.ends_with("compress = \"auto\"\n"), "{saved}");
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert!(
-        ssj_client::config::Config::from_text(&saved)
-            .unwrap()
-            .compress
-            == Some(ssj_net::Compress::Auto)
-    );
-
-    // a second edit starts from the file.
-    let again =
-        editor_script(r#"grep -q 'compress = "auto"' "$1" && echo 'local_echo = "auto"' >> "$1""#);
-    let output = ssj_edit(&config, &again, &["edit"], "");
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        std::fs::read_to_string(&file)
-            .unwrap()
-            .contains("local_echo")
-    );
-}
-
-#[test]
 fn an_edit_that_changes_nothing_is_not_saved() {
     let config = short_dir();
     let editor = editor_script("true");
-    let output = ssj_edit(&config, &editor, &["edit"], "");
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains("no changes"));
-    assert!(!config.join("ssj/client.toml").exists());
+    assert!(!config.join("ssj/server.toml").exists());
 }
 
 #[test]
 fn an_invalid_file_is_refused_before_it_is_saved_and_can_be_discarded() {
     let config = short_dir();
-    let editor = editor_script(r#"echo 'compres = "auto"' >> "$1""#);
-    let output = ssj_edit(&config, &editor, &["edit"], "n\n");
+    let editor = editor_script(r#"echo 'away_afte = 5' >> "$1""#);
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "n\n");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
-        text(&output.stderr).contains("not valid") && text(&output.stderr).contains("compres"),
+        text(&output.stderr).contains("not valid") && text(&output.stderr).contains("away_afte"),
         "{}",
         text(&output.stderr)
     );
     assert!(text(&output.stdout).contains("no changes"));
-    assert!(!config.join("ssj/client.toml").exists());
+    assert!(!config.join("ssj/server.toml").exists());
 }
 
 #[test]
@@ -2106,14 +2223,17 @@ fn an_invalid_file_can_be_edited_again_and_then_saved() {
     let marker = config.join("second-run");
     // the first run writes a typo, the second one fixes it.
     let editor = editor_script(&format!(
-        r#"if [ -e '{m}' ]; then sed 's/compres /compress /' "$1" > "$1.new" && mv "$1.new" "$1"; else touch '{m}'; echo 'compres = "auto"' >> "$1"; fi"#,
+        concat!(
+            r#"if [ -e '{m}' ]; then sed 's/away_afte /away_after /' "$1" > "$1.new" "#,
+            r#"&& mv "$1.new" "$1"; else touch '{m}'; echo 'away_afte = 5' >> "$1"; fi"#
+        ),
         m = marker.display()
     ));
-    let output = ssj_edit(&config, &editor, &["edit"], "y\n");
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "y\n");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("not valid"));
-    let saved = std::fs::read_to_string(config.join("ssj/client.toml")).unwrap();
-    assert!(saved.contains("compress = \"auto\""), "{saved}");
+    let saved = std::fs::read_to_string(config.join("ssj/server.toml")).unwrap();
+    assert!(saved.contains("away_after = 5"), "{saved}");
 }
 
 #[test]
@@ -2138,15 +2258,14 @@ fn edit_with_a_host_changes_server_toml_there_after_the_server_has_checked_it() 
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    // no client.toml was made, and no temporary file stays behind.
-    assert!(!config.join("ssj/client.toml").exists());
+    // no temporary file stays behind.
     let names: Vec<String> = std::fs::read_dir(config.join("ssj"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["server.toml"]);
 
-    // a key that only the client knows is refused by the server, and the file stays as it was.
+    // an unknown key is refused, and the file stays unchanged.
     let bad = editor_script(r#"echo 'transport = "tcp"' >> "$1""#);
     let output = ssj_edit(&config, &bad, &["edit", "user@localhost"], "n\n");
     assert!(
@@ -2158,12 +2277,13 @@ fn edit_with_a_host_changes_server_toml_there_after_the_server_has_checked_it() 
 }
 
 #[test]
-fn edit_is_the_editor_command_only_alone_or_before_a_host() {
-    // `ssj edit a b` has one word too many.
+fn edit_takes_one_host() {
     let config = short_dir();
     let editor = editor_script("true");
-    let output = ssj_edit(&config, &editor, &["edit", "a", "b"], "");
-    assert!(!output.status.success());
+    for words in [&["edit"][..], &["edit", "a", "b"]] {
+        let output = ssj_edit(&config, &editor, words, "");
+        assert!(!output.status.success(), "{words:?}");
+    }
 }
 
 /// The lines of a template with the comment sign taken off the settings.
@@ -2177,18 +2297,11 @@ fn uncommented(template: &str) -> String {
 }
 
 #[test]
-fn the_templates_of_the_two_files_hold_valid_settings_only() {
-    use ssj_client::config::Config;
-    let client_template = Config::template();
+fn the_template_holds_valid_settings_only() {
     let server_template = ssj_server::config::Config::template();
-    // as they are, both are empty files.
-    assert!(Config::from_text(&client_template).is_ok());
-    // with every setting switched on, the client and the server accept every line.
-    let client = uncommented(&client_template);
-    assert!(client.lines().count() >= 8, "{client}");
-    Config::from_text(&client).unwrap();
+    // the template is empty as it is, and valid with every setting uncommented.
     let server = uncommented(&server_template);
-    assert!(server.lines().count() >= 10, "{server}");
+    assert!(server.lines().count() >= 6, "{server}");
     for text in [server_template.as_str(), server.as_str()] {
         let mut child = Command::new(server_binary())
             .arg("--check-config")
@@ -2217,53 +2330,39 @@ fn a_file_that_changed_while_it_was_edited_is_not_overwritten_and_the_text_is_ke
     let config = short_dir();
     let dir = config.join("ssj");
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, words, other_edit) in [
-        ("client.toml", vec!["edit"], r#"compress = "auto""#),
-        (
-            "server.toml",
-            vec!["edit", "user@localhost"],
-            "away_after = 5",
-        ),
-    ] {
-        let file = dir.join(name);
-        std::fs::write(&file, "").unwrap();
-        // the file exists and is empty; another editor saves while this one is open.
-        let editor = editor_script(&format!(
-            "echo '{other_edit}' >> '{}'\nsleep 0.2\necho '# my change' >> \"$1\"",
-            file.display()
-        ));
-        let output = ssj_edit(&config, &editor, &words, "");
-        let message = text(&output.stderr);
-        assert!(!output.status.success(), "{name}: {message}");
-        assert!(
-            message.contains("changed while you were editing"),
-            "{name}: {message}"
-        );
-        // the file keeps what the other editor wrote.
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            format!("{other_edit}\n"),
-            "{name}"
-        );
-        // and the text of this editor is in the file whose name is shown.
-        let kept = message
-            .split_whitespace()
-            .find(|word| word.contains("ssj-edit-kept-"))
-            .unwrap_or_else(|| panic!("{name}: no copy named in {message}"))
-            .trim_end_matches(';')
-            .trim_end_matches('.');
-        let copy = std::fs::read_to_string(kept).unwrap();
-        assert!(copy.contains("# my change"), "{name}: {copy}");
-        let _ = std::fs::remove_file(kept);
-        // no lock or temporary file stays behind.
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n != "client.toml" && n != "server.toml" && n != ".client.toml.lock")
-            .collect();
-        assert!(names.is_empty(), "{name}: {names:?}");
-        std::fs::remove_file(&file).unwrap();
-    }
+    let file = dir.join("server.toml");
+    std::fs::write(&file, "").unwrap();
+    // another editor saves the empty file while this one is open.
+    let editor = editor_script(&format!(
+        "echo 'away_after = 5' >> '{}'\nsleep 0.2\necho '# my change' >> \"$1\"",
+        file.display()
+    ));
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "");
+    let message = text(&output.stderr);
+    assert!(!output.status.success(), "{message}");
+    assert!(
+        message.contains("changed while you were editing"),
+        "{message}"
+    );
+    // the file keeps what the other editor wrote.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "away_after = 5\n");
+    // the text of this editor is in the file whose name is shown.
+    let kept = message
+        .split_whitespace()
+        .find(|word| word.contains("ssj-edit-kept-"))
+        .unwrap_or_else(|| panic!("no copy named in {message}"))
+        .trim_end_matches(';')
+        .trim_end_matches('.');
+    let copy = std::fs::read_to_string(kept).unwrap();
+    assert!(copy.contains("# my change"), "{copy}");
+    let _ = std::fs::remove_file(kept);
+    // no lock or temporary file stays behind.
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "server.toml")
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
 }
 
 #[test]
@@ -2291,7 +2390,7 @@ fn detached_session(host: &Host, ssh: &Path) {
 
 /// As [`detached_session`], with more words for the client.
 fn detached_session_over(host: &Host, ssh: &Path, more: &[&str]) {
-    let mut words = vec!["connect", "--detach-key", "ctrl-]"];
+    let mut words = vec!["ssj", "--detach-key", "ctrl-]"];
     words.extend_from_slice(more);
     words.push("user@localhost");
     let output = ssj_typing(
@@ -2409,31 +2508,261 @@ fn kill_without_an_id_and_without_a_terminal_needs_f() {
     wait_for_sessions(&host, &ssh, 0);
 }
 
+/// Returns a directory with links to `ssj` under all its names, made once per process.
+fn linked_names() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("ssjt-names-{}", std::process::id()));
+        // left by an earlier process with the same id
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ssh", "ssjs", "ssj-sessions"] {
+            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ssj"), dir.join(name)).unwrap();
+        }
+        dir
+    })
+    .clone()
+}
+
 #[test]
-fn a_command_word_with_help_shows_its_own_help() {
-    for word in [
-        "connect", "list", "attach", "kill", "detach", "install", "edit",
+fn ssj_as_ssh_runs_the_ssh_behind_it_in_the_path() {
+    let names = linked_names();
+    let real = std::env::temp_dir().join(format!("ssjt-real-{}", std::process::id()));
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(fake_ssh(FAKE_SSH), real.join("ssh")).unwrap();
+    let path = format!("{}:{}:/usr/bin:/bin", names.display(), real.display());
+    let output = Command::new(names.join("ssh"))
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args([
+            "--udp-host",
+            "127.0.0.1",
+            "--port-range",
+            &port_range(free_port()),
+        ])
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .args(LEAK_GUARD)
+        .args(["user@localhost", "echo", "hi"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout), "hi\n");
+    let _ = std::fs::remove_dir_all(&real);
+}
+
+#[test]
+fn a_query_is_answered_by_the_ssh_behind_ssj_in_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let names = linked_names();
+    let real = std::env::temp_dir().join(format!("ssjt-query-{}", std::process::id()));
+    std::fs::create_dir_all(&real).unwrap();
+    let script = real.join("ssh");
+    std::fs::write(&script, "#!/bin/sh\necho \"real: $*\"\nexit 3\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new(names.join("ssh"))
+        .env(
+            "PATH",
+            format!("{}:{}:/usr/bin:/bin", names.display(), real.display()),
+        )
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["--transport", "udp", "-G", "-p", "22", "host"])
+        .output()
+        .unwrap();
+    // only the ssh words, and the exit code of the real ssh.
+    assert_eq!(text(&output.stdout), "real: -G -p 22 host\n", "{output:?}");
+    assert_eq!(output.status.code(), Some(3));
+    let _ = std::fs::remove_dir_all(&real);
+}
+
+#[test]
+fn a_forward_of_the_ssh_config_runs_the_real_ssh_with_the_line() {
+    // the real ssh reports a forward, and otherwise prints its arguments.
+    let ssh = fake_ssh(concat!(
+        "#!/bin/sh\n",
+        "case \" $* \" in *' -G '*)\n",
+        "    printf 'hostname localhost\\nremoteforward 8080 [socks]:0\\n'; exit 0 ;;\n",
+        "esac\n",
+        "echo \"real: $*\"\n",
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_ssj"))
+        .env("XDG_CONFIG_HOME", no_config())
+        .args([
+            "--ssh-command",
+            ssh.to_str().unwrap(),
+            "--transport=udp",
+            "-p",
+            "22",
+        ])
+        .args(["host", "uptime"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        text(&output.stdout),
+        "real: -p 22 host uptime\n",
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn a_script_that_runs_ssj_as_ssh_is_skipped_for_the_real_ssh() {
+    use std::os::unix::fs::PermissionsExt;
+    // a wrapper script, which only its -V shows as ssj, and which ssj must not run as ssh.
+    let root = std::env::temp_dir().join(format!("ssjt-wrapped-{}", std::process::id()));
+    let (wrapper, real) = (root.join("wrapper"), root.join("real"));
+    for (dir, script) in [
+        (
+            &wrapper,
+            format!("#!/bin/sh\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_ssj")),
+        ),
+        (&real, "#!/bin/sh\necho \"real: $*\"\n".to_owned()),
     ] {
-        for flag in ["--help", "-h"] {
-            let output = Command::new(env!("CARGO_BIN_EXE_ssj"))
-                .args([word, flag])
-                .output()
-                .unwrap();
-            let shown = text(&output.stdout);
-            assert_eq!(output.status.code(), Some(0), "{word} {flag}");
-            assert!(shown.contains(&format!("Usage: ssj {word}")), "{shown}");
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("ssh"), script).unwrap();
+        std::fs::set_permissions(dir.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = Command::new(wrapper.join("ssh"))
+        .env(
+            "PATH",
+            format!("{}:{}:/usr/bin:/bin", wrapper.display(), real.display()),
+        )
+        .env("XDG_CONFIG_HOME", no_config())
+        .args(["-G", "host"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&output.stdout), "real: -G host\n", "{output:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_shell_keeps_the_connection_of_the_login_and_nothing_else_of_it() {
+    // the fake ssh runs the server locally, with the variables of the login.
+    let output = raw_command(
+        &fake_ssh(FAKE_SSH),
+        &[r#"echo "[$SSH_CONNECTION][$SSH_CLIENT][$SSH_ORIGINAL_COMMAND][$SSH_USER_AUTH]""#],
+    )
+    .env("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+    .env("SSH_CLIENT", "192.0.2.1 50000 22")
+    .env("SSH_ORIGINAL_COMMAND", "ssj-server --bootstrap")
+    .env("SSH_USER_AUTH", "/tmp/sshauth.gone")
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        text(&output.stdout),
+        "[192.0.2.1 50000 192.0.2.2 22][192.0.2.1 50000 22][][]\n"
+    );
+}
+
+#[test]
+fn forward_agent_of_ssh_forwards_the_agent_that_it_names() {
+    // an agent on a socket that only `ForwardAgent $FW_SOCK` names.
+    let dir = std::env::temp_dir().join(format!("ssjt-agent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("agent.sock");
+    let started = Command::new("ssh-agent")
+        .arg("-a")
+        .arg(&socket)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let pid = text(&started.stdout)
+        .split("SSH_AGENT_PID=")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .map(str::to_owned)
+        .unwrap();
+    // `ssh -G` names the agent by a variable, and `-a` turns it off.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\ncase \" $* \" in *' -G '*)\n  echo 'hostname localhost'\n  \
+         case \" $* \" in *' -a '*) echo 'forwardagent no' ;; \
+         *) echo 'forwardagent $FW_SOCK' ;; esac\n  exit 0 ;;\nesac\n{}",
+        FAKE_SSH.trim_start_matches("#!/bin/sh\n")
+    ));
+    let reaches = |extra: &[&str]| {
+        let mut words = extra.to_vec();
+        words.push("ssh-add -l >/dev/null 2>&1; echo $?");
+        let output = raw_command(&ssh, &words)
+            .env_remove("SSH_AUTH_SOCK")
+            .env("FW_SOCK", &socket)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        text(&output.stdout).trim().to_owned()
+    };
+    // 1 is an agent without keys, 2 no agent at all.
+    assert_eq!(reaches(&[]), "1");
+    assert_eq!(reaches(&["-a"]), "2");
+    let _ = Command::new("kill").arg(&pid).status();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_login_shows_the_banner_and_what_the_local_command_prints_as_ssh_does() {
+    // a banner on stderr, and a line on stdout before the server answers, as from `LocalCommand`.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\nprintf 'Authorized use only\\n\\033[2Jno escape\\n' >&2\necho from-local-command\n{}",
+        FAKE_SSH.trim_start_matches("#!/bin/sh\n")
+    ));
+    let run = |extra: &[&str]| {
+        let mut words = extra.to_vec();
+        words.push("echo from-the-host");
+        raw_command(&ssh, &words)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout), "from-local-command\nfrom-the-host\n");
+    assert_eq!(text(&output.stderr), "Authorized use only\n?[2Jno escape\n");
+    // -q quiets the banner, as with ssh.
+    assert_eq!(text(&run(&["-q"]).stderr), "");
+}
+
+#[test]
+fn n_gives_the_command_an_empty_input() {
+    // stdin stays open, so only `-n` lets `wc` end.
+    let mut child = raw_command(&fake_ssh(FAKE_SSH), &["-n", "wc", "-c"])
+        .spawn_locked()
+        .unwrap();
+    let _open = child.stdin.take().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout).trim(), "0");
+}
+
+#[test]
+fn the_name_picks_the_command_line_and_each_command_has_its_help() {
+    let names = linked_names();
+    let help = |exe: &Path, words: &[&str]| {
+        let output = Command::new(exe).args(words).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{exe:?} {words:?}");
+        text(&output.stdout)
+    };
+    for exe in [Path::new(env!("CARGO_BIN_EXE_ssj")), &names.join("ssh")] {
+        let shown = help(exe, &["--help"]);
+        assert!(
+            shown.contains("Usage: ssj [OPTIONS] <DESTINATION> [COMMAND]..."),
+            "{shown}"
+        );
+        assert!(shown.contains("Options of ssh"), "{shown}");
+    }
+    for name in ["ssjs", "ssj-sessions"] {
+        for word in ["list", "attach", "kill", "detach", "install", "edit"] {
+            for flag in ["--help", "-h"] {
+                let shown = help(&names.join(name), &[word, flag]);
+                assert!(shown.contains(&format!("Usage: ssjs {word}")), "{shown}");
+            }
         }
     }
-    assert!(
-        text(
-            &Command::new(env!("CARGO_BIN_EXE_ssj"))
-                .args(["kill", "--help"])
-                .output()
-                .unwrap()
-                .stdout
-        )
-        .contains("--force")
-    );
+    assert!(help(&names.join("ssjs"), &["kill", "--help"]).contains("--force"));
 }
 
 /// A stand-in for `ssh` that is also found under the name `ssh` (the relay runs that name), and
@@ -2455,8 +2784,7 @@ shift
 exec sh -c \"$*\"
 ";
 
-/// Runs `ssj connect target -- <command>` behind the jump host of [`JUMP_SSH`], with the relay
-/// setting `relay`.
+/// Runs `ssj target -- <command>` behind the jump host of [`JUMP_SSH`] with `relay`.
 fn run_behind_jump(relay: &str, command: &str) -> Output {
     let dir = fake_ssh("").with_file_name(format!("jump-{}", rand_suffix()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -2475,7 +2803,6 @@ fn run_behind_jump(relay: &str, command: &str) -> Output {
     let child = Command::new(env!("CARGO_BIN_EXE_ssj"))
         .env("XDG_CONFIG_HOME", no_config())
         .env("PATH", path)
-        .arg("connect")
         .args(["--ssh-command", ssh.to_str().unwrap()])
         .args(["--server-path", server_binary().to_str().unwrap()])
         .args(["--port-range", &format!("{port}:{}", port + 10)])
@@ -2531,4 +2858,836 @@ fn without_the_relay_setting_a_jump_host_leaves_the_ssh_channel() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("plain"), "{stdout:?} {stderr:?}");
     assert!(stderr.contains("transports in order: stdio"), "{stderr}");
+}
+
+/// Fake `ssh` that reports a `ProxyCommand` for `me@proxied` and the jump host `hop`.
+///
+/// `me@behind` is behind `hop`. Logins run like [`FAKE_SSH`], and append their pid to
+/// `$SSJ_TEST_LOGINS`.
+const PROXY_SSH: &str = r#"#!/bin/sh
+for word in "$@"; do [ "$word" = -G ] && config=1; done
+while [ "$1" != "--" ]; do shift; done
+shift
+destination=$1
+shift
+if [ -n "$config" ]; then
+  echo "hostname $destination"
+  case "$destination" in
+    *proxied | hop) echo "proxycommand nc %h %p" ;;
+    *behind) echo "proxyjump hop" ;;
+  esac
+  exit 0
+fi
+echo $$ >> "$SSJ_TEST_LOGINS"
+# the server takes the pid of the login, also where `sh` is dash, which does not exec by itself.
+exec sh -c "exec $*"
+"#;
+
+/// Returns `ssj DESTINATION WORDS...` through [`PROXY_SSH`] with `policy`, and the logins file.
+fn proxied_command(destination: &str, policy: Option<&str>, words: &[&str]) -> (Command, PathBuf) {
+    let ssh = fake_ssh(PROXY_SSH);
+    let logins = ssh.with_file_name("logins");
+    let port = free_port();
+    let mut client = Command::new(env!("CARGO_BIN_EXE_ssj"));
+    client
+        .env("XDG_CONFIG_HOME", no_config())
+        .env("SSJ_TEST_LOGINS", &logins);
+    match policy {
+        Some(policy) => client.env("SSJ_PROXY_COMMAND", policy),
+        None => client.env_remove("SSJ_PROXY_COMMAND"),
+    };
+    client
+        .args(["--ssh-command", ssh.to_str().unwrap()])
+        .args(["--server-path", server_binary().to_str().unwrap()])
+        .args(["--port-range", &port_range(port)])
+        .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
+        .args(["--detached-timeout", "10"])
+        // the invented host has no address for UDP, and with musl its lookup takes 5 s to fail.
+        .args(["--transport", "stdio"])
+        .arg(destination)
+        .args(words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    (client, logins)
+}
+
+/// Returns the process ids of the logins so far.
+fn logins(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Runs `echo hi` through [`proxied_command`] and returns the output and the number of logins.
+fn proxied_echo(destination: &str, policy: Option<&str>) -> (Output, usize) {
+    let (mut client, file) = proxied_command(destination, policy, &["echo hi"]);
+    let output = client.spawn_locked().unwrap().wait_with_output().unwrap();
+    (output, logins(&file).len())
+}
+
+#[test]
+fn a_host_behind_a_proxy_command_runs_on_the_one_login() {
+    let (output, logins) = proxied_echo("me@proxied", None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hi\n",
+        "{stderr:?}"
+    );
+    assert_eq!(output.status.code(), Some(0), "{stderr:?}");
+    assert_eq!(logins, 1, "{stderr:?}");
+}
+
+#[test]
+fn a_lost_connection_through_a_proxy_command_ends_the_client_and_not_the_session() {
+    // only a session with a terminal can be joined again.
+    for (terminal, hint) in [
+        (true, "ssjs attach me@proxied "),
+        (false, "without a terminal nothing can join it again"),
+    ] {
+        lose_the_proxied_connection(terminal, hint);
+    }
+}
+
+/// Kills the login `ssh` of a proxied session, and checks that the client ends with `hint` without
+/// a second login.
+fn lose_the_proxied_connection(terminal: bool, hint: &str) {
+    use std::io::Read;
+    let words: &[&str] = if terminal {
+        &["-tt", "echo hi; sleep 30"]
+    } else {
+        &["echo hi; sleep 30"]
+    };
+    let (mut client, file) = proxied_command("me@proxied", None, words);
+    let mut child = client.spawn_locked().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&seen).contains("hi") {
+        let n = stdout.read(&mut buf).unwrap();
+        assert!(n > 0, "the client ended early");
+        seen.extend_from_slice(&buf[..n]);
+    }
+    // the network is lost.
+    let pid = logins(&file).pop().unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the client keeps waiting"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.code(), Some(255), "{stderr:?}");
+    assert!(stderr.contains("[connection lost; the "), "{stderr:?}");
+    assert!(stderr.contains(hint), "{stderr:?}");
+    // no second login.
+    assert_eq!(logins(&file).len(), 1, "{stderr:?}");
+}
+
+#[test]
+fn a_jump_host_behind_a_proxy_command_counts_as_well() {
+    let (mut client, file) = proxied_command("me@behind", Some("refuse"), &["echo hi"]);
+    let output = client.spawn_locked().unwrap().wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(
+        stderr.contains("the jump host hop of me@behind"),
+        "{stderr:?}"
+    );
+    // only the early login, if any, started.
+    assert!(logins(&file).len() <= 1, "{stderr:?}");
+}
+
+#[test]
+fn refuse_makes_a_proxy_command_an_error() {
+    let (output, _) = proxied_echo("me@proxied", Some("refuse"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(output.stdout.is_empty(), "{stderr:?}");
+    assert!(stderr.contains("use ProxyJump"), "{stderr:?}");
+}
+
+#[test]
+fn allow_reconnects_through_the_proxy_command() {
+    use std::io::Read;
+    let (mut client, file) =
+        proxied_command("me@proxied", Some("allow"), &["echo hi; sleep 2; echo bye"]);
+    let mut child = client.spawn_locked().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&seen).contains("hi") {
+        let n = stdout.read(&mut buf).unwrap();
+        assert!(n > 0, "the client ended early");
+        seen.extend_from_slice(&buf[..n]);
+    }
+    let pid = logins(&file).pop().unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    stdout.read_to_end(&mut seen).unwrap();
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(String::from_utf8_lossy(&seen).contains("bye"), "{stderr:?}");
+    assert_eq!(status.code(), Some(0), "{stderr:?}");
+    assert!(logins(&file).len() >= 2, "{stderr:?}");
+}
+
+#[test]
+fn an_unknown_proxy_command_policy_is_an_error() {
+    let (output, _) = proxied_echo("me@proxied", Some("maybe"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(stderr.contains("SSJ_PROXY_COMMAND must be"), "{stderr:?}");
+}
+
+/// Fake `ssh` like [`FAKE_SSH`], which prints the forwards for `-G` and refuses a login with
+/// forwards.
+const FORWARD_SSH: &str = concat!(
+    "#!/bin/sh\n",
+    "case \" $* \" in *' -G '*)\n",
+    "    echo hostname localhost\n",
+    "    while [ $# -gt 0 ]; do\n",
+    "        if [ \"$1\" = -D ]; then echo \"dynamicforward $2\"; fi\n",
+    "        if [ \"$1\" = -W ]; then echo 'sessiontype none'; fi\n",
+    "        if [ \"$1\" = -S ]; then echo \"controlpath $2\"; fi\n",
+    "        if [ \"$1 $2\" = '-o ExitOnForwardFailure=yes' ]; then\n",
+    "            echo 'exitonforwardfailure yes'\n",
+    "        fi\n",
+    "        case \"$1\" in -L) key=localforward ;; -R) key=remoteforward ;; *) key= ;; esac\n",
+    "        if [ -n \"$key\" ]; then\n",
+    "            echo \"$2\" | (IFS=: read -r port host to;\n",
+    "                echo \"$key $port [$host]:$to\")\n",
+    "        fi\n",
+    "        shift\n",
+    "    done\n",
+    "    exit 0 ;;\n",
+    "esac\n",
+    "case \" $* \" in *' ClearAllForwardings=yes '*) ;;\n",
+    "    *) echo 'forwards twice' >&2; exit 99 ;;\n",
+    "esac\n",
+    "while [ \"$1\" != \"--\" ]; do shift; done\n",
+    "shift\n",
+    "shift\n",
+    "exec sh -c \"$*\"\n",
+);
+
+/// Starts an echo server on loopback, and returns its port.
+fn start_echo() -> u16 {
+    let echo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = echo.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut socket in echo.incoming().flatten() {
+            let mut copy = socket.try_clone().unwrap();
+            std::thread::spawn(move || std::io::copy(&mut socket, &mut copy));
+        }
+    });
+    port
+}
+
+/// Runs `ssj` with a forward through [`FORWARD_SSH`], and lets `talk` use local `port`.
+fn through_forward(option: &[&str], port: u16, talk: impl FnOnce(&mut std::net::TcpStream)) {
+    // the command waits for stdin, so the session lasts until the test is done.
+    let ssh = fake_ssh(FORWARD_SSH);
+    let mut client = raw_command(&ssh, &[option, &["head -c1"]].concat())
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut socket = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(socket) => break socket,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(err) => panic!("nothing listens on {port}: {err}"),
+        }
+    };
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    talk(&mut socket);
+    client.stdin.take().unwrap().write_all(b"x").unwrap();
+    let output = client.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+/// Checks that a line comes back over the connection.
+fn echoes(socket: &mut std::net::TcpStream) {
+    use std::io::Read;
+    socket.write_all(b"through the forward\n").unwrap();
+    let mut back = [0u8; 20];
+    socket.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"through the forward\n");
+}
+
+#[test]
+fn a_local_forward_reaches_a_port_that_the_host_reaches() {
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    through_forward(&["-L", &forward], port, echoes);
+}
+
+#[test]
+fn a_remote_forward_reaches_a_port_that_the_client_reaches() {
+    // the host is this machine.
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    through_forward(&["-R", &forward], port, echoes);
+}
+
+#[test]
+fn a_dynamic_forward_reaches_what_socks_names() {
+    use std::io::Read;
+    let (echo, port) = (start_echo(), free_port());
+    let forward = port.to_string();
+    through_forward(&["-D", &forward], port, |socket| {
+        // SOCKS 5 without authentication, to a host name.
+        socket.write_all(&[5, 1, 0]).unwrap();
+        let request = [&[5, 1, 0, 3, 9][..], b"localhost", &echo.to_be_bytes()].concat();
+        socket.write_all(&request).unwrap();
+        let mut answer = [0u8; 12];
+        socket.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        echoes(socket);
+    });
+}
+
+#[test]
+fn a_local_forward_that_cannot_listen_ends_ssj_as_ssh_with_exit_on_forward_failure() {
+    // the port is taken on both loopback addresses.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let _taken_too = std::net::TcpListener::bind(("::1", port));
+    let ssh = fake_ssh(FORWARD_SSH);
+    let forward = format!("{port}:127.0.0.1:1");
+    let output = raw_command(
+        &ssh,
+        &["-L", &forward, "-oExitOnForwardFailure=yes", "echo ran"],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert!(text(&output.stderr).contains(&format!("cannot listen on port {port}")));
+    assert!(!text(&output.stdout).contains("ran"), "{output:?}");
+    // without `ExitOnForwardFailure`, a warning, and the command runs.
+    let output = raw_command(&ssh, &["-L", &forward, "echo ran"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(text(&output.stdout), "ran\n", "{output:?}");
+    assert!(text(&output.stderr).contains("ssj: warning: cannot listen on port"));
+}
+
+#[test]
+fn a_remote_forward_that_cannot_listen_ends_ssj_as_ssh_after_a_command_that_ended_at_once() {
+    // the second forward asks for the port of the first.
+    let ssh = fake_ssh(FORWARD_SSH);
+    let forward = format!("{}:127.0.0.1:1", free_port());
+    let words = [
+        "-R",
+        &forward,
+        "-R",
+        &forward,
+        "-oExitOnForwardFailure=yes",
+        "true",
+    ];
+    let output = raw_command(&ssh, &words)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert!(
+        text(&output.stderr).contains("remote port forwarding failed"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn without_a_command_the_session_carries_the_forwards_until_ssj_is_told_to_end() {
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    let ssh = fake_ssh(FORWARD_SSH);
+    // stdin stays open and is not read, as with `ssh -N`.
+    let client = raw_command(&ssh, &["-N", "-L", &forward])
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut socket = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(socket) => break socket,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(err) => panic!("nothing listens on {port}: {err}"),
+        }
+    };
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    echoes(&mut socket);
+    let status = Command::new("kill")
+        .arg(client.id().to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let output = client.wait_with_output().unwrap();
+    // `ssj` hangs up the session silently.
+    assert_eq!(output.status.code(), Some(129), "{output:?}");
+    assert_eq!(text(&output.stdout), "", "{output:?}");
+}
+
+// a reconnect bypasses the `ssh` master, which may not have noticed the loss.
+#[test]
+fn a_login_after_a_lost_connection_goes_past_a_shared_connection() {
+    let dir = fake_ssh("").with_file_name("");
+    let (log, count) = (dir.join("logins"), dir.join("count"));
+    // the first stream ends after a second, while the session runs. dash gives a background job
+    // `/dev/null` as stdin, so the real one goes through fd 3.
+    let cut = format!(
+        "case \"$*\" in *--stdio*)\n\
+  n=$(($(cat {count} 2>/dev/null || echo 0) + 1)); echo $n > {count}\n\
+  if [ $n = 1 ]; then exec 3<&0; sh -c \"exec $*\" <&3 & sleep 1; kill $!; exit 1; fi;;\n\
+esac",
+        count = count.display()
+    );
+    let inner = transport_ssh("", &cut);
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\necho \"$*\" >> {}\nexec {} \"$@\"\n",
+        log.display(),
+        inner.display()
+    ));
+    let shell = ["-c", "sleep 3; read x; echo got:$x; exit 3"];
+    let output = run_client_with(&ssh, &shell, "xyz\n", &[NO_UDP, NO_HOLD].concat());
+    assert_session(&output);
+    let logins = std::fs::read_to_string(&log).unwrap();
+    let streams: Vec<&str> = logins.lines().filter(|l| l.contains("--stdio")).collect();
+    assert!(streams.len() >= 2, "{logins}");
+    assert!(!streams[0].contains("ControlPath=none"), "{logins}");
+    assert!(
+        streams[1..].iter().all(|l| l.contains("ControlPath=none")),
+        "{logins}"
+    );
+}
+
+#[test]
+fn stdio_forwarding_carries_stdin_and_stdout_to_a_port_that_the_host_reaches() {
+    let echo = start_echo();
+    let ssh = fake_ssh(FORWARD_SSH);
+    let target = format!("127.0.0.1:{echo}");
+    let mut client = raw_command(&ssh, &["-W", &target]).spawn_locked().unwrap();
+    // more than the stream and pipe windows, with every byte value.
+    let sent: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let mut stdin = client.stdin.take().unwrap();
+    let writer = {
+        let sent = sent.clone();
+        std::thread::spawn(move || stdin.write_all(&sent))
+    };
+    // the end of stdin closes the echo, which ends the stream and `ssj`.
+    let output = client.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        output.stdout == sent,
+        "{} bytes came back",
+        output.stdout.len()
+    );
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn stdio_forwarding_to_a_port_that_nobody_listens_on_ends_ssj_as_ssh() {
+    let ssh = fake_ssh(FORWARD_SSH);
+    let target = format!("127.0.0.1:{}", free_port());
+    let output = raw_command(&ssh, &["-W", &target])
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with("ssj: stdio forwarding failed: "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_remote_command_of_the_config_runs_in_place_of_the_shell() {
+    let inner = transport_ssh("remotecommand read x; echo from-config:$x; exit 3\n", "");
+    // as the real `ssh`, it refuses a command beside `RemoteCommand` unless overridden.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\n\
+case \" $* \" in *' -G '*|*' RemoteCommand=none '*) ;;\n\
+  *) echo 'Cannot execute command-line and remote command.' >&2; exit 255 ;;\n\
+esac\n\
+exec {} \"$@\"\n",
+        inner.display()
+    ));
+    let output = run_client_with(&ssh, &["-c", "echo wrong; exit 9"], "xyz\n", &[]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(text(&output.stdout), "from-config:xyz\n", "{output:?}");
+}
+
+#[test]
+fn a_remote_command_of_the_config_and_one_on_the_line_end_ssj_as_ssh() {
+    let ssh = transport_ssh("remotecommand uptime\n", "");
+    let output = raw_command(&ssh, &["ls"])
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert_eq!(
+        text(&output.stderr),
+        "ssj: Cannot execute command-line and remote command.\n"
+    );
+}
+
+#[test]
+fn request_tty_of_the_config_gives_a_command_a_terminal() {
+    for (config, shown) in [
+        ("remotecommand tty; exit 3\nrequesttty force\n", "/dev/"),
+        ("remotecommand tty; exit 3\n", "not a tty"),
+    ] {
+        let ssh = transport_ssh(config, "");
+        let output = run_client_with(&ssh, &[], "", &[]);
+        assert_eq!(output.status.code(), Some(3), "{config:?}: {output:?}");
+        assert!(
+            text(&output.stdout).contains(shown),
+            "{config:?}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn session_type_none_of_the_config_makes_a_session_that_runs_nothing() {
+    let ssh = transport_ssh("sessiontype none\n", "");
+    let shell = ["--server-arg", "--shell-arg", "--server-arg", "-c"];
+    let words = [
+        &shell[..],
+        &["--server-arg", "--shell-arg", "--server-arg", "echo ran"],
+    ]
+    .concat();
+    let mut client = raw_command(&ssh, &words).spawn_locked().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(client.try_wait().unwrap().is_none(), "ssj ended");
+    let status = Command::new("kill")
+        .arg(client.id().to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let output = client.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(129), "{output:?}");
+    assert_eq!(text(&output.stdout), "", "{output:?}");
+}
+
+/// Runs `ssj -f` through [`FORWARD_SSH`], and returns the exit code of the foreground process and
+/// the run directory with `stderr`.
+fn in_the_background(words: &[&str]) -> (Option<i32>, PathBuf) {
+    let ssh = fake_ssh(FORWARD_SSH);
+    let dir = ssh.with_file_name("");
+    let stderr = std::fs::File::create(dir.join("stderr")).unwrap();
+    let mut client = raw_command(&ssh, words)
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = client.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "ssj stays in the foreground");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    (status.code(), dir)
+}
+
+#[test]
+fn fork_leaves_the_foreground_once_the_command_runs_and_the_command_goes_on() {
+    let marker = fake_ssh("").with_file_name("done");
+    let command = format!("sleep 2; echo done > {}", marker.display());
+    let started = Instant::now();
+    let (code, dir) = in_the_background(&["-f", &command]);
+    let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!marker.exists(), "the foreground waited for the command");
+    let deadline = started + Duration::from_secs(20);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the command did not end: {stderr}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn fork_without_a_command_ends_ssj_as_ssh() {
+    let (code, dir) = in_the_background(&["-f"]);
+    let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap();
+    assert_eq!(code, Some(255), "{stderr}");
+    assert_eq!(
+        stderr,
+        "ssj: Cannot fork into background without a command to execute.\n"
+    );
+}
+
+#[test]
+fn a_forward_of_fork_works_after_the_foreground_is_gone() {
+    let (echo, port) = (start_echo(), free_port());
+    let forward = format!("{port}:127.0.0.1:{echo}");
+    let (code, dir) = in_the_background(&["-fN", "-L", &forward]);
+    let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    echoes(&mut socket);
+    // the background `ssj` has its own session now.
+    let found = Command::new("pkill")
+        .args(["-f", &format!("foreground-pid .* -L {forward}")])
+        .status()
+        .unwrap();
+    assert!(found.success(), "no ssj in the background");
+}
+
+/// Returns an `XDG_CONFIG_HOME` whose `server.toml` names an `sshd_config` with `lines`.
+fn sshd_config_with(lines: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let home = fake_ssh("").with_file_name("config");
+    std::fs::create_dir_all(home.join("ssj")).unwrap();
+    let config = home.join("sshd_config");
+    std::fs::write(&config, lines).unwrap();
+    let file = home.join("ssj/server.toml");
+    std::fs::write(&file, format!("sshd_config = \"{}\"\n", config.display())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    home
+}
+
+#[test]
+fn a_subsystem_runs_what_the_config_of_sshd_names_and_passes_every_byte() {
+    let ssh = fake_ssh(FORWARD_SSH);
+    let home = sshd_config_with("Subsystem copy /bin/cat\n");
+    let mut client = raw_command(&ssh, &["-s", "copy"])
+        .env("XDG_CONFIG_HOME", &home)
+        .spawn_locked()
+        .unwrap();
+    let sent: Vec<u8> = (0..100_000u32).map(|i| (i % 256) as u8).collect();
+    let mut stdin = client.stdin.take().unwrap();
+    let writer = {
+        let sent = sent.clone();
+        std::thread::spawn(move || stdin.write_all(&sent))
+    };
+    let output = client.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        output.stdout == sent,
+        "{} bytes came back",
+        output.stdout.len()
+    );
+}
+
+#[test]
+fn a_subsystem_that_the_server_does_not_find_goes_to_the_real_ssh() {
+    let output = ask_sshd_for("nosuch", "");
+    // only the output of the real `ssh` shows.
+    assert_eq!(text(&output.stderr), "");
+}
+
+// a host that allows only SFTP runs its forced command instead of the server.
+#[test]
+fn a_subsystem_of_a_host_with_a_forced_command_goes_to_the_real_ssh() {
+    let forced = "case \" $* \" in *ssj-server*) read line; echo 'not sftp' >&2; exit 1 ;; esac";
+    ask_sshd_for("copy", forced);
+}
+
+/// Runs `ssj -s NAME` with only the subsystem `copy` known, through an `ssh` that runs `forced`
+/// first.
+fn ask_sshd_for(name: &str, forced: &str) -> Output {
+    let inner = fake_ssh(FORWARD_SSH);
+    // the real `ssh` gets the line without the options of `ssj`.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\n\
+{forced}\n\
+case \" $* \" in *' -G '*|*ssj-server*) exec {} \"$@\" ;; esac\n\
+echo \"sshd asked: $*\"\n\
+exit 7\n",
+        inner.display()
+    ));
+    let home = sshd_config_with("Subsystem copy /bin/cat\n");
+    let output = raw_command(&ssh, &["-s", name])
+        .env("XDG_CONFIG_HOME", &home)
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(
+        text(&output.stdout),
+        format!("sshd asked: user@localhost -s {name}\n")
+    );
+    output
+}
+
+#[test]
+fn sftp_puts_and_gets_a_file_through_ssj() {
+    let known = [
+        "/usr/lib/openssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/libexec/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+    ];
+    let Some(server) = known.iter().find(|path| Path::new(path).exists()) else {
+        eprintln!("no sftp-server on this machine: skipped");
+        return;
+    };
+    let ssh = fake_ssh(FORWARD_SSH);
+    let dir = ssh.with_file_name("");
+    let home = sshd_config_with(&format!("Subsystem sftp {server}\n"));
+    // `sftp -S` runs `ssj` as its `ssh`.
+    let mut command = raw_command(&ssh, &[]);
+    command.env("XDG_CONFIG_HOME", &home);
+    let quote =
+        |word: &std::ffi::OsStr| format!("'{}'", word.to_string_lossy().replace('\'', "'\\''"));
+    let mut words: Vec<String> = command.get_args().map(quote).collect();
+    words.pop();
+    let env: Vec<String> = command
+        .get_envs()
+        .filter_map(|(key, value)| Some(format!("{}={}", key.to_string_lossy(), quote(value?))))
+        .collect();
+    let wrapper = dir.join("ssj-for-sftp");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexport {}\nexec {} {} \"$@\"\n",
+            env.join(" "),
+            quote(command.get_program()),
+            words.join(" ")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &wrapper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 256) as u8).collect();
+    let (local, remote, back) = (dir.join("local"), dir.join("remote"), dir.join("back"));
+    std::fs::write(&local, &data).unwrap();
+    let batch = dir.join("batch");
+    std::fs::write(
+        &batch,
+        format!(
+            "put {} {}\nget {} {}\n",
+            local.display(),
+            remote.display(),
+            remote.display(),
+            back.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new("sftp")
+        .arg("-S")
+        .arg(&wrapper)
+        .arg("-b")
+        .arg(&batch)
+        .arg("user@localhost")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        std::fs::read(&back).unwrap() == data,
+        "the file changed on the way"
+    );
+}
+
+#[test]
+fn a_master_of_ssj_runs_the_sessions_of_its_clients_and_answers_o() {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // socket paths are limited to about 100 bytes.
+    let ctl = PathBuf::from(format!("/tmp/ssje-{}-{n}", std::process::id()));
+    let ctl_text = ctl.display().to_string();
+    let inner = fake_ssh(FORWARD_SSH);
+    // the real `ssh` sends a line for the master to it.
+    let ssh = fake_ssh(&format!(
+        "#!/bin/sh\n\
+case \" $* \" in *' -G '*|*ssj-server*) exec {} \"$@\" ;; esac\n\
+exec ssh -F /dev/null \"$@\"\n",
+        inner.display()
+    ));
+    let mut master = raw_command(&ssh, &["-N", "-M", "-S", &ctl_text])
+        .spawn_locked()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ctl.exists() {
+        assert!(Instant::now() < deadline, "no control socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let real = |words: &[&str]| {
+        Command::new("ssh")
+            .args(["-F", "/dev/null", "-S", &ctl_text])
+            .args(words)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let checked = real(&["-O", "check", "somehost"]);
+    assert!(checked.status.success(), "{checked:?}");
+    // a session through the master on a host that only it knows.
+    let through = real(&["otherhost", "echo through-$((6*7)); exit 4"]);
+    assert_eq!(text(&through.stdout), "through-42\n", "{through:?}");
+    assert_eq!(through.status.code(), Some(4), "{through:?}");
+    // `ssj` uses the master as well.
+    let output = raw_command(&ssh, &["-S", &ctl_text, "echo also-$((6*7))"])
+        .spawn_locked()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(text(&output.stdout), "also-42\n", "{output:?}");
+    let ended = real(&["-O", "exit", "somehost"]);
+    assert!(ended.status.success(), "{ended:?}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = master.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the master stays");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(129));
+    assert!(!ctl.exists());
 }

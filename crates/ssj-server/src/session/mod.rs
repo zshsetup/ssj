@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use ssj_net::channels::Channels;
 use ssj_proto::bootstrap::Prestart;
+use ssj_proto::stream::{ListenAt, StreamFrame};
 use ssj_proto::{
     Env, EnvFilter, ErrorCode, ExitStatus as WireExit, Hello, ServerFrame, SessionId, WindowSize,
 };
@@ -76,6 +77,9 @@ pub enum SlowClient {
 pub struct SessionConfig {
     pub id: SessionId,
     pub template: SpawnTemplate,
+    /// Whether the program runs on pipes. Its output is never dropped, and only its own client
+    /// resumes it.
+    pub raw: bool,
     /// Variables of the client that reach the shell.
     pub accept_env: EnvFilter,
     /// Output bytes kept until the client acknowledges them.
@@ -113,6 +117,22 @@ pub struct SessionConfig {
     /// status was on its way. The client confirms the status with a close, and without it the
     /// session cannot know that the status arrived.
     pub exit_grace: Duration,
+    /// How long an agent connection waits for a client, such as during a reconnect.
+    pub agent_wait: Duration,
+    /// Forwards that sshd allows the client.
+    pub forwarding: crate::sshd_config::Forwarding,
+    /// Starter of sibling sessions for the clients of a master. `None` refuses them.
+    pub siblings: Option<Siblings>,
+}
+
+/// Wrapper around the function that starts a sibling session and returns its connect line.
+#[derive(Clone)]
+pub struct Siblings(pub std::sync::Arc<dyn Fn(Prestart) -> Result<String, String> + Send + Sync>);
+
+impl std::fmt::Debug for Siblings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Siblings")
+    }
 }
 
 /// Why the session ended.
@@ -169,6 +189,11 @@ enum Control {
     AgentOffer,
     Agent(u32, Vec<u8>),
     AgentClose(u32),
+    InputEnd(u64),
+    Stream(StreamFrame),
+    Listen(u32, ListenAt),
+    Unlisten(u32),
+    Spawn(u32, Prestart),
     Lost,
     Violation(ErrorCode),
 }
@@ -237,6 +262,8 @@ struct Running<S: Shell> {
     status: Option<ExitStatus>,
     reader_eof: bool,
     exit_queued: bool,
+    /// Process group that a hangup reaches.
+    group: Option<i32>,
 }
 
 impl<B: Backend> Session<B> {
@@ -297,12 +324,16 @@ async fn hang_up<S: Shell>(shell: Option<Running<S>>, client: Option<&Active>) {
         reader,
         writer,
         exit,
+        group,
         ..
     }) = shell
     {
-        // closing the terminal makes the kernel send SIGHUP to the shell.
+        // a closed terminal sends SIGHUP by itself; pipes need the signal sent to the group.
         drop(reader);
         drop(writer);
+        if let Some(group) = group.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::HUP);
+        }
         if let Some(exit) = exit {
             let _ = tokio::time::timeout(Duration::from_secs(5), exit).await;
         }
@@ -319,7 +350,17 @@ async fn spawn_shell<B: Backend>(
     client_env: &Env,
     agent_socket: Option<&Path>,
 ) -> io::Result<(Running<B::Shell>, Vec<String>)> {
-    let (accepted, dropped) = config.accept_env.apply(client_env);
+    let (accepted, mut dropped) = config.accept_env.apply(client_env);
+    // a dropped variable that the login passed with the same value is not reported.
+    let inherited = |name: &str| {
+        let sent = client_env.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
+        config
+            .template
+            .env
+            .iter()
+            .any(|(n, v)| n == name && sent.is_some_and(|sent| v == sent))
+    };
+    dropped.retain(|name| !inherited(name));
     let mut env = config.template.env.clone();
     for (name, value) in accepted.iter() {
         env.retain(|(existing, _)| existing != name);
@@ -335,6 +376,7 @@ async fn spawn_shell<B: Backend>(
         env,
         cwd: config.template.cwd.clone(),
         size,
+        raw: config.raw,
     };
     let parts = backend.spawn(&config.id, spec).await?.split();
     let running = Running {
@@ -344,6 +386,7 @@ async fn spawn_shell<B: Backend>(
         status: None,
         reader_eof: false,
         exit_queued: false,
+        group: parts.group,
     };
     Ok((running, dropped))
 }
@@ -351,7 +394,7 @@ async fn spawn_shell<B: Backend>(
 /// The line that tells the user which variables of the client the host did not take, or nothing
 /// when it took all of them. It goes into the output of the session, since that is the one way to
 /// reach a client of any version; the names are valid ones, so they hold no control characters.
-fn dropped_notice(dropped: &[String]) -> Vec<u8> {
+fn dropped_notice(dropped: &[String], raw: bool) -> Vec<u8> {
     const SHOWN: usize = 6;
     if dropped.is_empty() {
         return Vec::new();
@@ -365,6 +408,20 @@ fn dropped_notice(dropped: &[String]) -> Vec<u8> {
     if dropped.len() > SHOWN {
         names.push_str(&format!(", and {} more", dropped.len() - SHOWN));
     }
-    format!("ssj: the host does not accept {names} (accept_env in its server.toml)\r\n")
-        .into_bytes()
+    let line = format!(
+        "ssj: the host does not accept {names} ({})",
+        "AcceptEnv of its sshd_config"
+    );
+    if !raw {
+        return format!("{line}\r\n").into_bytes();
+    }
+    // without a terminal the line goes to stderr, without a carriage return.
+    let mut record = Vec::new();
+    ssj_proto::pipes::encode(
+        ssj_proto::pipes::Channel::Stderr,
+        format!("{line}\n").as_bytes(),
+        &mut record,
+    )
+    .expect("a short line fits a record");
+    record
 }

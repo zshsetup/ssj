@@ -18,9 +18,32 @@ fn defaults_apply_without_a_file() {
     assert_eq!(config.replay_capacity, 4 << 20);
     assert_eq!(config.slow_client, SlowClient::Drop);
     assert_eq!(config.live_backlog, 1 << 20);
-    assert_eq!(config.compress, ssj_net::Compress::Off);
     assert_eq!(config.congestion, ssj_net::Congestion::Auto);
-    assert!(config.accept_env.matches("TERM") && !config.accept_env.matches("PATH"));
+}
+
+#[test]
+fn the_variables_of_the_client_follow_accept_env_of_sshd() {
+    let dir = std::env::temp_dir().join(format!("ssj-accept-env-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sshd_config = dir.join("sshd_config");
+    std::fs::write(&sshd_config, "AcceptEnv LANG LC_*\nAcceptEnv _XXX_TEST\n").unwrap();
+    let sshd = sshd_config.to_str().unwrap();
+    let config = Config::from_text(&format!("sshd_config = \"{sshd}\"")).unwrap();
+    let accepted = config.accept_env();
+    // the lines add up, and TERM comes with the terminal.
+    for name in ["LANG", "LC_ALL", "_XXX_TEST", "TERM"] {
+        assert!(accepted.matches(name), "{name}");
+    }
+    assert!(!accepted.matches("EDITOR"));
+    // server.toml has no key for them.
+    assert!(Config::from_text("accept_env = [\"EDITOR\"]").is_err());
+    // the fallback for an unreadable sshd config.
+    let missing = dir.join("missing");
+    let missing = missing.to_str().unwrap();
+    let config = Config::from_text(&format!("sshd_config = \"{missing}\"")).unwrap();
+    let accepted = config.accept_env();
+    assert!(accepted.matches("TERM") && accepted.matches("LC_CTYPE") && !accepted.matches("PATH"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -31,11 +54,8 @@ fn every_key_is_read() {
          max_detached = 86400\n\
          away_after = 30\n\
          slow_client = \"wait\"\n\
-         compress = \"off\"\n\
          congestion = \"cubic\"\n\
-         live_backlog = 300000\n\
-         shell = \"/bin/zsh\"\n\
-         accept_env = [\"TERM\", \"EDITOR\"]\n",
+         live_backlog = 300000\n",
     )
     .unwrap();
     let a = config.clone().with(&flags(&[]));
@@ -45,10 +65,7 @@ fn every_key_is_read() {
     assert_eq!(a.away_after, Duration::from_secs(30));
     assert_eq!(a.slow_client, SlowClient::Wait);
     assert_eq!(a.live_backlog, 300_000);
-    assert_eq!(a.compress, ssj_net::Compress::Off);
     assert_eq!(a.congestion, ssj_net::Congestion::Cubic);
-    assert_eq!(a.shell.as_deref(), Some(std::path::Path::new("/bin/zsh")));
-    assert!(config.accept_env.matches("EDITOR") && !config.accept_env.matches("LANG"));
 }
 
 #[test]
@@ -61,9 +78,12 @@ fn none_and_zero_turn_a_timeout_off() {
 
 #[test]
 fn flags_win_over_the_file() {
-    let config = Config::from_text(
-        "port_range = \"50000:50010\"\ndetached_timeout = 3600\nmax_detached = 100\naway_after = 30\nshell = \"/bin/zsh\"\n",
-    )
+    let config = Config::from_text(concat!(
+        "port_range = \"50000:50010\"\n",
+        "detached_timeout = 3600\n",
+        "max_detached = 100\n",
+        "away_after = 30\n",
+    ))
     .unwrap();
     let a = config.with(&flags(&[
         "--port-range",
@@ -74,18 +94,20 @@ fn flags_win_over_the_file() {
         "none",
         "--away-after",
         "5",
-        "--shell",
-        "/bin/sh",
     ]));
     assert_eq!(a.port_range, 55000..=55001);
     assert_eq!((a.detached_timeout, a.max_detached), (None, None));
     assert_eq!(a.away_after, Duration::from_secs(5));
-    assert_eq!(a.shell.as_deref(), Some(std::path::Path::new("/bin/sh")));
 }
 
 #[test]
-fn accept_env_cannot_be_set_on_the_command_line() {
-    assert!(parse(["--accept-env", "X"].iter().map(OsString::from)).is_err());
+fn the_filter_of_the_variables_cannot_be_set_on_the_command_line() {
+    for flag in ["--accept-env", "--sshd-config"] {
+        assert!(
+            parse([flag, "/x"].iter().map(OsString::from)).is_err(),
+            "{flag}"
+        );
+    }
 }
 
 #[test]
@@ -106,14 +128,16 @@ fn mistakes_are_errors_that_name_the_problem() {
             "slow_client: unknown variant `block`, expected `drop` or `wait`",
         ),
         ("live_backlog = 10", "live_backlog: must be between"),
-        ("compress = \"zlib\"", "compress: unknown variant `zlib`"),
+        // compression comes from the client.
+        ("compress = \"auto\"", "unknown field `compress`"),
         (
             "congestion = \"reno\"",
             "congestion: unknown variant `reno`",
         ),
-        ("shell = \"zsh\"", "absolute path"),
-        ("accept_env = [\"A B\"]", "accept_env: InvalidCharacter"),
-        ("accept_env = \"TERM\"", "line 1: accept_env: invalid type"),
+        ("sshd_config = \"etc/ssh\"", "absolute path"),
+        // the shell is the login shell.
+        ("shell = \"/bin/zsh\"", "unknown field `shell`"),
+        ("accept_env = [\"TERM\"]", "unknown field `accept_env`"),
     ] {
         let error = Config::from_text(text).unwrap_err();
         assert!(error.contains(expected), "{text:?}: {error}");

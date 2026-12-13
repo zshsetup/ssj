@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use quinn::Endpoint;
+use ssj_client::forward::Remote;
 use ssj_client::netwatch::Cause;
 use ssj_client::run::{Dial, Finished, Io, Params, Resolver, Stream, Tier, run_session};
 use ssj_client::status::Status;
 use ssj_net::{Identity, quic_server, server_tls};
 use ssj_proto::bootstrap::Connect;
+use ssj_proto::stream::ListenAt;
 use ssj_proto::{Env, EnvFilter, SessionId, WindowSize};
 use ssj_server::backend::Direct;
 use ssj_server::session::{Session, SessionConfig, SessionEnd, SessionEvent, SpawnTemplate};
@@ -82,6 +84,7 @@ fn start_server_full(
     let endpoint = Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = endpoint.local_addr().unwrap();
     let session_config = SessionConfig {
+        raw: false,
         id: SessionId::parse("abcdef012345").unwrap(),
         template: SpawnTemplate {
             program: "/bin/sh".into(),
@@ -97,6 +100,9 @@ fn start_server_full(
         hello_timeout: Duration::from_secs(5),
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
+        agent_wait: Duration::from_secs(30),
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
+        siblings: None,
         slow_client,
         live_backlog,
         compress,
@@ -183,6 +189,8 @@ struct TcpProxy {
     held: Arc<AtomicUsize>,
     /// How many of the oldest connections swallow what the client sends (and carry the rest).
     blind_up: Arc<AtomicUsize>,
+    /// How many of the oldest connections swallow what the server sends (and carry the rest).
+    blind_down: Arc<AtomicUsize>,
 }
 
 impl TcpProxy {
@@ -222,6 +230,8 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
     let held = Arc::new(AtomicUsize::new(0));
     let blind_up = Arc::new(AtomicUsize::new(0));
     let blind_up_by_proxy = blind_up.clone();
+    let blind_down = Arc::new(AtomicUsize::new(0));
+    let blind_down_by_proxy = blind_down.clone();
     let (made_by_proxy, blind_by_proxy, held_by_proxy) =
         (made.clone(), blind.clone(), held.clone());
     tokio::spawn(async move {
@@ -230,6 +240,7 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
             let blind = blind_by_proxy.clone();
             let held = held_by_proxy.clone();
             let blind_up_here = blind_up_by_proxy.clone();
+            let blind_down_here = blind_down_by_proxy.clone();
             let mut killed = killed.clone();
             // only a kill from now on ends this connection.
             killed.borrow_and_update();
@@ -270,7 +281,8 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
                             sleep(Duration::from_millis(20)).await;
                         }
                         let swallowed = swallowing.load(Ordering::Relaxed)
-                            || number < blind.load(Ordering::Relaxed);
+                            || number < blind.load(Ordering::Relaxed)
+                            || number < blind_down_here.load(Ordering::Relaxed);
                         if !swallowed && cw.write_all(&buf[..n]).await.is_err() {
                             break;
                         }
@@ -292,6 +304,7 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
         blind,
         held,
         blind_up,
+        blind_down,
     }
 }
 
@@ -321,6 +334,8 @@ struct Terminal {
     resizes: mpsc::UnboundedSender<WindowSize>,
     /// The terminal was closed.
     hangup: mpsc::UnboundedSender<()>,
+    /// Sender for accepted forward connections.
+    forwards: mpsc::Sender<ssj_client::forward::Accepted>,
 }
 
 fn start_client(server: &Server, identity: Identity) -> Terminal {
@@ -415,8 +430,10 @@ fn start_client_full(
         vec![Tier::Udp { addr, resolver }],
         attempt_timeout,
         ssj_client::run::STREAM_DEAD_AFTER,
-        attach,
-        false,
+        Joining {
+            attach,
+            ..Joining::default()
+        },
     )
 }
 
@@ -433,9 +450,20 @@ fn start_client_tiers(
         tiers,
         attempt_timeout,
         stream_dead_after,
-        false,
-        false,
+        Joining::default(),
     )
+}
+
+/// Container for the options of [`start_client_inner`].
+#[derive(Default)]
+struct Joining {
+    attach: bool,
+    hangup_detaches: bool,
+    remote: Remote,
+    /// Stream of `-W`.
+    stdio: Option<ssj_client::forward::Stdio>,
+    /// Requests of the master clients.
+    control: Option<mpsc::Receiver<ssj_client::master::Command>>,
 }
 
 fn start_client_inner(
@@ -444,9 +472,15 @@ fn start_client_inner(
     tiers: Vec<Tier>,
     attempt_timeout: Duration,
     stream_dead_after: Duration,
-    attach: bool,
-    hangup_detaches: bool,
+    joining: Joining,
 ) -> Terminal {
+    let Joining {
+        attach,
+        hangup_detaches,
+        remote,
+        stdio,
+        control,
+    } = joining;
     let (typed_tx, typed_rx) = tokio::io::duplex(1 << 20);
     let (shown_tx, shown_rx) = tokio::io::duplex(1 << 20);
     let (_, typed) = tokio::io::split(typed_tx);
@@ -457,14 +491,20 @@ fn start_client_inner(
     let status = Arc::new(Mutex::new(Vec::new()));
     let (net, net_rx) = mpsc::unbounded_channel();
     let (hangup, hangups) = mpsc::unbounded_channel();
+    let (forwards_tx, forwards) = mpsc::channel(8);
     let io = Io {
         input: Box::new(typed_rx),
         output: Box::new(shown_tx),
+        errors: Box::new(tokio::io::sink()),
         size: WindowSize::new(24, 80).unwrap(),
         resizes,
         status: Box::new(Recorded(status.clone())),
         net: net_rx,
         hangups,
+        forwards,
+        stdio,
+        background: None,
+        control,
     };
     let params = Params {
         identity,
@@ -489,7 +529,11 @@ fn start_client_inner(
         compress: false,
         agent: None,
         announce: None,
+        reconnect: true,
+        raw: false,
+        remote,
         attach,
+        linked: Default::default(),
     };
     let client = tokio::spawn(run_session(params, io));
     Terminal {
@@ -501,6 +545,7 @@ fn start_client_inner(
         net,
         resizes: resizes_tx,
         hangup,
+        forwards: forwards_tx,
     }
 }
 
@@ -688,8 +733,10 @@ async fn inside_ssh_a_closed_terminal_detaches_and_the_session_keeps_running() {
         }],
         Duration::from_secs(8),
         ssj_client::run::STREAM_DEAD_AFTER,
-        false,
-        true,
+        Joining {
+            hangup_detaches: true,
+            ..Joining::default()
+        },
     );
     terminal.type_line("hello").await;
     terminal.wait_for("got:hello").await;
@@ -1685,4 +1732,417 @@ async fn a_session_on_tcp_moves_to_quic_when_the_network_changes_and_quic_works(
         "{:?}",
         terminal.status()
     );
+}
+
+/// Sends `data` through a forward, closes the sending half, and returns the answer.
+async fn send_through(
+    mut socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    data: Vec<u8>,
+) -> Vec<u8> {
+    let (mut reader, mut writer) = tokio::io::split(&mut socket);
+    let send = async {
+        writer.write_all(&data).await.unwrap();
+        writer.shutdown().await.unwrap();
+    };
+    let mut back = Vec::new();
+    let (_, read) = tokio::join!(send, reader.read_to_end(&mut back));
+    read.unwrap();
+    back
+}
+
+// the welcome of the first start is lost with its link, so the next start finds the session
+// running, and the client resumes it.
+#[tokio::test]
+async fn a_start_whose_welcome_was_lost_is_resumed() {
+    let client_id = Identity::generate();
+    let mut server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    proxy.blind_down.store(1, Ordering::Relaxed);
+    let mut terminal = start_client_tcp(&server, client_id, proxy.addr, Duration::from_secs(60));
+    let event = timeout(Duration::from_secs(10), server.events.recv())
+        .await
+        .unwrap();
+    assert_eq!(event, Some(SessionEvent::Connected));
+    proxy.kill.send_modify(|generation| *generation += 1);
+    terminal.type_line("after").await;
+    terminal.wait_for("got:after").await;
+    assert!(proxy.made.load(Ordering::Relaxed) >= 2);
+}
+
+#[tokio::test]
+async fn forwarded_connections_lose_no_byte_when_the_link_is_killed() {
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    let terminal = start_client_tcp(
+        &server,
+        client_id,
+        proxy.addr,
+        ssj_client::run::STREAM_DEAD_AFTER,
+    );
+    // the target on the host.
+    let port = start_echo().await;
+    let mut programs = Vec::new();
+    for n in 0..3_usize {
+        let (socket, far) = tokio::io::duplex(64 * 1024);
+        let target = ssj_proto::stream::Target::Tcp {
+            host: "127.0.0.1".to_owned(),
+            port,
+        };
+        terminal
+            .forwards
+            .send((target, Box::new(socket)))
+            .await
+            .unwrap();
+        let data: Vec<u8> = (0..8_000_000 + n)
+            .map(|i| (i * 31 + i / 997) as u8)
+            .collect();
+        programs.push((tokio::spawn(send_through(far, data.clone())), data));
+    }
+    // the link dies twice during the transfer.
+    for pause in [30, 300] {
+        sleep(Duration::from_millis(pause)).await;
+        proxy.kill.send_modify(|generation| *generation += 1);
+    }
+    for (program, data) in programs {
+        let back = timeout(Duration::from_secs(60), program)
+            .await
+            .expect("the forward hangs")
+            .unwrap();
+        assert!(
+            back == data,
+            "{} of {} bytes came back",
+            back.len(),
+            data.len()
+        );
+    }
+    assert!(
+        proxy.made.load(Ordering::Relaxed) >= 3,
+        "the link was not killed"
+    );
+}
+
+#[tokio::test]
+async fn the_stream_of_stdio_forwarding_loses_no_byte_when_the_link_is_killed_and_ends_ssj() {
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    let port = start_echo().await;
+    // stdin and stdout as one socket.
+    let (socket, far) = tokio::io::duplex(64 * 1024);
+    let stdio = ssj_client::forward::Stdio {
+        target: ssj_proto::stream::Target::Tcp {
+            host: "127.0.0.1".to_owned(),
+            port,
+        },
+        socket: Box::new(socket),
+        written: tokio::spawn(async {}),
+    };
+    let dial = tcp_dial(&server, &client_id, proxy.addr);
+    let terminal = start_client_inner(
+        &server,
+        client_id,
+        vec![Tier::Stream { name: "tcp", dial }],
+        Duration::from_secs(8),
+        ssj_client::run::STREAM_DEAD_AFTER,
+        Joining {
+            stdio: Some(stdio),
+            ..Joining::default()
+        },
+    );
+    let data: Vec<u8> = (0..8_000_000_u32)
+        .map(|i| (i * 29 + i / 991) as u8)
+        .collect();
+    let program = tokio::spawn(send_through(far, data.clone()));
+    for pause in [30, 300] {
+        sleep(Duration::from_millis(pause)).await;
+        proxy.kill.send_modify(|generation| *generation += 1);
+    }
+    let back = timeout(Duration::from_secs(60), program)
+        .await
+        .expect("the stream hangs")
+        .unwrap();
+    assert!(
+        back == data,
+        "{} of {} bytes came back",
+        back.len(),
+        data.len()
+    );
+    assert!(
+        proxy.made.load(Ordering::Relaxed) >= 3,
+        "the link was not killed"
+    );
+    // the end of the stream ends the client, as with `ssh -W`.
+    let finished = timeout(Duration::from_secs(10), terminal.client)
+        .await
+        .expect("the client stays")
+        .unwrap();
+    assert_eq!(finished, Ok(Finished::Forwarded));
+}
+
+/// Starts an echo server on loopback, and returns its port.
+async fn start_echo() -> u16 {
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = echo.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = echo.accept().await {
+            tokio::spawn(async move {
+                let (mut reader, mut writer) = socket.into_split();
+                tokio::io::copy(&mut reader, &mut writer).await.unwrap();
+                writer.shutdown().await.unwrap();
+            });
+        }
+    });
+    port
+}
+
+/// A client over TLS on TCP through `via`, with remote forwards.
+fn start_client_remote(
+    server: &Server,
+    identity: Identity,
+    via: SocketAddr,
+    remote: Remote,
+) -> Terminal {
+    let dial = tcp_dial(server, &identity, via);
+    start_client_inner(
+        server,
+        identity,
+        vec![Tier::Stream { name: "tcp", dial }],
+        Duration::from_secs(8),
+        ssj_client::run::STREAM_DEAD_AFTER,
+        Joining {
+            remote,
+            ..Joining::default()
+        },
+    )
+}
+
+/// Returns a remote forward from host `port` to local `target`.
+fn remote_forward(port: u16, target: u16) -> Remote {
+    Remote {
+        forwards: vec![(
+            ListenAt::Tcp { host: None, port },
+            ssj_proto::stream::Target::Tcp {
+                host: "127.0.0.1".to_owned(),
+                port: target,
+            },
+        )],
+        exit_on_failure: true,
+        quiet: true,
+    }
+}
+
+/// Returns a port that nothing listens on now.
+fn unused_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+#[tokio::test]
+async fn remote_forwarded_connections_lose_no_byte_when_the_link_is_killed() {
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    // the local target and the host port.
+    let (echo, port) = (start_echo().await, unused_port());
+    let _terminal = start_client_remote(&server, client_id, proxy.addr, remote_forward(port, echo));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut programs = Vec::new();
+    for n in 0..3_usize {
+        let socket = loop {
+            match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                Ok(socket) => break socket,
+                Err(err) if tokio::time::Instant::now() > deadline => {
+                    panic!("the host does not listen on {port}: {err}")
+                }
+                Err(_) => sleep(Duration::from_millis(20)).await,
+            }
+        };
+        let data: Vec<u8> = (0..8_000_000 + n)
+            .map(|i| (i * 17 + i / 991) as u8)
+            .collect();
+        programs.push((tokio::spawn(send_through(socket, data.clone())), data));
+    }
+    for pause in [30, 300] {
+        sleep(Duration::from_millis(pause)).await;
+        proxy.kill.send_modify(|generation| *generation += 1);
+    }
+    for (program, data) in programs {
+        let back = timeout(Duration::from_secs(60), program)
+            .await
+            .expect("the forward hangs")
+            .unwrap();
+        assert!(
+            back == data,
+            "{} of {} bytes came back",
+            back.len(),
+            data.len()
+        );
+    }
+    assert!(
+        proxy.made.load(Ordering::Relaxed) >= 3,
+        "the link was not killed"
+    );
+}
+
+#[tokio::test]
+async fn a_remote_forward_that_cannot_listen_ends_the_client_with_exit_on_forward_failure() {
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    // the port is taken on both loopback addresses.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let _taken_too = std::net::TcpListener::bind(("::1", port));
+    let terminal =
+        start_client_remote(&server, client_id, server.tcp_addr, remote_forward(port, 1));
+    let finished = timeout(Duration::from_secs(20), terminal.client)
+        .await
+        .expect("the client goes on")
+        .unwrap();
+    match finished {
+        Ok(Finished::ForwardFailed(message)) => {
+            assert!(message.contains(&format!("port {port}")), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
+    use ssj_client::master::Command;
+    use ssj_client::mux::Reply;
+    use tokio::sync::oneshot;
+
+    let client_id = Identity::generate();
+    let server = start_server(ECHO_LINES, client_id.fingerprint());
+    let (commands, control) = mpsc::channel(4);
+    let dial = tcp_dial(&server, &client_id, server.tcp_addr);
+    let terminal = start_client_inner(
+        &server,
+        client_id,
+        vec![Tier::Stream { name: "tcp", dial }],
+        Duration::from_secs(8),
+        ssj_client::run::STREAM_DEAD_AFTER,
+        Joining {
+            control: Some(control),
+            ..Joining::default()
+        },
+    );
+    let echo = start_echo().await;
+    let target = ssj_proto::stream::Target::Tcp {
+        host: "127.0.0.1".to_owned(),
+        port: echo,
+    };
+    let at = ListenAt::Tcp {
+        host: None,
+        port: 0,
+    };
+    let (reply, answer) = oneshot::channel();
+    let open = Command::OpenRemote {
+        id: 1,
+        at: at.clone(),
+        target: target.clone(),
+        reply,
+    };
+    commands.send(open).await.unwrap();
+    // port 0 gets the port that the host picked.
+    let port = match timeout(Duration::from_secs(20), answer)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Reply::RemotePort { id: 1, port } => u16::try_from(port).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let back = send_through(socket, b"through the master".to_vec()).await;
+    assert_eq!(back, b"through the master");
+
+    let (reply, answer) = oneshot::channel();
+    let close = Command::CloseRemote {
+        id: 2,
+        at,
+        target,
+        reply,
+    };
+    commands.send(close).await.unwrap();
+    let closed = timeout(Duration::from_secs(20), answer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed, Reply::Ok { id: 2 });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the host still listens"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    // `-O conninfo` gets the transport.
+    let (reply, described) = oneshot::channel();
+    commands.send(Command::Describe { reply }).await.unwrap();
+    let description = timeout(Duration::from_secs(20), described)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(description.transport.as_deref(), Some("tcp"));
+    assert_eq!(description.session, "abcdef012345");
+
+    // a stdio forward of a master client is a stream, whose end is notified.
+    let (socket, far) = tokio::io::duplex(64 * 1024);
+    let (ended, end) = oneshot::channel();
+    let open = Command::OpenStream {
+        target: ssj_proto::stream::Target::Tcp {
+            host: "127.0.0.1".to_owned(),
+            port: echo,
+        },
+        socket: Box::new(socket),
+        ended,
+    };
+    commands.send(open).await.unwrap();
+    let back = send_through(far, b"stdio through the master".to_vec()).await;
+    assert_eq!(back, b"stdio through the master");
+    let told = timeout(Duration::from_secs(20), end)
+        .await
+        .expect("the end is not told");
+    assert!(told.is_err(), "the end is told by dropping the sender");
+
+    commands.send(Command::Terminate).await.unwrap();
+    let finished = timeout(Duration::from_secs(20), terminal.client)
+        .await
+        .expect("the session goes on")
+        .unwrap();
+    assert_eq!(finished, Ok(Finished::HungUp));
+}
+
+#[tokio::test]
+async fn a_remote_forward_on_a_taken_port_ends_the_session_only_with_exit_on_forward_failure() {
+    // the second forward asks for the port of the first.
+    let port = unused_port();
+    for (exit_on_failure, expected) in [(true, None), (false, Some(Finished::Exited(3)))] {
+        let client_id = Identity::generate();
+        let server = start_server("exit 3", client_id.fingerprint());
+        let mut remote = remote_forward(port, 1);
+        remote.forwards.push(remote.forwards[0].clone());
+        remote.exit_on_failure = exit_on_failure;
+        let terminal = start_client_remote(&server, client_id, server.tcp_addr, remote);
+        let finished = timeout(Duration::from_secs(20), terminal.client)
+            .await
+            .expect("the client goes on")
+            .unwrap()
+            .unwrap();
+        match (finished, expected) {
+            (Finished::ForwardFailed(message), None) => {
+                assert!(message.contains(&format!("port {port}")), "{message}");
+            }
+            (finished, expected) => assert_eq!(Some(finished), expected),
+        }
+    }
 }

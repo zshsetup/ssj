@@ -5,7 +5,9 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ssj_proto::compress::inflate;
-use ssj_proto::{ClientFrame, ServerFrame, WindowSize};
+use ssj_proto::pipes::Channel;
+use ssj_proto::stream::{ListenAt, StreamFrame, StreamId, Target};
+use ssj_proto::{ClientFrame, ExitStatus, ServerFrame, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::error::Elapsed;
@@ -31,6 +33,8 @@ const MOVE_TO_QUIC_AFTER: Duration = Duration::from_secs(1);
 /// A resize is sent when no newer one has come for this long.
 const RESIZE_QUIET: Duration = Duration::from_millis(50);
 const PING_EVERY: Duration = Duration::from_secs(1);
+/// Time limit for writing the rest of the `-W` stream to stdout.
+const STDOUT_PATIENCE: Duration = Duration::from_secs(10);
 /// Most output that is written to the terminal in one go.
 const OUTPUT_BATCH: usize = 256 * 1024;
 /// The client says that the server is silent after four round trips, but not sooner than this
@@ -90,37 +94,17 @@ impl Client {
     /// Passes bytes between the terminal and the server until the session ends or the link breaks.
     pub(super) async fn pump(&mut self, link: &mut Link) -> Result<Pumped, String> {
         let mut ping = interval(PING_EVERY);
-        let mut pump = Pump {
-            stalled: false,
-            change: None,
-            probe: None,
-            probed_at: None,
-            notices: 0,
-            resizes: Debounce::new(RESIZE_QUIET),
-            // QUIC that the stream outran on the first connection keeps opening, and the session
-            // moves to it after a moment on the stream (see [`MOVE_TO_QUIC_AFTER`]).
-            upgrade: self.outrun.take().and_then(|opening| {
-                (self.current != 0).then(|| {
-                    vlog!(
-                        1,
-                        "QUIC is still opening: the session moves to it after {MOVE_TO_QUIC_AFTER:?}"
-                    );
-                    Box::pin(async move {
-                        sleep(MOVE_TO_QUIC_AFTER).await;
-                        timeout(UPGRADE_TIMEOUT, opening).await
-                    }) as Upgrade
-                })
-            }),
-            spares: JoinSet::new(),
-            spare_not_before: Instant::now(),
-            redraw_at: None,
-            agent: self
-                .params
-                .agent
-                .clone()
-                .map(|socket| Forward::new(socket, link.out.clone())),
-        };
+        let mut pump = self.new_pump(link);
+        self.resume_streams(link);
         loop {
+            while let Some(frame) = self.hub.next_frame() {
+                link.send(ClientFrame::Stream(frame));
+            }
+            if let Some(done) = self.stdio_ended(link).await {
+                return Ok(done);
+            }
+            self.go_to_background();
+            self.end_streams();
             let room = self.input.free().min(self.chunk.len());
             if crate::log::take_terminal_lines() {
                 pump.redraw_at = Some(tokio::time::Instant::now() + REDRAW_AFTER_LOG);
@@ -179,12 +163,171 @@ impl Client {
                     redraw(self.size, &link.out).await;
                     None
                 }
+                Some((target, socket)) = self.io.forwards.recv() => {
+                    if self.hub.open(target, socket).is_none() {
+                        vlog!(1, "forward: too many connections at once, one is closed");
+                    }
+                    None
+                }
+                Some(command) = next_command(&mut self.control) => self.on_command(command, link),
+                (id, event) = self.hub.event() => {
+                    self.hub.apply(id, event);
+                    None
+                }
+                Some((id, connected)) = self.connects_rx.recv() => {
+                    match connected {
+                        Ok(socket) => self.hub.connected(id, socket),
+                        Err(reason) => self.hub.refuse(id, &reason),
+                    }
+                    None
+                }
                 _ = ping.tick() => self.on_tick(link, &mut pump).await,
             };
             if let Some(done) = done {
                 return Ok(done);
             }
         }
+    }
+
+    /// Returns the state of a new run of [`Client::pump`] on `link`.
+    fn new_pump(&mut self, link: &Link) -> Pump {
+        Pump {
+            stalled: false,
+            change: None,
+            probe: None,
+            probed_at: None,
+            notices: 0,
+            resizes: Debounce::new(RESIZE_QUIET),
+            // QUIC that the stream outran on the first connection keeps opening, and the session
+            // moves to it after a moment on the stream (see [`MOVE_TO_QUIC_AFTER`]).
+            upgrade: self.outrun.take().and_then(|opening| {
+                (self.current != 0).then(|| {
+                vlog!(
+                    1,
+                    "QUIC is still opening: the session moves to it after {MOVE_TO_QUIC_AFTER:?}"
+                );
+                Box::pin(async move {
+                    sleep(MOVE_TO_QUIC_AFTER).await;
+                    timeout(UPGRADE_TIMEOUT, opening).await
+                }) as Upgrade
+            })
+            }),
+            spares: JoinSet::new(),
+            spare_not_before: Instant::now(),
+            redraw_at: None,
+            agent: self
+                .params
+                .agent
+                .clone()
+                .map(|socket| Forward::new(socket, link.out.clone())),
+        }
+    }
+
+    /// Lets the streams resend what the last link may have lost, and asks for the listeners again.
+    fn resume_streams(&mut self, link: &mut Link) {
+        self.hub.reconnect();
+        for (index, (at, _)) in self.params.remote.forwards.iter().enumerate() {
+            let index = u32::try_from(index).expect("fewer than MAX_LISTENERS");
+            link.send(ClientFrame::Listen {
+                index,
+                at: at.clone(),
+            });
+        }
+        self.listen_again(link);
+    }
+
+    /// Goes to the background for `-f` once the session runs, and, with `ExitOnForwardFailure`,
+    /// every remote forward is answered.
+    fn go_to_background(&mut self) {
+        let waiting = self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a);
+        if self.background.is_none() || waiting {
+            return;
+        }
+        vlog!(1, "the session runs: going to the background");
+        if let Some(background) = self.background.take() {
+            background.detach();
+        }
+    }
+
+    /// Ends the session once the `-W` stream is done and stdout took the rest.
+    async fn stdio_ended(&mut self, link: &mut Link) -> Option<Pumped> {
+        let (id, _) = self.stdio.as_ref()?;
+        if self.hub.is_open(*id) {
+            return None;
+        }
+        let (_, written) = self.stdio.take()?;
+        // a stalled stdout reader must not hold `ssj` forever.
+        if timeout(STDOUT_PATIENCE, written).await.is_err() {
+            vlog!(1, "stdout took no more of the stream of -W: leaving");
+        }
+        vlog!(1, "the stream of -W ended: ending the session");
+        link.send(ClientFrame::Hangup);
+        Some(Pumped::Done(Finished::Forwarded))
+    }
+
+    /// Connects a stream of a remote forward to its target.
+    fn connect_stream(&mut self, id: StreamId, target: &Target) {
+        let target = match target {
+            Target::Forward(index) => self.remote_target(*index),
+            // the server opens streams only for remote forwards.
+            _ => None,
+        };
+        let Some(target) = target else {
+            self.hub.refuse(id, "the client has no such forward");
+            return;
+        };
+        vlog!(1, "forward: the host connects to {target:?}");
+        let connects = self.connects.clone();
+        tokio::spawn(async move {
+            let _ = connects.send((id, ssj_net::sockets::connect(&target).await));
+        });
+    }
+
+    /// Records a listening remote forward, and prints the picked port for port 0, as `ssh` does.
+    fn on_listening(&mut self, index: u32, port: u16) {
+        let Some((at, target)) = self.remote_forward(index) else {
+            return;
+        };
+        let asked_any = matches!(at, ListenAt::Tcp { port: 0, .. });
+        if asked_any && !self.params.remote.quiet {
+            self.say(&format!(
+                "Allocated port {port} for remote forward to {}",
+                show_target(&target)
+            ));
+        }
+        vlog!(1, "forward: the host listens on port {port} for {target:?}");
+    }
+
+    /// Reports a failed remote forward once, and returns the exit message under
+    /// `ExitOnForwardFailure`.
+    fn on_listen_failed(&mut self, index: u32, reason: &str) -> Option<String> {
+        let (at, _) = self.remote_forward(index)?;
+        let place = match &at {
+            ListenAt::Tcp { port, .. } => format!("port {port}"),
+            ListenAt::Unix(path) => path.clone(),
+        };
+        let message = format!("remote port forwarding failed for listen {place}: {reason}");
+        if self.params.remote.exit_on_failure {
+            return Some(message);
+        }
+        self.say(&format!("Warning: {message}"));
+        None
+    }
+
+    /// Returns remote forward `index` on its first answer only.
+    fn remote_forward(&mut self, index: u32) -> Option<(ListenAt, Target)> {
+        let i = usize::try_from(index).ok()?;
+        let answered = self.answered.get_mut(i)?;
+        if std::mem::replace(answered, true) {
+            return None;
+        }
+        self.params.remote.forwards.get(i).cloned()
+    }
+
+    /// Writes a line to stderr, with a carriage return in a terminal session.
+    fn say(&self, text: &str) {
+        let end = if self.params.raw { "\n" } else { "\r\n" };
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}{end}"));
     }
 
     /// Takes what was read from the terminal.
@@ -201,9 +344,8 @@ impl Client {
                     .await?
                     .map(Pumped::Done))
             }
-            // end of input: the shell keeps running, like with `ssh`.
             _ => {
-                self.stdin_open = false;
+                self.end_input(Some(&link.out));
                 Ok(None)
             }
         }
@@ -234,16 +376,13 @@ impl Client {
             self.clear_status().await;
         }
         vlog!(3, "<- {}", server_frame_name(&frame));
-        // compressed output is the same as plain output once it is inflated.
-        let frame = match frame {
-            ServerFrame::Compressed(packed) => ServerFrame::Output(
-                inflate(&packed)
-                    .map_err(|e| format!("the server sent bad compressed output: {e:?}"))?,
-            ),
-            other => other,
-        };
         match frame {
-            ServerFrame::Output(data) => self.show_output(data, link).await?,
+            ServerFrame::Output(data) => return self.on_output(data, link).await,
+            ServerFrame::Compressed(packed) => {
+                let data = inflate(&packed)
+                    .map_err(|e| format!("the server sent bad compressed output: {e:?}"))?;
+                return self.on_output(data, link).await;
+            }
             ServerFrame::InputAck(offset) => {
                 self.input
                     .ack(offset)
@@ -266,23 +405,109 @@ impl Client {
                     agent.close(id);
                 }
             }
+            ServerFrame::Gap(_) if self.params.raw => {
+                return Err("the server dropped output of a session without a terminal".to_owned());
+            }
             ServerFrame::Gap(skipped) => self.on_gap(skipped, link).await?,
             ServerFrame::Detached => {
-                vlog!(1, "`ssj detach` was run for this session: leaving it");
+                vlog!(1, "`ssjs detach` was run for this session: leaving it");
                 return Ok(Some(Pumped::Done(Finished::Detached)));
             }
-            ServerFrame::Exit(status) => {
-                link.send(ClientFrame::Close);
-                return Ok(Some(Pumped::Done(Finished::Exited(exit_code(status)))));
-            }
+            ServerFrame::Exit(status) => return Ok(self.on_exit(status, link)),
             ServerFrame::Error(code) => {
                 return Err(format!("the server ended the session: {code:?}"));
             }
             ServerFrame::Welcome(_) => return Err("the server sent a second welcome".to_owned()),
-            // turned into output above.
-            ServerFrame::Compressed(_) => unreachable!("inflated above"),
+            ServerFrame::Stream(frame) => return self.on_streams(frame, link),
+            ServerFrame::Listening { index, port } => {
+                return Ok(self.on_listen_answer(index, Ok(port), link));
+            }
+            ServerFrame::Spawned { request, connect } => self.answer_spawn(request, Ok(connect)),
+            ServerFrame::SpawnFailed { request, reason } => self.answer_spawn(request, Err(reason)),
+            ServerFrame::ListenFailed { index, reason } => {
+                return Ok(self.on_listen_answer(index, Err(reason), link));
+            }
         }
         Ok(None)
+    }
+
+    /// Passes output on, as records for a session without a terminal.
+    async fn on_output(
+        &mut self,
+        data: Vec<u8>,
+        link: &mut Link,
+    ) -> Result<Option<Pumped>, String> {
+        if self.params.raw {
+            return self.write_records(data, link).await;
+        }
+        self.show_output(data, link).await?;
+        Ok(None)
+    }
+
+    /// Ends the session with the command, unless answers to remote forwards are due.
+    fn on_exit(&mut self, status: ExitStatus, link: &mut Link) -> Option<Pumped> {
+        // with `ExitOnForwardFailure`, a failed remote forward decides the exit, as with `ssh`.
+        if self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a) {
+            vlog!(
+                1,
+                "the command ended: waiting for the answers to the remote forwards"
+            );
+            self.held_exit = Some(exit_code(status));
+            return None;
+        }
+        link.send(ClientFrame::Close);
+        Some(Pumped::Done(Finished::Exited(exit_code(status))))
+    }
+
+    /// Opens the streams that the server asks for, and ends the session when `-W` is refused.
+    fn on_streams(
+        &mut self,
+        frame: StreamFrame,
+        link: &mut Link,
+    ) -> Result<Option<Pumped>, String> {
+        let handled = self
+            .hub
+            .handle(frame)
+            .map_err(|_| "the server broke the rules of the streams".to_owned())?;
+        for (id, target) in handled.opens {
+            self.connect_stream(id, &target);
+        }
+        for (id, reason) in handled.refused {
+            if self.stdio.as_ref().is_some_and(|(stdio, _)| *stdio == id) {
+                link.send(ClientFrame::Hangup);
+                let message = format!("stdio forwarding failed: {reason}");
+                return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
+            }
+            vlog!(1, "forward: the host did not connect: {reason}");
+        }
+        Ok(None)
+    }
+
+    /// Handles the answer of the server to remote forward `index`.
+    fn on_listen_answer(
+        &mut self,
+        index: u32,
+        answer: Result<u16, String>,
+        link: &mut Link,
+    ) -> Option<Pumped> {
+        if self.answer_added(index, answer.as_ref().copied().map_err(String::as_str)) {
+            return None;
+        }
+        match answer {
+            Ok(port) => {
+                self.on_listening(index, port);
+                let code = self
+                    .held_exit
+                    .filter(|_| self.answered.iter().all(|a| *a))?;
+                link.send(ClientFrame::Close);
+                Some(Pumped::Done(Finished::Exited(code)))
+            }
+            Err(reason) => {
+                let message = self.on_listen_failed(index, &reason)?;
+                link.send(ClientFrame::Hangup);
+                Some(Pumped::Done(Finished::ForwardFailed(message)))
+            }
+        }
     }
 
     /// Writes output to the terminal, with the frames that are waiting behind it.
@@ -315,6 +540,55 @@ impl Client {
             self.ack_output(&link.out, false);
         }
         Ok(())
+    }
+
+    /// Writes the records of a session on pipes to stdout and stderr.
+    ///
+    /// A closed output hangs up the session, as `ssh` ends a command whose output nobody reads.
+    async fn write_records(
+        &mut self,
+        mut data: Vec<u8>,
+        link: &mut Link,
+    ) -> Result<Option<Pumped>, String> {
+        while data.len() < OUTPUT_BATCH && link.reader.take_ready_output(&mut data) {}
+        let mut pieces: Vec<(Channel, &[u8])> = Vec::new();
+        self.records
+            .feed(&data, |channel, bytes| pieces.push((channel, bytes)))
+            .map_err(|_| "the server sent output that is not records".to_owned())?;
+        let written = async {
+            let (mut out, mut err) = (false, false);
+            for (channel, bytes) in pieces {
+                match channel {
+                    Channel::Stdout => {
+                        self.io.output.write_all(bytes).await?;
+                        out = true;
+                    }
+                    Channel::Stderr => {
+                        // flushing stdout keeps the order on a shared terminal.
+                        if out {
+                            self.io.output.flush().await?;
+                        }
+                        let _ = self.io.errors.write_all(bytes).await;
+                        err = true;
+                    }
+                }
+            }
+            if err {
+                let _ = self.io.errors.flush().await;
+            }
+            self.io.output.flush().await
+        };
+        if let Err(error) = written.await {
+            vlog!(1, "cannot write the output ({error}): ending the session");
+            link.send(ClientFrame::Hangup);
+            return Ok(Some(Pumped::Done(Finished::OutputClosed)));
+        }
+        self.output_offset += data.len() as u64;
+        let behind = self.output_offset.saturating_sub(self.acked_output);
+        if !link.reader.frame_ready() || behind >= ACK_BULK {
+            self.ack_output(&link.out, false);
+        }
+        Ok(None)
     }
 
     /// Takes the output that the server skipped because this client was too slow to take it.
@@ -522,6 +796,10 @@ impl Client {
         } else {
             self.params.stream_dead_after * 3
         };
+        // without reconnects (a `ProxyCommand`), no new connection could take over.
+        if !self.params.reconnect {
+            return None;
+        }
         if lag > patience {
             vlog!(1, "no answer for {lag:?} on a stream: giving it up");
             return Some(Pumped::Lost);
@@ -553,4 +831,23 @@ impl Client {
 /// A deadline for a timer whose branch is switched off, so that it never fires.
 fn far() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(86_400)
+}
+
+/// Formats the target of a forward as `ssh` does.
+fn show_target(target: &Target) -> String {
+    match target {
+        Target::Tcp { host, port } => format!("{host}:{port}"),
+        Target::Unix(path) => path.clone(),
+        Target::Forward(index) => format!("forward {index}"),
+    }
+}
+
+/// Waits for the next request of a master client, if this is a master.
+async fn next_command(
+    control: &mut Option<tokio::sync::mpsc::Receiver<crate::master::Command>>,
+) -> Option<crate::master::Command> {
+    match control {
+        Some(control) => control.recv().await,
+        None => std::future::pending().await,
+    }
 }

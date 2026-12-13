@@ -2,17 +2,19 @@
 
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ssj_net::Identity;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ssj_net::relay::{RelayKeys, random_secret};
-use ssj_proto::bootstrap::{CHOICE_EXIT_CODE, Connect, Prestart};
+use ssj_proto::bootstrap::{CHOICE_EXIT_CODE, Connect, Launch, Prestart, Program};
 use ssj_proto::control::{SessionInfo, SessionState};
 use ssj_proto::{Env, EnvFilter};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
 
 use super::client::run_session;
 use super::sessions::{Picked, pick_session, session_infos};
@@ -27,7 +29,7 @@ use crate::install::{Decision, confirm, decide, install, interactive};
 use crate::relay::{self, Failure, Hop};
 use crate::status::{LineStatus, Status, TitleStatus};
 use crate::terminal::{RawMode, window_size};
-use crate::tunnel::{Held, Kind, SshConfig, ssh_config_of, with_held};
+use crate::tunnel::{Held, Kind, SshConfig, login_overrides, ssh_config_of, with_held};
 use crate::vlog;
 
 /// Returns the agent socket to forward, or `None` if the user did not ask for it or there is no
@@ -38,52 +40,76 @@ fn agent_socket(forward: bool, socket: Option<OsString>) -> Option<PathBuf> {
         .filter(|path| forward && path.is_absolute())
 }
 
+/// Returns whether the agent is forwarded, and the socket that `ForwardAgent` names.
+fn agent_wanted(ssh: Option<&SshConfig>) -> (bool, Option<OsString>) {
+    let from_ssh = ssh.filter(|config| config.forward_agent);
+    let socket = match from_ssh.and_then(|config| config.agent_socket.as_deref()) {
+        Some(named) => crate::tunnel::named_agent_socket(named, |name| std::env::var_os(name)),
+        None => std::env::var_os("SSH_AUTH_SOCK"),
+    };
+    (from_ssh.is_some(), socket)
+}
+
 /// Selected variables of the local environment, see [`send_patterns`].
-fn local_env(args: &Args, ssh: Option<&SshConfig>) -> Result<Env, String> {
+fn local_env(ssh: Option<&SshConfig>) -> Env {
     // a real answer has the host name; without one there are no patterns of ssh, which is not the
     // same as an answer without `SendEnv` lines.
     let from_ssh = ssh
         .filter(|config| config.hostname.is_some())
         .map(|config| config.send_env.clone());
     vlog!(2, "SendEnv of ssh: {from_ssh:?}");
-    let filter = send_patterns(&args.send_env, &args.send_env_add, from_ssh)
-        .map_err(|e| format!("--send-env: {e:?}"))?;
+    let filter = send_patterns(from_ssh);
     let vars = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    selected_env(vars, &filter)
-}
-
-/// The patterns of the variables to send: what `ssh` sends for the destination (`from_ssh`), or
-/// `TERM`, `LANG`, and `LC_*` when `ssh` gave no answer, then the `send_env` of the config file and
-/// the `--send-env` patterns on top.
-fn send_patterns(
-    config: &EnvFilter,
-    added: &[String],
-    from_ssh: Option<Vec<String>>,
-) -> Result<EnvFilter, ssj_proto::PatternError> {
-    let own = config.patterns().iter().chain(added).cloned();
-    let fallback = EnvFilter::default_patterns();
-    match from_ssh {
-        // too many patterns with those of ssh: the own ones are the user's choice.
-        Some(patterns) => EnvFilter::new(patterns)
-            .and_then(|filter| filter.extended(own.clone()))
-            .or_else(|_| fallback.extended(own)),
-        None => fallback.extended(own),
+    let (env, left_out) = selected_env(vars, &filter);
+    if !left_out.is_empty() {
+        vlog!(
+            1,
+            "not sent, beyond what a session takes: {}",
+            left_out.join(", ")
+        );
     }
+    env
 }
 
-/// The variables that `filter` selects, and always `TERM`: the shell needs the terminal type
-/// whatever else the user sends, as with `ssh`, which sends it with the request for the terminal.
-/// Without it the shell takes the terminal for a dumb one and draws its prompt wrongly.
+/// Returns the `SendEnv` patterns of `ssh -G`, or `TERM`, `LANG`, and `LC_*` without a usable
+/// answer.
+fn send_patterns(from_ssh: Option<Vec<String>>) -> EnvFilter {
+    from_ssh
+        .and_then(|patterns| EnvFilter::new(patterns).ok())
+        .unwrap_or_else(EnvFilter::default_patterns)
+}
+
+/// Returns the variables that `filter` selects, always with `TERM`, and the names left out.
+///
+/// `ssh` sends `TERM` with the terminal request. Invalid variables and those beyond the limits are
+/// left out, as sshd does. `TERM` comes first, then exact names, then the others.
 fn selected_env(
     vars: impl IntoIterator<Item = (String, String)>,
     filter: &EnvFilter,
-) -> Result<Env, String> {
-    let vars = vars
+) -> (Env, Vec<String>) {
+    let named = |name: &str| filter.patterns().iter().any(|pattern| pattern == name);
+    let mut vars: Vec<(String, String)> = vars
         .into_iter()
         .filter(|(name, _)| name == "TERM" || filter.matches(name))
         .collect();
-    Env::new(vars).map_err(|e| format!("the selected environment is not valid: {e:?}"))
+    vars.sort_by(|(a, _), (b, _)| {
+        let rank = |name: &str| (name != "TERM", !named(name));
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    let (mut kept, mut left_out, mut total) = (Vec::new(), Vec::new(), 0);
+    for (name, value) in vars {
+        let size = name.len() + value.len();
+        let fits = kept.len() < Env::MAX_VARS && total + size <= Env::MAX_TOTAL;
+        if fits && Env::new(vec![(name.clone(), value.clone())]).is_ok() {
+            total += size;
+            kept.push((name, value));
+        } else {
+            left_out.push(name);
+        }
+    }
+    let env = Env::new(kept).expect("each variable is valid and the whole is within the limits");
+    (env, left_out)
 }
 
 async fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -129,11 +155,11 @@ async fn start_or_install(
     match start_server(args, fingerprint, extra, prestart, spawned).await {
         Ok(connect) => Ok(connect),
         Err(StartError::Failed(message)) => Err(message),
+        Err(StartError::NoSubsystem) => Err(ask_sshd(args)),
         Err(StartError::Choose(sessions)) => {
             choose_and_start(args, fingerprint, prestart, sessions, reuse).await
         }
-        // only an explicit `ssj attach` has to find a session; `--name` and `--auto-attach` start
-        // one when there is none, and so may install the server.
+        // only `ssjs attach` needs a session; `--name` and `--auto-attach` may start one.
         Err(StartError::Missing) if extra.first().is_some_and(|word| word == "--attach") => {
             Err(format!(
                 "ssj-server is not installed on {}, so no session runs there",
@@ -154,6 +180,7 @@ async fn start_or_install(
                             Err("the server is still missing after the installation".to_owned())
                         }
                         Err(StartError::Failed(message)) => Err(message),
+                        Err(StartError::NoSubsystem) => Err(ask_sshd(args)),
                         Err(StartError::Choose(_)) => {
                             Err("the host has no session to choose from".to_owned())
                         }
@@ -197,10 +224,20 @@ async fn choose_and_start(
     match start_server(args, fingerprint, &extra, prestart, None).await {
         Ok(connect) => Ok(connect),
         Err(StartError::Failed(message)) => Err(message),
+        Err(StartError::NoSubsystem) => Err(ask_sshd(args)),
         Err(StartError::Missing | StartError::Choose(_)) => {
             Err("the session is gone; run the command again".to_owned())
         }
     }
+}
+
+/// Runs the real `ssh` for a subsystem that sshd may know, and returns only the error.
+fn ask_sshd(args: &Args) -> String {
+    vlog!(
+        1,
+        "the server has no such subsystem: running ssh, which asks sshd"
+    );
+    crate::real_ssh::exec(&args.ssh_command, &args.ssh_words)
 }
 
 /// Runs `--kill` or `--detach` on the host. Without an id, and with a person at the terminal,
@@ -268,6 +305,7 @@ async fn build_tiers(
     config: Option<&SshConfig>,
     address: Option<IpAddr>,
     relay: Option<(SocketAddr, RelayKeys)>,
+    linked: &Arc<AtomicBool>,
 ) -> Result<Vec<Tier>, String> {
     let choice = args.transport;
     // UDP does not travel through a jump host, so it is not even tried there.
@@ -307,6 +345,7 @@ async fn build_tiers(
                 args,
                 &connect.id,
                 ATTEMPT_TIMEOUT,
+                linked.clone(),
             )),
         }
     }
@@ -322,8 +361,23 @@ async fn build_tiers(
     Ok(tiers)
 }
 
-/// Lets the first stream transport run over the `ssh` that started the server, if the server
-/// still holds it.
+/// Replaces the dial of each stream tier with an error, since a new `ssh` would run the
+/// `ProxyCommand` again.
+fn without_new_logins(tiers: Vec<Tier>) -> Vec<Tier> {
+    tiers
+        .into_iter()
+        .map(|tier| match tier {
+            Tier::Stream { name, .. } => Tier::Stream {
+                name,
+                dial: Box::new(|| {
+                    Box::pin(async { Err("a new ssh would run the ProxyCommand again".to_owned()) })
+                }),
+            },
+            tier => tier,
+        })
+        .collect()
+}
+
 fn with_first_stream_held(mut tiers: Vec<Tier>, held: Option<Held>) -> Vec<Tier> {
     let Some(held) = held else {
         return tiers;
@@ -436,6 +490,86 @@ async fn relay_plan(args: &Args, target: Option<&SshConfig>) -> Option<RelayPlan
     })
 }
 
+/// Variable that selects the [`ProxyPolicy`].
+const PROXY_COMMAND_VAR: &str = "SSJ_PROXY_COMMAND";
+
+/// Policy for a host behind a `ProxyCommand`, which every new `ssh` runs again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxyPolicy {
+    /// The session runs on the login `ssh` without reconnects (the default).
+    Once,
+    /// The connection is refused.
+    Refuse,
+    /// Reconnects run the command again, for tests.
+    Allow,
+}
+
+impl ProxyPolicy {
+    fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, String> {
+        match value.map(|value| value.to_str()) {
+            None => Ok(Self::Once),
+            Some(Some("" | "once")) => Ok(Self::Once),
+            Some(Some("refuse")) => Ok(Self::Refuse),
+            Some(Some("allow")) => Ok(Self::Allow),
+            Some(_) => Err(format!(
+                "{PROXY_COMMAND_VAR} must be \"once\", \"refuse\", or \"allow\""
+            )),
+        }
+    }
+}
+
+/// Returns the host whose `ProxyCommand` runs on the way: the destination or the first jump host.
+///
+/// Later jump hosts do not count, since `-J` overrides their `ProxyCommand`.
+async fn proxied_by(args: &Args, target: &SshConfig) -> Option<String> {
+    if target.proxy_command {
+        return Some(args.destination.clone());
+    }
+    let mut first = target.proxy_jump.first()?.clone();
+    for _ in 0..=MAX_CHAIN {
+        let hop = Hop::parse(&first)?;
+        let config = ssh_config_of(args, &hop.destination, &hop.port_args()).await?;
+        if config.proxy_command {
+            return Some(format!("the jump host {first} of {}", args.destination));
+        }
+        match config.proxy_jump.first() {
+            Some(next) if next != &first => first = next.clone(),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Applies the [`ProxyPolicy`], and returns `Ok(true)` when the session must not reconnect.
+///
+/// # Errors
+///
+/// Returns `Err` for an unknown policy, and for a `ProxyCommand` with the policy `refuse`.
+async fn check_proxy_command(args: &Args, ssh: Option<&SshConfig>) -> Result<bool, String> {
+    let policy = ProxyPolicy::parse(std::env::var_os(PROXY_COMMAND_VAR).as_deref())?;
+    if policy == ProxyPolicy::Allow {
+        return Ok(false);
+    }
+    let Some(ssh) = ssh else {
+        return Ok(false);
+    };
+    let Some(host) = proxied_by(args, ssh).await else {
+        return Ok(false);
+    };
+    if policy == ProxyPolicy::Refuse {
+        return Err(format!(
+            "{host} is reached by a ProxyCommand, which every reconnect would run again; use \
+             ProxyJump in place of `ssh -W %h:%p jump`, or ssh ({PROXY_COMMAND_VAR}=once runs \
+             the session without reconnects, allow with them)"
+        ));
+    }
+    vlog!(
+        1,
+        "{host} is reached by a ProxyCommand: the session stays on this ssh and does not reconnect"
+    );
+    Ok(true)
+}
+
 /// The command `install`: puts the server on the destination, and on the first jump host as well
 /// when a relay would run there. Returns what was installed, and where.
 pub(super) async fn install_everywhere(args: &Args) -> Result<Vec<String>, String> {
@@ -479,7 +613,14 @@ async fn finish_relay(
                 match install(&jump).await {
                     Ok(path) => {
                         eprintln!("ssj: installed {path}");
-                        started = relay::begin(args, &plan.hop, &plan.secret, plan.agent).await;
+                        started = relay::begin(
+                            args,
+                            &plan.hop,
+                            &plan.secret,
+                            plan.agent,
+                            &login_overrides(&plan.hop_config),
+                        )
+                        .await;
                     }
                     Err(message) => say(args, &format!("ssj: {message}")),
                 }
@@ -546,107 +687,335 @@ async fn finish_relay(
     Some((addr, RelayKeys::client(&plan.secret), ready))
 }
 
-/// With `fresh` the server may start the shell of a new session at once (see `Prestart`).
-pub(super) async fn connect_session(
-    args: Args,
+/// Container for the forwards of a connection.
+struct Forwards {
+    /// Accepted connections, also of the master listeners.
+    accepted: mpsc::Receiver<crate::forward::Accepted>,
+    sender: mpsc::Sender<crate::forward::Accepted>,
+    rules: crate::forward::ListenRules,
+    /// Listener tasks, which `-O exit` aborts.
+    listeners: Vec<tokio::task::JoinHandle<()>>,
+    remote: crate::forward::Remote,
+}
+
+/// Starts the local listeners and collects the remote forwards.
+///
+/// # Errors
+///
+/// Returns `Err` for a failed forward with `ExitOnForwardFailure`.
+fn listen_for_forwards(
+    args: &Args,
+    ssh: Option<&crate::tunnel::SshConfig>,
+) -> Result<Forwards, String> {
+    let (sender, accepted) = crate::forward::accepted_channel();
+    let Some(ssh) = ssh else {
+        return Ok(Forwards {
+            accepted,
+            sender,
+            rules: crate::forward::ListenRules::default(),
+            listeners: Vec::new(),
+            remote: crate::forward::Remote::default(),
+        });
+    };
+    let (listeners, mut failures) = crate::forward::listen(&ssh.forwards, ssh.listen, &sender);
+    let (forwards, remote_failures) = crate::forward::remote(&ssh.forwards);
+    failures.extend(remote_failures);
+    if ssh.exit_on_forward_failure && !failures.is_empty() {
+        return Err(failures.join("; "));
+    }
+    for failure in failures {
+        say(args, &format!("ssj: warning: {failure}"));
+    }
+    let remote = crate::forward::Remote {
+        forwards,
+        exit_on_failure: ssh.exit_on_forward_failure,
+        quiet: args.quiet,
+    };
+    Ok(Forwards {
+        accepted,
+        sender,
+        rules: ssh.listen,
+        listeners,
+        remote,
+    })
+}
+
+/// Moves `-S` to `ssh -G` with `-M`, and keeps the logins off the socket of the master.
+fn as_master(args: &mut Args) {
+    let mut asked = vec!["-M".to_owned()];
+    let mut words = args.ssh_options.iter();
+    while let Some(word) = words.next() {
+        if word == "-S" {
+            asked.push(word.clone());
+            asked.extend(words.next().cloned());
+        }
+    }
+    args.forward_options.extend(asked);
+    let mut options = crate::tunnel::NOT_A_MASTER.map(str::to_owned).to_vec();
+    options.extend(crate::tunnel::login_options(args, true).into_iter().skip(2));
+    args.ssh_options = options;
+}
+
+/// Returns `args` with the login overrides that the ssh config needs, if it needs any.
+fn with_login_overrides(args: &Args, ssh: Option<&SshConfig>) -> Option<Args> {
+    let mut config = ssh?.clone();
+    // with `-M`, the logins have them already.
+    config.control_master &= !args.master;
+    let overrides = login_overrides(&config);
+    if overrides.is_empty() {
+        return None;
+    }
+    vlog!(
+        1,
+        "the ssh config changes what a login runs: {overrides:?} for the logins"
+    );
+    let mut with = args.clone();
+    with.ssh_options.splice(0..0, overrides);
+    Some(with)
+}
+
+/// Returns why the real `ssh` runs a new session in place of `ssj`, if it does.
+fn real_ssh_reason(args: &Args, ssh: Option<&SshConfig>) -> Option<String> {
+    let ssh = ssh?;
+    if let Some(path) = ssh.control_path.as_deref()
+        && !args.master
+        && !ssh.control_master
+        && crate::master::is_ssj_master(path)
+    {
+        return Some(format!("{} is an ssj master", path.display()));
+    }
+    let fork = (ssh.fork && !args.fork).then_some("ForkAfterAuthentication");
+    let setting = ssh.for_real_ssh.or(fork)?;
+    Some(format!(
+        "the ssh config sets {setting}, which ssj does not take"
+    ))
+}
+
+/// Decides what a new session runs, and prints the warning of `ssh`, if any.
+fn decide_launch(args: &Args, ssh: Option<&SshConfig>) -> Result<Launch, String> {
+    let input_terminal = !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let (launch, warning) = crate::launch::decide(args, ssh, input_terminal)?;
+    if args.fork && launch.program == Program::Shell {
+        return Err("Cannot fork into background without a command to execute.".into());
+    }
+    if let Some(warning) = warning {
+        say(args, warning);
+    }
+    Ok(launch)
+}
+
+/// Returns the agent socket to forward, with a warning when the agent is missing.
+fn forwarded_agent(args: &Args, ssh: Option<&SshConfig>) -> Option<PathBuf> {
+    let (forward, socket) = agent_wanted(ssh);
+    let agent = agent_socket(forward, socket);
+    if forward && agent.is_none() {
+        say(
+            args,
+            "ssj: warning: no agent running (SSH_AUTH_SOCK is not set), so the agent is not \
+             forwarded",
+        );
+    }
+    agent
+}
+
+/// Exit code and message of a connection that did not start.
+type Failed = (u8, String);
+
+/// Container for what the session needs once the server runs.
+struct Prepared {
+    connect: Connect,
+    env: Env,
+    tiers: Vec<Tier>,
+    /// Whether the first stream tier runs over the login.
+    held_stream: bool,
+    agent: Option<PathBuf>,
+    relay_ready: Option<Arc<Notify>>,
+    /// Whether a `ProxyCommand` rules out new logins.
+    proxied: bool,
+    forwards: Forwards,
+    launch: Option<Launch>,
+    /// `ControlPath` of the master to start.
+    master: Option<PathBuf>,
+    compress: bool,
+}
+
+/// Starts the server, the forwards, and the relay, and builds the transports.
+async fn prepare(
+    args: &Args,
     config: &Config,
     extra: &[String],
-    attach: bool,
     fresh: bool,
-) -> u8 {
-    let identity = Identity::generate();
-    let prepared = async {
-        let fingerprint = identity.fingerprint();
-        // the login takes longer than `ssh -G`, and the server reads its input only after it, so
-        // the login starts first and the input follows.
-        let spawned = spawn_server(&args, &first_arguments(&args, extra).0).ok();
-        let ssh = crate::tunnel::ssh_config(&args).await;
-        vlog!(
-            2,
-            "ssh -G: HostName {:?}, jump host or proxy: {}",
-            ssh.as_ref().and_then(|c| c.hostname.as_deref()),
-            ssh.as_ref().is_some_and(|c| c.jump)
-        );
-        let env = local_env(&args, ssh.as_ref())?;
-        let agent = agent_socket(args.forward_agent, std::env::var_os("SSH_AUTH_SOCK"));
-        if args.forward_agent && agent.is_none() {
-            // the connection goes on, as the shell is useful without the agent
-            say(
-                &args,
-                "ssj: warning: no agent running (SSH_AUTH_SOCK is not set), so the agent is not forwarded",
-            );
-        }
-        let prestart = fresh.then(|| Prestart {
-            size: window_size(),
-            env: env.clone(),
-            agent: agent.is_some(),
-        });
-        let plan = relay_plan(&args, ssh.as_ref()).await;
-        let beginning = async {
-            match &plan {
-                Some(plan) => Some(relay::begin(&args, &plan.hop, &plan.secret, plan.agent).await),
-                None => None,
-            }
-        };
-        let (connect, address, started) = tokio::join!(
-            start_or_install(
-                &args,
-                config,
-                &fingerprint,
-                extra,
-                prestart.as_ref(),
-                spawned
-            ),
-            udp_address(&args, ssh.as_ref()),
-            beginning
-        );
-        let (connect, held) = connect?;
-        let (relayed, relay_ready) =
-            match finish_relay(&args, config, plan, started, ssh.as_ref(), &connect).await {
-                Some((addr, keys, ready)) => (Some((addr, keys)), Some(ready)),
-                None => (None, None),
-            };
-        let new = connect.new;
-        vlog!(
-            1,
-            "the server runs: session {}, udp {:?}",
-            connect.id.as_str(),
-            connect.udp
-        );
-        let tiers = build_tiers(&args, &connect, ssh.as_ref(), address, relayed).await?;
-        let held_stream = held.is_some() && tiers.iter().any(|t| matches!(t, Tier::Stream { .. }));
-        let tiers = with_first_stream_held(tiers, held);
-        vlog!(
-            1,
-            "transports in order: {}",
-            tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
-        );
-        Ok::<_, String>((connect, new, env, tiers, held_stream, agent, relay_ready))
+    identity: &Identity,
+    linked: &Arc<AtomicBool>,
+) -> Result<Prepared, Failed> {
+    // the login takes longer than `ssh -G`, and the server reads its input only after it, so
+    // the login starts first and the input follows.
+    let mut spawned = spawn_server(args, &first_arguments(args, extra).0).ok();
+    let ssh = crate::tunnel::ssh_config(args).await;
+    let fixed = with_login_overrides(args, ssh.as_ref());
+    if fixed.is_some() {
+        // the early login lacks the overrides.
+        drop(spawned.take());
     }
-    .await;
-    let (connect, new_session, env, tiers, held_stream, agent, relay_ready) = match prepared {
-        Ok(prepared) => prepared,
-        Err(message) => {
-            eprintln!("ssj: {message}");
-            return 1;
-        }
+    let args = fixed.as_ref().unwrap_or(args);
+    if fresh && let Some(reason) = real_ssh_reason(args, ssh.as_ref()) {
+        drop(spawned);
+        vlog!(1, "{reason}: running ssh");
+        return Err((1, crate::real_ssh::exec(&args.ssh_command, &args.ssh_words)));
+    }
+    let launch = fresh
+        .then(|| decide_launch(args, ssh.as_ref()))
+        .transpose()
+        .map_err(|message| (255, message))?;
+    // the login ran the `ProxyCommand` once, so the session stays on it.
+    let proxied = check_proxy_command(args, ssh.as_ref())
+        .await
+        .map_err(|message| (1, message))?;
+    vlog!(
+        2,
+        "ssh -G: HostName {:?}, jump host or proxy: {}",
+        ssh.as_ref().and_then(|c| c.hostname.as_deref()),
+        ssh.as_ref().is_some_and(|c| c.jump)
+    );
+    let env = local_env(ssh.as_ref());
+    // listening before the session lets `ExitOnForwardFailure` end `ssj` early.
+    let forwards = listen_for_forwards(args, ssh.as_ref()).map_err(|message| (255, message))?;
+    let agent = forwarded_agent(args, ssh.as_ref());
+    let prestart = launch.clone().map(|launch| Prestart {
+        size: window_size(),
+        env: env.clone(),
+        agent: agent.is_some(),
+        launch,
+    });
+    let plan = relay_plan(args, ssh.as_ref()).await;
+    let beginning = async {
+        let plan = plan.as_ref()?;
+        let overrides = login_overrides(&plan.hop_config);
+        Some(relay::begin(args, &plan.hop, &plan.secret, plan.agent, &overrides).await)
     };
+    let fingerprint = identity.fingerprint();
+    let (connect, address, started) = tokio::join!(
+        start_or_install(
+            args,
+            config,
+            &fingerprint,
+            extra,
+            prestart.as_ref(),
+            spawned
+        ),
+        udp_address(args, ssh.as_ref()),
+        beginning
+    );
+    let (connect, held) = connect.map_err(|message| (1, message))?;
+    let (relayed, relay_ready) =
+        match finish_relay(args, config, plan, started, ssh.as_ref(), &connect).await {
+            Some((addr, keys, ready)) => (Some((addr, keys)), Some(ready)),
+            None => (None, None),
+        };
+    vlog!(
+        1,
+        "the server runs: session {}, udp {:?}",
+        connect.id.as_str(),
+        connect.udp
+    );
+    let mut tiers = build_tiers(args, &connect, ssh.as_ref(), address, relayed, linked)
+        .await
+        .map_err(|message| (1, message))?;
+    if proxied {
+        tiers = without_new_logins(tiers);
+    }
+    let held_stream = held.is_some() && tiers.iter().any(|t| matches!(t, Tier::Stream { .. }));
+    let tiers = with_first_stream_held(tiers, held);
+    vlog!(
+        1,
+        "transports in order: {}",
+        tiers.iter().map(Tier::name).collect::<Vec<_>>().join(", ")
+    );
+    let master = ssh
+        .as_ref()
+        .filter(|c| args.master || c.control_master)
+        .and_then(|c| c.control_path.clone());
+    Ok(Prepared {
+        connect,
+        env,
+        tiers,
+        held_stream,
+        agent,
+        relay_ready,
+        proxied,
+        forwards,
+        launch,
+        master,
+        compress: ssh.as_ref().is_some_and(|c| c.compression),
+    })
+}
 
-    // the server says the name: it is not only the one the user typed (`ssj attach host` joins a
-    // session whose name the user may not remember).
-    let session_name = connect.name.as_ref().map(|name| name.as_str().to_owned());
-    let raw = match RawMode::enable() {
-        Ok(raw) => raw,
-        Err(err) => {
-            eprintln!("ssj: cannot set up the terminal: {err}");
-            return 1;
+/// Starts the master of `-M` at `path`, and returns its task and the requests of its clients.
+fn start_master(
+    path: &Path,
+    args: &Args,
+    tiers: &[Tier],
+    identity: &Identity,
+    forwards: &mut Forwards,
+) -> Option<(JoinHandle<()>, mpsc::Receiver<crate::master::Command>)> {
+    let socket = match crate::master::bind(path) {
+        Ok(socket) => socket,
+        Err(crate::master::BindError::Exists) => {
+            // as `ssh` does, which goes on without the master.
+            let shown = path.display();
+            say(
+                args,
+                &format!("ControlSocket {shown} already exists, disabling multiplexing"),
+            );
+            return None;
+        }
+        Err(crate::master::BindError::Failed(err)) => {
+            say(
+                args,
+                &format!("ssj: cannot listen on {}: {err}", path.display()),
+            );
+            return None;
         }
     };
-    let status: Box<dyn Status> = if raw.is_some() {
-        Box::new(TitleStatus::default())
+    vlog!(1, "master: listening on {}", path.display());
+    let (session, control) = mpsc::channel(8);
+    // client sessions run over UDP with the identity of this one.
+    let host = tiers.iter().find_map(|tier| match tier {
+        Tier::Udp { addr, .. } => Some(addr.ip()),
+        _ => None,
+    });
+    let sessions_of = host.map(|host| crate::master::SessionsOf {
+        identity: Arc::new(identity.duplicate()),
+        host,
+    });
+    // an `-N` master without forwards ends with its last client after `-O stop`.
+    let carries = !forwards.listeners.is_empty()
+        || !forwards.remote.forwards.is_empty()
+        || args.stdio_forward.is_some();
+    let idle = if args.no_command && !carries {
+        crate::master::Idle::Ends
     } else {
-        Box::new(LineStatus)
+        crate::master::Idle::Stays
     };
+    let serve = crate::master::serve(
+        socket,
+        forwards.sender.clone(),
+        forwards.rules,
+        session,
+        sessions_of,
+        std::mem::take(&mut forwards.listeners),
+        idle,
+    );
+    Some((tokio::spawn(serve), control))
+}
+
+/// Returns the local side of the session: stdio, the window size, and the signals.
+fn local_io(
+    args: &Args,
+    status: Box<dyn Status>,
+    forwards: mpsc::Receiver<crate::forward::Accepted>,
+    control: Option<mpsc::Receiver<crate::master::Command>>,
+) -> Io {
     let (size_tx, resizes) = mpsc::unbounded_channel();
     if let Ok(mut winch) = signal(SignalKind::window_change()) {
         tokio::spawn(async move {
@@ -657,19 +1026,152 @@ pub(super) async fn connect_session(
             }
         });
     }
-    let io = Io {
-        input: Box::new(tokio::io::stdin()),
+    let watch = crate::netwatch::start();
+    vlog!(2, "network change sources: {:?}", watch.active);
+    Io {
+        input: if args.null_input {
+            Box::new(tokio::io::empty())
+        } else {
+            Box::new(tokio::io::stdin())
+        },
         output: Box::new(tokio::io::stdout()),
+        errors: Box::new(tokio::io::stderr()),
         size: window_size(),
         resizes,
         status,
-        hangups: hangup_signals(),
-        net: {
-            let watch = crate::netwatch::start();
-            vlog!(2, "network change sources: {:?}", watch.active);
-            watch.events
-        },
+        hangups: hangup_signals(args.raw),
+        net: watch.events,
+        forwards,
+        stdio: args.stdio_forward.clone().map(crate::forward::stdio),
+        background: args.foreground_pid.map(crate::background::Background::new),
+        control,
+    }
+}
+
+/// Reports how the session finished, and returns the exit code.
+fn exit_code(result: Result<Finished, String>, args: &Args, rejoin: &str) -> u8 {
+    let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();
+    let destination = &args.destination;
+    match result {
+        Ok(Finished::Exited(code)) => {
+            if !args.raw {
+                notice(args, &format!("[disconnected from {destination}]"));
+            }
+            code
+        }
+        Ok(Finished::HungUp) => 129,
+        // as a program that `SIGPIPE` ends.
+        Ok(Finished::OutputClosed) => 141,
+        Ok(Finished::Detached) => {
+            say(
+                args,
+                &format!(
+                    "[detached from session; it keeps running: ssjs attach {destination}{port}]"
+                ),
+            );
+            0
+        }
+        Ok(Finished::Lost) if args.raw => {
+            // only this client could resume a session on pipes.
+            say(
+                args,
+                "[connection lost; the command keeps running on the host, but without a terminal \
+                 nothing can join it again]",
+            );
+            255
+        }
+        Ok(Finished::Lost) => {
+            // as `ssh` ends, but the session keeps running.
+            say(
+                args,
+                &format!(
+                    "[connection lost; the session keeps running, and the ProxyCommand runs again \
+                     with: ssjs attach {destination}{port} {rejoin}]"
+                ),
+            );
+            255
+        }
+        Ok(Finished::Forwarded) => 0,
+        Ok(Finished::ForwardFailed(message)) => {
+            say(args, &format!("ssj: {message}"));
+            255
+        }
+        Err(message) => {
+            eprintln!("ssj: {message}");
+            1
+        }
+    }
+}
+
+/// With `fresh` the server may start the shell of a new session at once (see `Prestart`).
+pub(super) async fn connect_session(
+    mut args: Args,
+    config: &Config,
+    extra: &[String],
+    attach: bool,
+    fresh: bool,
+) -> u8 {
+    let identity = Identity::generate();
+    // set once the session ran, for the stream logins.
+    let linked = Arc::new(AtomicBool::new(false));
+    if args.master {
+        as_master(&mut args);
+    }
+    let prepared = match prepare(&args, config, extra, fresh, &identity, &linked).await {
+        Ok(prepared) => prepared,
+        Err((code, message)) => {
+            eprintln!("ssj: {message}");
+            return code;
+        }
     };
+    let Prepared {
+        connect,
+        env,
+        tiers,
+        held_stream,
+        agent,
+        relay_ready,
+        proxied,
+        mut forwards,
+        launch,
+        master,
+        compress,
+    } = prepared;
+    // the client follows the launch of a new session.
+    if let Some(launch) = &launch {
+        args.raw = !launch.terminal;
+        args.null_input |= launch.program == Program::Nothing;
+    }
+    // the name comes from the server, since `ssjs attach` may join a session by id.
+    let session_name = connect.name.as_ref().map(|name| name.as_str().to_owned());
+    // the command that joins the session again without reconnects.
+    let rejoin = session_name
+        .clone()
+        .unwrap_or_else(|| connect.id.as_str().to_owned());
+    // without a terminal on the host, the local one stays as it is.
+    let raw = match RawMode::enable() {
+        _ if args.raw => {
+            crate::terminal::hang_up_on_interrupt();
+            None
+        }
+        Ok(raw) => raw,
+        Err(err) => {
+            eprintln!("ssj: cannot set up the terminal: {err}");
+            return 1;
+        }
+    };
+    // with stdout in a pipe or a file, the status goes to stderr, without local echo.
+    let terminal_out = raw.is_some() && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let status: Box<dyn Status> = if terminal_out {
+        Box::new(TitleStatus::default())
+    } else {
+        Box::new(LineStatus { raw: raw.is_some() })
+    };
+    let (master, control) = master
+        .and_then(|path| start_master(&path, &args, &tiers, &identity, &mut forwards))
+        .unzip();
+    let io = local_io(&args, status, forwards.accepted, control);
+    let started = connect.new;
     let result = run_session(
         Params {
             identity,
@@ -681,50 +1183,49 @@ pub(super) async fn connect_session(
             first_attempt_timeout: FIRST_ATTEMPT_TIMEOUT,
             stream_dead_after: STREAM_DEAD_AFTER,
             env,
-            detach_key: args.detach_key,
-            hangup_detaches: std::env::var_os("SSH_TTY").is_some(),
+            // input on pipes is data, in which any byte may occur.
+            detach_key: args.detach_key.filter(|_| !args.raw),
+            hangup_detaches: !args.raw && std::env::var_os("SSH_TTY").is_some(),
             attach,
-            local_echo: raw.is_some() && args.local_echo == LocalEcho::Auto,
-            compress: args.compress == Some(ssj_net::Compress::Auto),
+            local_echo: terminal_out && args.local_echo == LocalEcho::Auto,
+            compress,
             agent,
             announce: (raw.is_some() && !args.quiet).then(|| Announce {
                 destination: args.destination.clone(),
-                started: new_session,
+                started,
                 name: session_name,
             }),
+            reconnect: !proxied,
+            raw: args.raw,
+            remote: forwards.remote,
+            linked,
         },
         io,
     )
     .await;
     drop(raw);
-
-    match result {
-        Ok(Finished::Exited(code)) => {
-            notice(&args, &format!("[disconnected from {}]", args.destination));
-            code
-        }
-        Ok(Finished::HungUp) => 129,
-        Ok(Finished::Detached) => {
-            let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();
-            say(
-                &args,
-                &format!(
-                    "[detached from session; it keeps running: ssj attach {}{port}]",
-                    args.destination
-                ),
-            );
-            0
-        }
-        Err(message) => {
-            eprintln!("ssj: {message}");
-            1
-        }
+    // the master stays while client sessions run, as with `ssh`.
+    if let Some(master) = master {
+        let _ = master.await;
     }
+    exit_code(result, &args, &rejoin)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_command_variable_takes_three_words_and_defaults_to_once() {
+        let parse = |value: Option<&str>| ProxyPolicy::parse(value.map(std::ffi::OsStr::new));
+        assert_eq!(parse(None), Ok(ProxyPolicy::Once));
+        assert_eq!(parse(Some("")), Ok(ProxyPolicy::Once));
+        assert_eq!(parse(Some("once")), Ok(ProxyPolicy::Once));
+        assert_eq!(parse(Some("refuse")), Ok(ProxyPolicy::Refuse));
+        assert_eq!(parse(Some("allow")), Ok(ProxyPolicy::Allow));
+        assert!(parse(Some("ssh")).is_err());
+        assert!(parse(Some("Allow")).is_err());
+    }
 
     fn socket(path: &str) -> Option<OsString> {
         Some(OsString::from(path))
@@ -751,7 +1252,7 @@ mod tests {
     }
 
     fn names(filter: Vec<String>) -> Vec<String> {
-        let env = selected_env(vars(), &EnvFilter::new(filter).unwrap()).unwrap();
+        let (env, _) = selected_env(vars(), &EnvFilter::new(filter).unwrap());
         env.iter().map(|(name, _)| name.to_owned()).collect()
     }
 
@@ -767,27 +1268,35 @@ mod tests {
 
     #[test]
     fn what_ssh_sends_is_sent_and_without_an_answer_the_default_is() {
-        let none = EnvFilter::none();
-        let ssh = send_patterns(&none, &texts(&["A"]), Some(texts(&["LC_THEME"]))).unwrap();
+        let ssh = send_patterns(Some(texts(&["LC_THEME", "A"])));
         assert!(ssh.matches("LC_THEME") && ssh.matches("A"));
         // ssh sends no locale here, and neither does ssj.
         assert!(!ssh.matches("LANG") && !ssh.matches("LC_ALL"));
-        let nothing = send_patterns(&none, &[], Some(Vec::new())).unwrap();
+        let nothing = send_patterns(Some(Vec::new()));
         assert!(!nothing.matches("LANG"));
-        let fallback = send_patterns(&none, &texts(&["A"]), None).unwrap();
-        assert!(fallback.matches("LANG") && fallback.matches("LC_ALL") && fallback.matches("A"));
-    }
-
-    #[test]
-    fn the_config_file_adds_to_ssh() {
-        let config = EnvFilter::new(texts(&["EDITOR"])).unwrap();
-        let both = send_patterns(&config, &texts(&["A"]), Some(texts(&["LANG"]))).unwrap();
-        assert!(both.matches("EDITOR") && both.matches("A") && both.matches("LANG"));
+        let fallback = send_patterns(None);
+        assert!(fallback.matches("LANG") && fallback.matches("LC_ALL"));
     }
 
     #[test]
     fn the_default_selection_does_not_send_a_variable_twice() {
-        let env = selected_env(vars(), &EnvFilter::default_patterns()).unwrap();
+        let (env, _) = selected_env(vars(), &EnvFilter::default_patterns());
         assert_eq!(env.len(), 2);
+    }
+
+    #[test]
+    fn send_env_of_all_sends_what_fits_and_the_named_variables_first() {
+        let mut many: Vec<(String, String)> = (0..100)
+            .map(|n| (format!("V{n:03}"), "x".to_owned()))
+            .collect();
+        many.push(("Z_NAMED".to_owned(), "1".to_owned()));
+        many.push(("BAD-NAME".to_owned(), "1".to_owned()));
+        many.push(("TERM".to_owned(), "xterm".to_owned()));
+        let filter = EnvFilter::new(texts(&["*", "Z_NAMED"])).unwrap();
+        let (env, left_out) = selected_env(many, &filter);
+        let kept: Vec<&str> = env.iter().map(|(name, _)| name).collect();
+        assert_eq!(kept.len(), Env::MAX_VARS);
+        assert_eq!(&kept[..3], ["TERM", "Z_NAMED", "V000"]);
+        assert!(left_out.contains(&"BAD-NAME".to_owned()) && left_out.contains(&"V099".to_owned()));
     }
 }

@@ -179,7 +179,7 @@ udpstat() { if [ \"$UDPSTAT\" = 1 ]; then echo \"\$1: \$(grep -E '^Udp:' /proc/n
 udpstat before
 if [ \"$CLIENT_LOG\" = 1 ]; then
     # the options of ssj follow its command word
-    printf '#!/bin/sh\ncmd=\$1; shift\nexec /target/release/ssj \"\$cmd\" -vvv --log-file /tmp/ssj-log.\$\$ \"\$@\"\n' > /usr/local/bin/ssj-log
+    printf '#!/bin/sh\ncmd=\$1; shift\nexec /target/release/ssj \"\$cmd\" -vvv -E /tmp/ssj-log.\$\$ \"\$@\"\n' > /usr/local/bin/ssj-log
     chmod +x /usr/local/bin/ssj-log
     ssj=/usr/local/bin/ssj-log
 fi

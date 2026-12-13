@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use ssj_proto::stream::{ListenAt, StreamFrame, Target};
 use ssj_proto::{
     ClientFrame, Env, EnvFilter, ErrorCode, ExitStatus, Hello, ServerFrame, SessionId, WindowSize,
     decode_server,
@@ -11,6 +12,7 @@ use ssj_server::session::{
     Connection, Session, SessionCommand, SessionConfig, SessionEnd, SessionEvent, SpawnTemplate,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -28,6 +30,7 @@ fn config(script: &str) -> SessionConfig {
             env: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
             cwd: None,
         },
+        raw: false,
         accept_env: EnvFilter::default_patterns(),
         replay_capacity: 64 * 1024,
         away_after: Duration::from_secs(30),
@@ -36,6 +39,9 @@ fn config(script: &str) -> SessionConfig {
         hello_timeout: Duration::from_secs(2),
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
+        agent_wait: Duration::from_secs(30),
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
+        siblings: None,
         slow_client: ssj_server::session::SlowClient::Wait,
         live_backlog: 1 << 20,
         compress: false,
@@ -77,6 +83,8 @@ struct Seen {
     detached: bool,
     /// Frames of the agent channels, in the order they came.
     agent: Vec<ServerFrame>,
+    /// Stream and listener frames in arrival order.
+    forwards: Vec<ServerFrame>,
 }
 
 impl Harness {
@@ -171,6 +179,13 @@ impl Client {
                 ) => seen.agent.push(frame),
                 // inflated by `next`
                 Some(ServerFrame::Compressed(_)) => unreachable!("inflated in next"),
+                Some(
+                    frame @ (ServerFrame::Stream(_)
+                    | ServerFrame::Listening { .. }
+                    | ServerFrame::ListenFailed { .. }
+                    | ServerFrame::Spawned { .. }
+                    | ServerFrame::SpawnFailed { .. }),
+                ) => seen.forwards.push(frame),
             }
         }
         seen
@@ -479,9 +494,33 @@ async fn only_accepted_client_variables_reach_the_shell() {
     assert!(!text.contains("LD_PRELOAD="), "{text}");
     assert!(!text.contains("FOO=bar"), "{text}");
     // and the user is told which ones were left out, before the output of the shell.
-    let notice =
-        "ssj: the host does not accept LD_PRELOAD, FOO (accept_env in its server.toml)\r\n";
+    let notice = concat!(
+        "ssj: the host does not accept LD_PRELOAD, FOO ",
+        "(AcceptEnv of its sshd_config)\r\n"
+    );
     assert!(text.starts_with(notice), "{text}");
+}
+
+// a variable that sshd passed with the login is not reported as dropped.
+#[tokio::test]
+async fn a_variable_that_came_with_the_login_is_not_reported_as_left_out() {
+    let mut cfg = config("echo FOO=$FOO");
+    cfg.template.env.push(("FOO".into(), "bar".into()));
+    let harness = start(cfg);
+    let mut client = harness.connect().await;
+    let env = Env::new(vec![
+        ("FOO".into(), "bar".into()),
+        ("BAZ".into(), "1".into()),
+    ])
+    .unwrap();
+    client.start_with(env).await;
+    let seen = client.read_until(|s| s.exit.is_some()).await;
+    let text = String::from_utf8_lossy(&seen.output);
+    assert!(text.contains("FOO=bar"), "{text}");
+    assert!(
+        text.starts_with("ssj: the host does not accept BAZ ("),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -1180,19 +1219,19 @@ async fn a_client_that_goes_silent_is_given_up_and_the_detached_timeout_starts()
 #[tokio::test]
 async fn a_client_that_pings_is_not_given_up() {
     let mut cfg = config("cat");
-    cfg.lost_after = Duration::from_millis(400);
-    cfg.detached_timeout = Some(Duration::from_millis(600));
+    cfg.lost_after = Duration::from_secs(1);
+    cfg.detached_timeout = Some(Duration::from_millis(1500));
     let harness = start(cfg);
     let mut client = harness.connect().await;
     client.start().await;
 
-    // silence of 1.5 s in total, but never 400 ms at a time.
-    for _ in 0..15 {
+    // no output for 3 s, longer than both limits together, but a ping every 100 ms.
+    for _ in 0..30 {
         client.send(ClientFrame::Ping).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let seen = client.read_until(|s| s.pongs >= 15).await;
-    assert!(seen.pongs >= 15 && !seen.closed, "{seen:?}");
+    let seen = client.read_until(|s| s.pongs >= 30).await;
+    assert!(seen.pongs >= 30 && !seen.closed, "{seen:?}");
     assert!(!harness.session.is_finished());
 }
 
@@ -1517,7 +1556,6 @@ async fn start_with_agent(client: &mut Client) {
 
 #[tokio::test]
 async fn the_shell_finds_the_agent_socket_and_its_bytes_travel_over_a_channel() {
-    use tokio::net::UnixStream;
     let (config, path) = agent_config("echo sock=$SSH_AUTH_SOCK; sleep 5", "travel");
     let harness = start(config);
     let mut client = harness.connect().await;
@@ -1554,7 +1592,6 @@ async fn the_shell_finds_the_agent_socket_and_its_bytes_travel_over_a_channel() 
 
 #[tokio::test]
 async fn a_client_can_close_a_channel() {
-    use tokio::net::UnixStream;
     let (config, path) = agent_config("sleep 5", "close");
     let harness = start(config);
     let mut client = harness.connect().await;
@@ -1574,12 +1611,8 @@ async fn a_client_can_close_a_channel() {
     assert_eq!(program.read(&mut [0u8; 8]).await.unwrap(), 0);
 }
 
-#[tokio::test]
-async fn without_an_offer_the_agent_socket_is_closed_at_once() {
-    use tokio::net::UnixStream;
-    let (config, path) = agent_config("sleep 5", "refuse");
-    let harness = start(config);
-    let mut client = harness.connect().await;
+/// Starts the session with an agent but no client offer, and returns the first agent connection.
+async fn connect_before_the_offer(client: &mut Client, path: &std::path::Path) -> UnixStream {
     client
         .send(ClientFrame::Hello(Hello::Start {
             size: size(),
@@ -1588,13 +1621,49 @@ async fn without_an_offer_the_agent_socket_is_closed_at_once() {
         }))
         .await;
     client.read_until(|s| s.welcome.is_some()).await;
-    let mut program = loop {
-        if let Ok(stream) = UnixStream::connect(&path).await {
-            break stream;
+    loop {
+        if let Ok(stream) = UnixStream::connect(path).await {
+            return stream;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_asks_before_the_offer_gets_the_agent_when_it_comes() {
+    let (config, path) = agent_config("sleep 5", "early");
+    let harness = start(config);
+    let mut client = harness.connect().await;
+    let mut program = connect_before_the_offer(&mut client, &path).await;
+    program.write_all(b"request").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    client.send(ClientFrame::AgentOffer).await;
+    let seen = client.read_until(|s| s.agent.len() >= 2).await;
+    let ServerFrame::AgentOpen(id) = seen.agent[0] else {
+        panic!("{seen:?}");
     };
+    assert_eq!(seen.agent[1], ServerFrame::Agent(id, b"request".to_vec()));
+    client.send(ClientFrame::Agent(id, b"reply".to_vec())).await;
+    let mut got = [0u8; 5];
+    program.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"reply");
+}
+
+#[tokio::test]
+async fn without_an_offer_the_agent_socket_is_closed_after_the_wait() {
+    let (mut config, path) = agent_config("sleep 5", "refuse");
+    config.agent_wait = Duration::from_millis(300);
+    let harness = start(config);
+    let mut client = harness.connect().await;
+    let mut program = connect_before_the_offer(&mut client, &path).await;
+    let began = std::time::Instant::now();
     assert_eq!(program.read(&mut [0u8; 8]).await.unwrap(), 0);
+    assert!(
+        began.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -1618,6 +1687,11 @@ fn prestarted(script: &str) -> SessionConfig {
         size: WindowSize::new(30, 100).unwrap(),
         env: Env::default(),
         agent: false,
+        launch: ssj_proto::bootstrap::Launch {
+            program: ssj_proto::bootstrap::Program::Shell,
+            terminal: true,
+            compress: false,
+        },
     });
     cfg
 }
@@ -1762,4 +1836,246 @@ async fn a_hangup_ends_the_session_and_hangs_up_the_shell() {
     // the end of the session waited for the shell, which has run its trap.
     assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "hup");
     let _ = std::fs::remove_file(&marker);
+}
+
+fn raw_config(script: &str) -> SessionConfig {
+    let mut cfg = config(script);
+    cfg.raw = true;
+    // output on pipes is never dropped, whatever the setting.
+    cfg.slow_client = ssj_server::session::SlowClient::Drop;
+    cfg.live_backlog = 1024;
+    cfg
+}
+
+/// Reads and acknowledges output until the exit, or until `stop_after` bytes, and returns it with
+/// the exit status.
+async fn read_acking(
+    client: &mut Client,
+    offset: &mut u64,
+    stream: &mut Vec<u8>,
+    stop_after: Option<usize>,
+) -> Option<ExitStatus> {
+    loop {
+        if stop_after.is_some_and(|n| stream.len() >= n) {
+            return None;
+        }
+        match client.next().await.expect("the connection stays") {
+            ServerFrame::Output(data) => {
+                *offset += data.len() as u64;
+                stream.extend_from_slice(&data);
+                client.send(ClientFrame::OutputAck(*offset)).await;
+            }
+            ServerFrame::Exit(status) => return Some(status),
+            ServerFrame::Gap(_) => panic!("a session without a terminal skipped output"),
+            _ => {}
+        }
+    }
+}
+
+fn split_records(stream: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use ssj_proto::pipes::{Channel, Parser};
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut parser = Parser::new();
+    parser
+        .feed(stream, |channel, data| match channel {
+            Channel::Stdout => out.extend_from_slice(data),
+            Channel::Stderr => err.extend_from_slice(data),
+        })
+        .expect("valid records");
+    assert!(parser.at_boundary());
+    (out, err)
+}
+
+#[tokio::test]
+async fn a_session_without_a_terminal_passes_bytes_unchanged_and_ends_its_input() {
+    let harness = start(raw_config("cat; echo done >&2; exit 3"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    client
+        .send(ClientFrame::Input(b"a\nb\r\n\0".to_vec()))
+        .await;
+    client.send(ClientFrame::InputEnd(6)).await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    let status = read_acking(&mut client, &mut offset, &mut stream, None).await;
+    assert_eq!(status, Some(ExitStatus::Code(3)));
+    let (out, err) = split_records(&stream);
+    assert_eq!(out, b"a\nb\r\n\0");
+    assert_eq!(err, b"done\n");
+    client.send(ClientFrame::Close).await;
+    assert!(matches!(harness.end().await, SessionEnd::ShellExited(_)));
+}
+
+#[tokio::test]
+async fn the_end_of_the_input_waits_for_the_input_before_it() {
+    let harness = start(raw_config("wc -c"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    // the end may come before the input.
+    client.send(ClientFrame::InputEnd(4)).await;
+    client.send(ClientFrame::Input(b"abcd".to_vec())).await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    read_acking(&mut client, &mut offset, &mut stream, None).await;
+    let (out, _) = split_records(&stream);
+    assert_eq!(String::from_utf8_lossy(&out).trim(), "4");
+}
+
+#[tokio::test]
+async fn output_without_a_terminal_waits_for_a_client_that_is_away_and_loses_nothing() {
+    // far more than the replay buffer of 64 KiB.
+    let script = "awk 'BEGIN { for (i = 1; i <= 60000; i++) print i }'";
+    let harness = start(raw_config(script));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    read_acking(&mut client, &mut offset, &mut stream, Some(20_000)).await;
+    drop(client);
+    // the program fills the buffer and waits.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut client = harness.connect().await;
+    client
+        .send(ClientFrame::Hello(Hello::Resume {
+            size: size(),
+            output_offset: offset,
+        }))
+        .await;
+    let welcome = client
+        .read_until(|s| s.welcome.is_some())
+        .await
+        .welcome
+        .unwrap();
+    assert_eq!(welcome.output_offset, offset);
+    let status = read_acking(&mut client, &mut offset, &mut stream, None).await;
+    assert_eq!(status, Some(ExitStatus::Code(0)));
+    let (out, _) = split_records(&stream);
+    let expected: String = (1..=60000).map(|i| format!("{i}\n")).collect();
+    assert!(
+        out == expected.as_bytes(),
+        "the output has a hole or a repeat"
+    );
+}
+
+#[tokio::test]
+async fn nobody_attaches_to_a_session_without_a_terminal() {
+    let harness = start(raw_config("sleep 5"));
+    let mut first = harness.connect().await;
+    first.start().await;
+    let mut other = harness.connect().await;
+    other
+        .send(ClientFrame::Hello(Hello::Attach { size: size() }))
+        .await;
+    let seen = other.read_until(|s| s.error.is_some() || s.closed).await;
+    assert_eq!(seen.error, Some(ErrorCode::NoTerminal));
+}
+
+#[tokio::test]
+async fn a_hangup_reaches_a_program_without_a_terminal() {
+    let harness = start(raw_config(
+        "trap 'echo hup >&2; exit 7' HUP; echo up; while :; do sleep 0.05; done",
+    ));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let (mut offset, mut stream) = (0, Vec::new());
+    read_acking(&mut client, &mut offset, &mut stream, Some(8)).await;
+    client.send(ClientFrame::Hangup).await;
+    assert!(matches!(harness.end().await, SessionEnd::Killed));
+}
+
+#[tokio::test]
+async fn a_server_without_forwarding_refuses_streams_and_listeners() {
+    let mut config = config("sleep 30");
+    config.forwarding = ssj_server::sshd_config::Forwarding::none();
+    let harness = start(config);
+    let mut client = harness.connect().await;
+    client.start().await;
+    let target = Target::Tcp {
+        host: "127.0.0.1".to_owned(),
+        port: 1,
+    };
+    client
+        .send(ClientFrame::Stream(StreamFrame::Open { id: 0, target }))
+        .await;
+    let at = ListenAt::Tcp {
+        host: None,
+        port: 0,
+    };
+    client.send(ClientFrame::Listen { index: 0, at }).await;
+    let seen = client.read_until(|s| s.forwards.len() >= 2).await;
+    let reason = "administratively prohibited".to_owned();
+    let refused = ServerFrame::Stream(StreamFrame::Refused {
+        id: 0,
+        reason: reason.clone(),
+    });
+    assert!(seen.forwards.contains(&refused), "{:?}", seen.forwards);
+    let failed = ServerFrame::ListenFailed { index: 0, reason };
+    assert!(seen.forwards.contains(&failed), "{:?}", seen.forwards);
+}
+
+#[tokio::test]
+async fn a_remote_forward_keeps_its_port_and_opens_a_stream_for_each_connection() {
+    let harness = start(config("sleep 30"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let at = ListenAt::Tcp {
+        host: None,
+        port: 0,
+    };
+    client
+        .send(ClientFrame::Listen {
+            index: 3,
+            at: at.clone(),
+        })
+        .await;
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    let [ServerFrame::Listening { index: 3, port }] = seen.forwards[..] else {
+        panic!("{:?}", seen.forwards);
+    };
+    assert_ne!(port, 0);
+    // the client asks again on every connection, and keeps the listener.
+    let mut client = harness.connect().await;
+    client
+        .send(ClientFrame::Hello(Hello::Attach { size: size() }))
+        .await;
+    client.read_until(|s| s.welcome.is_some()).await;
+    client.send(ClientFrame::Listen { index: 3, at }).await;
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    assert_eq!(seen.forwards, [ServerFrame::Listening { index: 3, port }]);
+    let _socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    assert_eq!(
+        seen.forwards,
+        [ServerFrame::Stream(StreamFrame::Open {
+            id: 1,
+            target: Target::Forward(3)
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_start_others_refuses_a_spawn_and_goes_on() {
+    let harness = start(config("read x; echo got:$x"));
+    let mut client = harness.connect().await;
+    client.start().await;
+    let launch = ssj_proto::bootstrap::Launch {
+        program: ssj_proto::bootstrap::Program::Shell,
+        terminal: true,
+        compress: false,
+    };
+    let spawn = ClientFrame::Spawn {
+        request: 3,
+        size: WindowSize::new(24, 80).unwrap(),
+        env: Env::default(),
+        launch,
+    };
+    client.send(spawn).await;
+    let seen = client.read_until(|s| !s.forwards.is_empty()).await;
+    let reason = "this server does not start sessions for a master".to_owned();
+    assert_eq!(
+        seen.forwards,
+        [ServerFrame::SpawnFailed { request: 3, reason }]
+    );
+    client.send(ClientFrame::Input(b"x\n".to_vec())).await;
+    let seen = client.read_until(|s| contains(&s.output, "got:x")).await;
+    assert!(!seen.closed);
 }

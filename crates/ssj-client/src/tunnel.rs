@@ -2,6 +2,7 @@
 //! TLS, both through `ssh -W`, and the stdin and stdout of `ssj-server --stdio`.
 
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,13 +22,61 @@ const STDERR_KEPT: usize = 2048;
 const SHOWN: usize = 120;
 /// Time `ssh -G` gets.
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(2);
+/// Login options that stop `ssh` from making the forwards, which `ssj` makes itself. They precede
+/// the options of the user to win.
+pub const NO_FORWARDS: [&str; 2] = ["-o", "ClearAllForwardings=yes"];
 
-/// The `ssh` command for a connection that stays open: no escape character, no terminal, and no
-/// questions, since a reconnect cannot ask for a passphrase. An agent or a shared connection
-/// (`ControlMaster`) provides the authentication.
-fn ssh_base(args: &Args) -> Command {
+/// Returns login options that override `RemoteCommand` and `SessionType`, which would replace the
+/// server command.
+///
+/// They go only where `ssh -G` shows the setting, since an older `ssh` does not know them.
+pub fn login_overrides(config: &SshConfig) -> Vec<String> {
+    let mut options = Vec::new();
+    if config.remote_command.is_some() {
+        options.extend(["-o", "RemoteCommand=none"].map(str::to_owned));
+    }
+    if config.no_session || config.subsystem {
+        options.extend(["-o", "SessionType=default"].map(str::to_owned));
+    }
+    if config.control_master {
+        options.extend(NOT_A_MASTER.map(str::to_owned));
+    }
+    options
+}
+
+/// Login options of an `ssj` master, whose logins would otherwise take its socket.
+pub const NOT_A_MASTER: [&str; 4] = ["-o", "ControlMaster=no", "-o", "ControlPath=none"];
+
+/// Login options after the session ran, which bypass a shared connection whose TCP connection may
+/// have died with the network.
+pub const NO_MASTER: [&str; 2] = ["-o", "ControlPath=none"];
+
+/// Returns the user options for a login, with [`NO_MASTER`] and without `-S` for a `reconnect`.
+pub fn login_options(args: &Args, reconnect: bool) -> Vec<String> {
+    let mut options = Vec::new();
+    if !reconnect {
+        options.extend(args.ssh_options.iter().cloned());
+        return options;
+    }
+    options.extend(NO_MASTER.map(str::to_owned));
+    let mut words = args.ssh_options.iter();
+    while let Some(word) = words.next() {
+        if word == "-S" {
+            words.next();
+        } else {
+            options.push(word.clone());
+        }
+    }
+    options
+}
+
+/// Returns the `ssh` command for a lasting connection, without escape character, terminal, or
+/// prompts.
+fn ssh_base(args: &Args, reconnect: bool) -> Command {
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
+        .args(NO_FORWARDS)
+        .args(login_options(args, reconnect))
         .args(args.ssh_port_args())
         .args(["-e", "none", "-T", "-o", "BatchMode=yes"])
         .stdin(Stdio::piped())
@@ -74,11 +123,35 @@ pub struct SshConfig {
     /// The user and the port that `ssh` would use for the destination.
     pub user: Option<String>,
     pub port: Option<u16>,
-    /// `ForwardAgent yes`: `ssh` offers the agent to the host.
+    /// Whether `ForwardAgent` is not `no`.
     pub forward_agent: bool,
+    /// Agent socket that `ForwardAgent` names, or `None` for `SSH_AUTH_SOCK`.
+    pub agent_socket: Option<String>,
     /// The patterns of `SendEnv`: `ssh` sends these variables to the host, and `ssj` sends them as
     /// well. A pattern that `ssj` would not take is left out.
     pub send_env: Vec<String>,
+    /// Forwards of the command line and the config.
+    pub forwards: Vec<crate::forward::Forward>,
+    pub listen: crate::forward::ListenRules,
+    /// Whether a failed forward ends `ssj` (`ExitOnForwardFailure`).
+    pub exit_on_forward_failure: bool,
+    /// Setting that `ssj` lacks, for which the real `ssh` runs.
+    pub for_real_ssh: Option<&'static str>,
+    /// Whether `ControlMaster` is `yes` or `ask`.
+    pub control_master: bool,
+    /// Whether `Compression` is on.
+    pub compression: bool,
+    /// Expanded `ControlPath`.
+    pub control_path: Option<std::path::PathBuf>,
+    /// Whether `ForkAfterAuthentication` is on, for which the real `ssh` runs without `-f`.
+    pub fork: bool,
+    /// Whether `SessionType` is `none`.
+    pub no_session: bool,
+    /// Whether `SessionType` is `subsystem`.
+    pub subsystem: bool,
+    /// `RemoteCommand`, for a line without a command.
+    pub remote_command: Option<String>,
+    pub request_tty: crate::launch::RequestTty,
 }
 
 /// Reads the output of `ssh -G`: lines of a lowercase key and a value.
@@ -111,14 +184,72 @@ pub fn parse_ssh_config(config: &str) -> SshConfig {
                 out.user = Some(value.to_owned());
             }
             "port" if out.port.is_none() => out.port = value.parse().ok(),
-            "forwardagent" => out.forward_agent = value == "yes",
+            "forwardagent" => {
+                out.forward_agent = value != "no";
+                out.agent_socket = (value != "no" && value != "yes").then(|| value.to_owned());
+            }
             "sendenv" if ssj_proto::EnvFilter::new(vec![value.to_owned()]).is_ok() => {
                 out.send_env.push(value.to_owned());
             }
-            _ => {}
+            "localforward" | "remoteforward" | "dynamicforward" => {
+                // `ssh -G` omits the forwards under `ClearAllForwardings yes`.
+                out.forwards
+                    .extend(crate::forward::parse_forward(key, value));
+            }
+            "gatewayports" => out.listen.gateway_ports = value == "yes",
+            "streamlocalbindunlink" => out.listen.unlink = value == "yes",
+            "streamlocalbindmask" => {
+                if let Ok(mask) = u32::from_str_radix(value, 8) {
+                    out.listen.mask = mask;
+                }
+            }
+            "exitonforwardfailure" => out.exit_on_forward_failure = value == "yes",
+            "sessiontype" => {
+                (out.no_session, out.subsystem) = (value == "none", value == "subsystem")
+            }
+            "forkafterauthentication" => out.fork = value == "yes",
+            "compression" => out.compression = value == "yes",
+            // `auto` only uses an existing master.
+            "controlmaster" => out.control_master = matches!(value, "true" | "ask"),
+            "controlpath" if value != "none" => out.control_path = Some(value.into()),
+            "remotecommand" if value != "none" => out.remote_command = Some(value.to_owned()),
+            "requesttty" => {
+                out.request_tty = crate::launch::RequestTty::parse(value).unwrap_or_default();
+            }
+            _ => {
+                let setting = match (key, value) {
+                    ("forwardx11", "yes") => Some("ForwardX11"),
+                    ("tunnel", "yes" | "point-to-point" | "ethernet") => Some("Tunnel"),
+                    _ => None,
+                };
+                out.for_real_ssh = out.for_real_ssh.or(setting);
+            }
         }
     }
+    out.forwards = crate::forward::without_echoes(out.forwards);
+    // the real `ssh` makes the forwards that `ssj` lacks.
+    let other = out.forwards.iter().find_map(|forward| match forward {
+        crate::forward::Forward::Remote { target: None, .. } => Some("RemoteForward"),
+        _ => None,
+    });
+    out.for_real_ssh = out.for_real_ssh.or(other);
     out
+}
+
+/// Resolves the `ForwardAgent` socket with `$NAME` and `~/`, or `None` for an unset variable.
+pub fn named_agent_socket(
+    named: &str,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    if let Some(name) = named.strip_prefix('$') {
+        return var(name);
+    }
+    if let Some(rest) = named.strip_prefix("~/") {
+        let mut home = std::path::PathBuf::from(var("HOME")?);
+        home.push(rest);
+        return Some(home.into_os_string());
+    }
+    Some(named.into())
 }
 
 /// Whether the configuration of `ssh` goes through a jump host or a proxy command.
@@ -128,18 +259,29 @@ pub fn jump_in_config(config: &str) -> bool {
 
 /// Asks `ssh -G` about the destination, once for the whole connection. `None` if `ssh` cannot say.
 pub async fn ssh_config(args: &Args) -> Option<SshConfig> {
-    ssh_config_of(args, &args.destination, &args.ssh_port_args()).await
+    let options = [
+        &args.ssh_options[..],
+        &args.forward_options,
+        &args.ssh_port_args(),
+    ]
+    .concat();
+    ask_ssh_config(args, &args.destination, &options).await
 }
 
-/// Like [`ssh_config`] for another destination, such as a jump host, with its own port options.
+/// Returns [`ssh_config`] of a jump host, with the options that `ssh -J` passes on.
 pub async fn ssh_config_of(
     args: &Args,
     destination: &str,
     port_args: &[String],
 ) -> Option<SshConfig> {
+    let options = [&args.jump_options[..], port_args].concat();
+    ask_ssh_config(args, destination, &options).await
+}
+
+async fn ask_ssh_config(args: &Args, destination: &str, options: &[String]) -> Option<SshConfig> {
     let mut ssh = Command::new(&args.ssh_command[0]);
     ssh.args(&args.ssh_command[1..])
-        .args(port_args)
+        .args(options)
         .args(["-G", "--"])
         .arg(destination)
         .stdin(Stdio::null())
@@ -155,19 +297,48 @@ pub async fn ssh_config_of(
     }
 }
 
-/// Collects the error output of a process in the background, so that its pipe never fills up and
-/// the text is there when the process fails.
-pub(crate) struct Stderr(Arc<Mutex<Vec<u8>>>, Option<tokio::task::JoinHandle<()>>);
+/// Collector of the stderr of a process, so its pipe never fills, optionally echoed to stderr.
+pub(crate) struct Stderr(
+    Arc<Mutex<Vec<u8>>>,
+    Option<tokio::task::JoinHandle<()>>,
+    Arc<AtomicBool>,
+);
 
 impl Stderr {
     pub(crate) fn collect(child: &mut Child) -> Self {
+        Self::collect_shown(child, false)
+    }
+
+    /// Collects like [`Stderr::collect`], and echoes until [`Stderr::hide`], as for the banner.
+    pub(crate) fn collect_shown(child: &mut Child, shown: bool) -> Self {
         let kept = Arc::new(Mutex::new(Vec::new()));
+        let shown = Arc::new(AtomicBool::new(shown));
         let mut reader = None;
         if let Some(mut stderr) = child.stderr.take() {
-            let kept = kept.clone();
+            let (kept, shown) = (kept.clone(), shown.clone());
             reader = Some(tokio::spawn(async move {
                 let mut chunk = [0u8; 512];
-                while let Ok(n) = stderr.read(&mut chunk).await {
+                // whole lines, which can be sanitized.
+                let mut line = Vec::new();
+                loop {
+                    let n = match stderr.read(&mut chunk).await {
+                        Ok(0) | Err(_) => 0,
+                        Ok(n) => n,
+                    };
+                    if shown.load(Ordering::Relaxed) {
+                        line.extend_from_slice(&chunk[..n]);
+                        let end = if n == 0 {
+                            line.len()
+                        } else {
+                            line.iter()
+                                .rposition(|b| *b == b'\n')
+                                .map_or(0, |at| at + 1)
+                        };
+                        show(std::io::stderr(), &line[..end]);
+                        line.drain(..end);
+                    } else {
+                        line.clear();
+                    }
                     if n == 0 {
                         break;
                     }
@@ -177,7 +348,17 @@ impl Stderr {
                 }
             }));
         }
-        Self(kept, reader)
+        Self(kept, reader, shown)
+    }
+
+    /// Stops the echo, which would draw over the session.
+    pub(crate) fn hide(&self) {
+        self.2.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the text is echoed, so a message need not repeat it.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.2.load(Ordering::Relaxed)
     }
 
     /// What was kept, once the process has closed its error output (a moment at most).
@@ -196,6 +377,26 @@ impl Stderr {
             .trim()
             .to_owned()
     }
+}
+
+/// Writes host text to a terminal as `ssh` writes a banner, with control characters but tab and
+/// newline as `?`.
+pub(crate) fn show(mut out: impl std::io::Write, text: &[u8]) {
+    if text.is_empty() {
+        return;
+    }
+    let safe: String = String::from_utf8_lossy(text)
+        .chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let _ = out.write_all(safe.as_bytes());
+    let _ = out.flush();
 }
 
 /// What an `ssh` process shows when it fails, or the reason given.
@@ -328,12 +529,14 @@ pub fn with_held(tier: Tier, held: Held, limit: Duration) -> Tier {
     Tier::Stream { name, dial }
 }
 
-/// The stream of `ssj-server --stdio` on the `ssh` channel.
-pub fn stdio_tier(args: &Args, id: &SessionId, limit: Duration) -> Tier {
+/// Returns the tier of `ssj-server --stdio` over `ssh`, bypassing a shared connection once
+/// `linked` is set.
+pub fn stdio_tier(args: &Args, id: &SessionId, limit: Duration, linked: Arc<AtomicBool>) -> Tier {
     let (args, id) = (args.clone(), id.clone());
     let dial: Dial = Box::new(move || {
         let (args, id) = (args.clone(), id.clone());
-        Box::pin(async move { dial_stdio(&args, &id, limit).await })
+        let reconnect = linked.load(Ordering::Relaxed);
+        Box::pin(async move { dial_stdio(&args, &id, limit, reconnect).await })
     });
     Tier::Stream {
         name: "stdio",
@@ -341,12 +544,17 @@ pub fn stdio_tier(args: &Args, id: &SessionId, limit: Duration) -> Tier {
     }
 }
 
-async fn dial_stdio(args: &Args, id: &SessionId, limit: Duration) -> Result<Stream, String> {
+async fn dial_stdio(
+    args: &Args,
+    id: &SessionId,
+    limit: Duration,
+    reconnect: bool,
+) -> Result<Stream, String> {
     if args.destination.starts_with('-') {
         return Err("the destination must not start with '-'".to_owned());
     }
     let command = remote_command(args, &["--stdio".to_owned(), id.as_str().to_owned()]);
-    let mut ssh = ssh_base(args);
+    let mut ssh = ssh_base(args, reconnect);
     ssh.arg("--").arg(&args.destination).arg(command);
     let mut child = ssh
         .spawn()

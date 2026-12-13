@@ -1,8 +1,7 @@
-//! The config file `server.toml`.
+//! The config file `server.toml`, whose keys the flags override.
 //!
-//! Flags on the command line override the file ([`Config::with`]), except `accept_env`, which only
-//! the file sets: the command line is built by the client, and the client must not choose its own
-//! filter.
+//! Only the file sets `sshd_config`, since the client builds the command line and must not choose
+//! the `AcceptEnv` that filters its variables.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -11,7 +10,7 @@ use std::time::Duration;
 use ssj_config::parsed;
 use ssj_config::serde::Deserializer;
 use ssj_config::serde::de::{Error, Unexpected, Visitor};
-use ssj_net::{Compress, Congestion};
+use ssj_net::Congestion;
 use ssj_proto::EnvFilter;
 
 use crate::cli::{
@@ -47,28 +46,24 @@ pub struct Config {
     /// Bytes that may wait for a connected client (drop).
     #[config(default = 1048576, deserialize_with = live_backlog)]
     pub live_backlog: usize,
-    /// "off" or "auto": compress output when the link is the limit.
-    #[config(default = "off")]
-    pub compress: Compress,
     /// "auto", "bbr", or "cubic".
     #[config(default = "auto")]
     pub congestion: Congestion,
-    /// Absolute path of the shell, such as "/bin/zsh". Default: $SHELL.
-    #[config(deserialize_with = shell)]
-    pub shell: Option<PathBuf>,
-    /// Variables of the client that the shell gets, as patterns. Only the file sets it.
-    #[config(default = ["TERM", "LANG", "LC_*"], deserialize_with = accept_env)]
-    pub accept_env: EnvFilter,
+    /// Path of the sshd config, for AcceptEnv, Subsystem, and forwarding rules. Default:
+    /// "/etc/ssh/sshd_config".
+    #[config(deserialize_with = absolute_path)]
+    pub sshd_config: Option<PathBuf>,
 }
 
 parsed!(port_range, String => RangeInclusive<u16>, |s| parse_port_range(&s));
 parsed!(replay_capacity, usize => usize, check_replay_capacity);
 parsed!(away_after, u64 => Duration, |n| parse_away_after(&n.to_string()));
 parsed!(live_backlog, usize => usize, check_live_backlog);
-parsed!(shell, String => PathBuf, |s| {
+parsed!(absolute_path, String => PathBuf, |s| {
     if s.starts_with('/') { Ok(PathBuf::from(s)) } else { Err("must be an absolute path".to_owned()) }
 });
-parsed!(accept_env, Vec<String> => EnvFilter, |p| EnvFilter::new(p).map_err(|e| format!("{e:?}")));
+/// Client variables that a session takes when the sshd config is unreadable.
+const DEFAULT_ACCEPT_ENV: [&str; 3] = ["TERM", "LANG", "LC_*"];
 
 /// Reads a number of seconds, where `0` and `"none"` mean no limit.
 fn timeout<'de, D: Deserializer<'de>>(d: D) -> Result<Timeout, D::Error> {
@@ -113,6 +108,34 @@ impl Config {
         ssj_config::parse(text)
     }
 
+    /// Returns the client variables that a session takes: `AcceptEnv` of sshd and `TERM`, which
+    /// `ssh` sends with the terminal request.
+    pub fn accept_env(&self) -> EnvFilter {
+        let patterns = match crate::sshd_config::accept_env(&self.sshd()) {
+            Some(mut patterns) => {
+                patterns.push("TERM".to_owned());
+                patterns
+            }
+            None => DEFAULT_ACCEPT_ENV.map(str::to_owned).to_vec(),
+        };
+        EnvFilter::new(patterns).unwrap_or_else(|_| {
+            EnvFilter::new(DEFAULT_ACCEPT_ENV.map(str::to_owned).to_vec()).expect("valid")
+        })
+    }
+
+    /// Reads the sshd config as it applies to the login of this server.
+    pub fn sshd(&self) -> crate::sshd_config::SshdConfig {
+        let login = crate::sshd_config::Login::current();
+        crate::sshd_config::SshdConfig::read(self.sshd_config(), &login)
+    }
+
+    /// Returns the path of the sshd config.
+    pub fn sshd_config(&self) -> &std::path::Path {
+        self.sshd_config
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(crate::sshd_config::SSHD_CONFIG))
+    }
+
     /// Reads `$XDG_CONFIG_HOME/ssj/server.toml` if it exists.
     pub fn load() -> Result<Self, String> {
         match ssj_config::read_file("server.toml")? {
@@ -138,9 +161,7 @@ impl Config {
         self.away_after = flags.away_after.unwrap_or(self.away_after);
         self.slow_client = flags.slow_client.unwrap_or(self.slow_client);
         self.live_backlog = flags.live_backlog.unwrap_or(self.live_backlog);
-        self.compress = flags.compress.unwrap_or(self.compress);
         self.congestion = flags.congestion.unwrap_or(self.congestion);
-        self.shell = flags.shell.or(self.shell);
         self
     }
 }

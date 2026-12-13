@@ -4,8 +4,8 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use ssj_proto::bootstrap::{
-    CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, Prestart, format_pin, format_start,
-    parse_connect, sanitize,
+    CHOICE_EXIT_CODE, Connect, MAX_OUTPUT, NO_START_LINE, NO_SUBSYSTEM_EXIT_CODE, PREFIX, Prestart,
+    Program, format_pin, format_start, parse_connect, sanitize,
 };
 use ssj_proto::control::{Reply, parse_reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -115,6 +115,7 @@ fn spawn_remote(
         "running: {} -e none -T -- {} <command of {} characters>, {}",
         args.ssh_command
             .iter()
+            .chain(&args.ssh_options)
             .cloned()
             .chain(args.ssh_port_args())
             .collect::<Vec<_>>()
@@ -129,6 +130,8 @@ fn spawn_remote(
     // `-e none`: no escape character, so that a byte of the upload cannot end the command.
     // `-T`: no terminal, so that the output is not altered. `--`: no option injection.
     ssh.args(&args.ssh_command[1..])
+        .args(crate::tunnel::NO_FORWARDS)
+        .args(&args.ssh_options)
         .args(args.ssh_port_args())
         .args(["-e", "none", "-T", "--"])
         .arg(&args.destination)
@@ -231,6 +234,8 @@ pub enum StartError {
     Missing,
     /// Several sessions have no client and the caller asked to choose among them.
     Choose(Vec<ssj_proto::control::SessionInfo>),
+    /// The server lacks the subsystem, or the login ran something else, so sshd may know it.
+    NoSubsystem,
     Failed(String),
 }
 
@@ -238,6 +243,9 @@ pub enum StartError {
 fn interpret(remote: Remote) -> Result<Connect, StartError> {
     if remote.server_missing() {
         return Err(StartError::Missing);
+    }
+    if remote.status.code() == Some(i32::from(NO_SUBSYSTEM_EXIT_CODE)) {
+        return Err(StartError::NoSubsystem);
     }
     if remote.status.code() == Some(i32::from(CHOICE_EXIT_CODE)) {
         let sessions: Vec<_> = remote
@@ -255,11 +263,18 @@ fn interpret(remote: Remote) -> Result<Connect, StartError> {
     }
     match parse_connect(&remote.stdout) {
         Ok(Some(connect)) if remote.status.success() => Ok(connect),
-        _ => Err(StartError::Failed(format!(
-            "could not start the server ({}): {}",
-            remote.status,
-            remote.error_text()
-        ))),
+        _ => {
+            let text = remote.error_text();
+            let reason = if text.is_empty() {
+                String::new()
+            } else {
+                format!(": {text}")
+            };
+            Err(StartError::Failed(format!(
+                "could not start the server ({}){reason}",
+                remote.status
+            )))
+        }
     }
 }
 
@@ -308,7 +323,8 @@ pub async fn start_server(
     };
     let mut stdin = child.stdin.take().expect("piped");
     let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = Stderr::collect(&mut child);
+    // the first login shows the banner and warnings, as `ssh` does.
+    let mut stderr = Stderr::collect_shown(&mut child, !args.quiet);
 
     let read = timeout(BOOTSTRAP_TIMEOUT, async {
         // the remote side may stop reading early, which shows up in its error output.
@@ -337,6 +353,12 @@ pub async fn start_server(
                 "the server answered after {:?}: keeping the ssh open for a stream",
                 began.elapsed()
             );
+            // the banner is in the pipe already, so the reader gets a turn before it is hidden.
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            stderr.hide();
+            show_before_connect(&out);
             let after = out.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
             let held = Held::new(child, stdin, stdout, out[after..].to_vec(), stderr);
             Ok((connect, Some(held)))
@@ -359,17 +381,45 @@ pub async fn start_server(
                 }
             };
             vlog!(2, "ssh ended after {:?}: {status:?}", began.elapsed());
-            interpret(Remote {
+            let shown = stderr.is_shown();
+            let kept = stderr.finished().await;
+            let subsystem =
+                prestart.is_some_and(|p| matches!(p.launch.program, Program::Subsystem(_)));
+            match interpret(Remote {
                 stdout: rest,
-                stderr: stderr.finished().await,
+                // not repeating what was shown.
+                stderr: if shown { Vec::new() } else { kept },
                 status,
-            })
-            .map(|connect| (connect, None))
+            }) {
+                Ok(connect) => Ok((connect, None)),
+                // any status but the 255 of `ssh` means the login worked, but a forced command
+                // such as `ForceCommand internal-sftp` ran, so sshd knows the subsystem.
+                Err(StartError::Failed(message)) if subsystem && status.code() != Some(255) => {
+                    vlog!(1, "the login did not start the server ({message})");
+                    Err(StartError::NoSubsystem)
+                }
+                Err(error) => Err(error),
+            }
         }
         Err(_) => Err(StartError::Failed(
             "the command on the host timed out".to_owned(),
         )),
     }
+}
+
+/// Writes the output before the connect line to stdout, as `ssh` shows it, with control
+/// characters as `?`.
+fn show_before_connect(out: &[u8]) {
+    let start = if out.starts_with(PREFIX.as_bytes()) {
+        0
+    } else {
+        let marker = [b"\n", PREFIX.as_bytes()].concat();
+        match out.windows(marker.len()).position(|w| w == marker) {
+            Some(at) => at + 1,
+            None => return,
+        }
+    };
+    crate::tunnel::show(std::io::stdout().lock(), &out[..start]);
 }
 
 #[cfg(test)]

@@ -121,7 +121,10 @@ jobs:
             name="ssj-${version}-${target}"
             mkdir -p "pack/$name"
             cp "dist/ssj-${target}" "pack/$name/ssj"
-            cp assets/ssj.1 "pack/$name/"
+            # the name picks the command line: ssjs has the commands for the sessions
+            ln -s ssj "pack/$name/ssjs"
+            ln -s ssj "pack/$name/ssj-sessions"
+            cp assets/ssj.1 assets/ssjs.1 "pack/$name/"
             cp -r assets/completions "pack/$name/"
             cp README.md LICENSE "pack/$name/"
             tar -C pack -czf "out/${name}.tar.gz" "$name"

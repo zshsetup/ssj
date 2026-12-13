@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use ssj_net::{Compress, Congestion};
+use ssj_net::Congestion;
 use ssj_proto::{SessionId, SessionName, is_selector};
 
 use crate::session::SlowClient;
@@ -63,6 +63,10 @@ pub struct Args {
     pub choose: bool,
     /// Arguments of the shell. The default is `-l`.
     pub shell_args: Vec<OsString>,
+    /// Whether a new session runs without a terminal, on pipes.
+    pub raw: bool,
+    /// Whether a new session runs no command (`-N`).
+    pub no_command: bool,
     /// Whether UDP (QUIC) is offered.
     pub udp: bool,
     /// Whether the process that `ssh` runs ends after the connect line, and not waits there for a
@@ -102,14 +106,11 @@ pub struct Settings {
     /// Bytes that may wait for a connected client
     #[arg(long, value_name = "BYTES", value_parser = parse_live_backlog)]
     pub live_backlog: Option<usize>,
-    /// Compress output when the link is the limit
-    #[arg(long, value_name = "WHEN")]
-    pub compress: Option<Compress>,
     /// How fast to send
     #[arg(long, value_name = "WAY")]
     pub congestion: Option<Congestion>,
-    /// Absolute path of the shell
-    #[arg(long, value_name = "PATH")]
+    /// Shell in place of the login shell, for tests
+    #[arg(long, value_name = "PATH", hide = true)]
     pub shell: Option<PathBuf>,
 }
 
@@ -173,6 +174,12 @@ struct Options {
     /// Argument of the shell (repeatable)
     #[arg(long, value_name = "ARG", allow_hyphen_values = true)]
     shell_arg: Vec<OsString>,
+    /// Run a new session on pipes, without a terminal
+    #[arg(long, conflicts_with_all = ["name", "reuse"])]
+    raw: bool,
+    /// Run no command in a new session, only forwards
+    #[arg(long, requires = "raw", conflicts_with = "shell_arg")]
+    no_command: bool,
     #[arg(long, hide = true)]
     daemon_child: bool,
     #[arg(long, hide = true, value_parser = parse_session_id)]
@@ -237,6 +244,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         reuse: options.reuse,
         choose: options.choose,
         shell_args: options.shell_arg,
+        raw: options.raw,
+        no_command: options.no_command,
         udp: !options.no_udp,
         no_hold: options.no_hold,
         daemon_child: options.daemon_child,

@@ -2,6 +2,7 @@ mod common;
 
 use common::{client_frames, server_frames};
 use ssj_proto::frame::{MAX_DATA_LEN, MAX_FRAME_LEN};
+use ssj_proto::stream::{ListenAt, MAX_HOST_LEN, MAX_LISTENERS, MAX_TEXT_LEN, StreamFrame, Target};
 use ssj_proto::{ClientFrame, DecodeError, ServerFrame, decode_client, decode_server};
 
 /// Feeds `stream` in chunks of `step` bytes, like a socket would, and collects all frames.
@@ -147,7 +148,7 @@ fn malformed_server_frames_are_rejected() {
         ("welcome too short", &[1, 3]),
         ("empty output", &[0, 0]),
         ("unknown exit kind", &[3, 2, 0]),
-        ("unknown error code", &[4, 6]),
+        ("unknown error code", &[4, 7]),
         ("unknown error code, high", &[4, 200]),
         ("empty gap", &[6, 0]),
     ];
@@ -171,7 +172,63 @@ fn encoding_bad_data_leaves_the_buffer_unchanged() {
         assert!(frame.encode(&mut out).is_err());
         assert_eq!(out, b"keep");
     }
-    for frame in [ServerFrame::Output(vec![]), ServerFrame::Gap(0)] {
+    let target = |host: &str| Target::Tcp {
+        host: host.to_owned(),
+        port: 1,
+    };
+    for frame in [
+        StreamFrame::Data {
+            id: 0,
+            offset: 0,
+            data: vec![],
+        },
+        StreamFrame::Open {
+            id: 0,
+            target: target(""),
+        },
+        StreamFrame::Open {
+            id: 0,
+            target: target(&"h".repeat(MAX_HOST_LEN + 1)),
+        },
+        StreamFrame::Open {
+            id: 0,
+            target: Target::Unix(String::new()),
+        },
+        StreamFrame::Refused {
+            id: 0,
+            reason: "r".repeat(MAX_TEXT_LEN + 1),
+        },
+    ] {
+        let mut out = b"keep".to_vec();
+        assert!(ClientFrame::Stream(frame).encode(&mut out).is_err());
+        assert_eq!(out, b"keep");
+    }
+    for at in [
+        ListenAt::Unix(String::new()),
+        ListenAt::Tcp {
+            host: Some("h".repeat(MAX_HOST_LEN + 1)),
+            port: 1,
+        },
+    ] {
+        let mut out = b"keep".to_vec();
+        assert!(
+            ClientFrame::Listen { index: 0, at }
+                .encode(&mut out)
+                .is_err()
+        );
+        assert_eq!(out, b"keep");
+    }
+    let unix = ListenAt::Unix("/s".to_owned());
+    let too_far = ClientFrame::Listen {
+        index: MAX_LISTENERS,
+        at: unix,
+    };
+    assert!(too_far.encode(&mut Vec::new()).is_err());
+    let failed = ServerFrame::ListenFailed {
+        index: 0,
+        reason: "r".repeat(MAX_TEXT_LEN + 1),
+    };
+    for frame in [ServerFrame::Output(vec![]), ServerFrame::Gap(0), failed] {
         let mut out = b"keep".to_vec();
         assert!(frame.encode(&mut out).is_err());
         assert_eq!(out, b"keep");

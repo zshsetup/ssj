@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use ssj_proto::frame::MAX_DATA_LEN;
+use ssj_proto::stream::{ListenAt, StreamFrame, Target};
 use ssj_proto::{ClientFrame, Env, ErrorCode, ExitStatus, Hello, ServerFrame, Welcome, WindowSize};
 
 pub fn size() -> WindowSize {
@@ -47,6 +48,47 @@ pub fn client_frames() -> Vec<ClientFrame> {
         ClientFrame::Agent(7, b"\0\0\0\x01\x0b".to_vec()),
         ClientFrame::Agent(u32::MAX, vec![1; MAX_DATA_LEN]),
         ClientFrame::AgentClose(7),
+        ClientFrame::InputEnd(1 << 33),
+        ClientFrame::Stream(StreamFrame::Open {
+            id: 0,
+            target: Target::Tcp {
+                host: "db.internal".to_owned(),
+                port: 5432,
+            },
+        }),
+        ClientFrame::Stream(StreamFrame::Open {
+            id: 2,
+            target: Target::Unix("/run/app.sock".to_owned()),
+        }),
+        ClientFrame::Stream(StreamFrame::Data {
+            id: 0,
+            offset: 1 << 35,
+            data: vec![4; MAX_DATA_LEN],
+        }),
+        ClientFrame::Stream(StreamFrame::End { id: 0, at: 1 << 35 }),
+        ClientFrame::Stream(StreamFrame::Opened(1)),
+        ClientFrame::Listen {
+            index: 0,
+            at: ListenAt::Tcp {
+                host: None,
+                port: 8080,
+            },
+        },
+        ClientFrame::Listen {
+            index: 63,
+            at: ListenAt::Unix("/tmp/app.sock".to_owned()),
+        },
+        ClientFrame::Unlisten { index: 63 },
+        ClientFrame::Spawn {
+            request: 1,
+            size: WindowSize::new(24, 80).unwrap(),
+            env: Env::new(vec![("TERM".to_owned(), "xterm".to_owned())]).unwrap(),
+            launch: ssj_proto::bootstrap::Launch {
+                program: ssj_proto::bootstrap::Program::Command("cat data".to_owned()),
+                terminal: false,
+                compress: true,
+            },
+        },
     ]
 }
 
@@ -69,5 +111,37 @@ pub fn server_frames() -> Vec<ServerFrame> {
         ServerFrame::Agent(7, b"\0\0\0\x05\x0c\0\0\0\0".to_vec()),
         ServerFrame::AgentClose(u32::MAX),
         ServerFrame::Detached,
+        ServerFrame::Error(ErrorCode::NoTerminal),
+        ServerFrame::Stream(StreamFrame::Open {
+            id: 1,
+            target: Target::Forward(3),
+        }),
+        ServerFrame::Stream(StreamFrame::Opened(0)),
+        ServerFrame::Stream(StreamFrame::Refused {
+            id: 2,
+            reason: "connection refused".to_owned(),
+        }),
+        ServerFrame::Stream(StreamFrame::Ack {
+            id: 0,
+            received: 300_000,
+            end: true,
+        }),
+        ServerFrame::Stream(StreamFrame::Close(u32::MAX)),
+        ServerFrame::Listening {
+            index: 0,
+            port: 40123,
+        },
+        ServerFrame::ListenFailed {
+            index: 1,
+            reason: "address in use".to_owned(),
+        },
+        ServerFrame::Spawned {
+            request: 1,
+            connect: "SSJ CONNECT p4 0123456789ab 60001 aa".to_owned(),
+        },
+        ServerFrame::SpawnFailed {
+            request: 2,
+            reason: "too many sessions".to_owned(),
+        },
     ]
 }

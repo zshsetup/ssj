@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::env::Env;
+use crate::stream::{ListenAt, MAX_LISTENERS, MAX_TEXT_LEN, StreamFrame};
 use crate::types::WindowSize;
 
 /// Largest value of the length field.
@@ -47,6 +48,8 @@ pub enum ErrorCode {
     Internal,
     /// The client sent a frame at a wrong time or with a wrong value.
     Violation,
+    /// `Attach` reached a session without a terminal, which only its own client resumes.
+    NoTerminal,
 }
 
 /// How the shell ended.
@@ -111,6 +114,27 @@ pub enum ClientFrame {
     Agent(u32, #[serde(with = "serde_bytes")] Vec<u8>),
     /// The agent closed channel `id`, or the client refused it.
     AgentClose(u32),
+    /// Input of a session without a terminal ends after this many bytes. Sent on every connection.
+    InputEnd(u64),
+    /// Frame of a forwarded connection.
+    Stream(StreamFrame),
+    /// Asks the server to listen for remote forward `index` (`-R`). Sent again on every
+    /// connection.
+    Listen {
+        index: u32,
+        at: ListenAt,
+    },
+    /// Asks the server to close the listener of remote forward `index` (`-O cancel`).
+    Unlisten {
+        index: u32,
+    },
+    /// Asks the server to start a sibling session for a client of the master (`ssh -S`).
+    Spawn {
+        request: u32,
+        size: WindowSize,
+        env: Env,
+        launch: crate::bootstrap::Launch,
+    },
 }
 
 /// Frame that the server sends.
@@ -129,8 +153,7 @@ pub enum ServerFrame {
     /// them (see `slow_client`). The stream goes on after them, and the client adds the number
     /// to its output offset.
     Gap(u64),
-    /// Someone detached this client from the host (`ssj detach`): the client leaves and the
-    /// session keeps running, as after the detach key.
+    /// `ssjs detach` detached this client. The session keeps running.
     Detached,
     /// Output that is compressed (see [`crate::compress`]). It holds the same as an `Output`
     /// frame and counts for the output offset by its uncompressed length.
@@ -141,6 +164,28 @@ pub enum ServerFrame {
     Agent(u32, #[serde(with = "serde_bytes")] Vec<u8>),
     /// The program closed channel `id`.
     AgentClose(u32),
+    /// Frame of a forwarded connection.
+    Stream(StreamFrame),
+    /// The server listens for remote forward `index` on `port` (0 for a socket).
+    Listening {
+        index: u32,
+        port: u16,
+    },
+    /// The server cannot listen for remote forward `index`.
+    ListenFailed {
+        index: u32,
+        reason: String,
+    },
+    /// The sibling session of `request` runs, and `connect` is its `SSJ CONNECT` line.
+    Spawned {
+        request: u32,
+        connect: String,
+    },
+    /// The sibling session of `request` did not start.
+    SpawnFailed {
+        request: u32,
+        reason: String,
+    },
 }
 
 /// The index of [`ServerFrame::Output`], which is also the first byte of its body.
@@ -160,6 +205,10 @@ impl Frame for ClientFrame {
     fn valid(&self) -> bool {
         match self {
             Self::Input(data) | Self::Compressed(data) | Self::Agent(_, data) => chunk(data),
+            Self::Stream(frame) => frame.valid(),
+            Self::Listen { index, at } => *index < MAX_LISTENERS && at.valid(),
+            Self::Unlisten { index } => *index < MAX_LISTENERS,
+            Self::Spawn { launch, .. } => launch.valid(),
             _ => true,
         }
     }
@@ -171,6 +220,11 @@ impl Frame for ServerFrame {
             Self::Output(data) | Self::Compressed(data) | Self::Agent(_, data) => chunk(data),
             // a gap of nothing would be a frame that does nothing.
             Self::Gap(skipped) => *skipped > 0,
+            Self::Stream(frame) => frame.valid(),
+            Self::ListenFailed { reason, .. } => reason.len() <= MAX_TEXT_LEN,
+            Self::Spawned { connect: text, .. } | Self::SpawnFailed { reason: text, .. } => {
+                text.len() <= MAX_TEXT_LEN
+            }
             _ => true,
         }
     }

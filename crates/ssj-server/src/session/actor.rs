@@ -1,21 +1,26 @@
 //! The task that owns all state of a session: each turn it works out what to wait for, waits for
 //! the first event, and hands it to the method for its kind.
 
+use std::collections::{HashMap, VecDeque};
 use std::future::pending;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ssj_net::channels::{Channels, Piece};
+use ssj_net::streams::{Hub, Socket, SocketEvent};
 use ssj_proto::compress::Compressor;
 use ssj_proto::frame::MAX_DATA_LEN;
 use ssj_proto::resume::{Action, ServerView, negotiate};
+use ssj_proto::stream::{ListenAt, Side, StreamFrame, StreamId, Target};
 use ssj_proto::{Env, ErrorCode, Hello, ReplayBuffer, ServerFrame, Welcome, WindowSize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::connection::start_connection;
@@ -44,6 +49,12 @@ const COMPRESS_MIN_CHUNK: usize = 1024;
 const ACK_DELAY: Duration = Duration::from_secs(1);
 /// Input that is acknowledged at once.
 const ACK_BYTES: u64 = 4096;
+
+/// Maximum number of agent connections waiting for a client.
+const AGENT_WAITING_MAX: usize = 16;
+
+/// Socket to the target of a stream, or why it was not reached.
+type Connected = Result<Box<dyn Socket>, String>;
 
 /// Container for the state of a running session.
 pub(super) struct Actor<B: Backend> {
@@ -79,9 +90,30 @@ pub(super) struct Actor<B: Backend> {
     compressor: Compressor,
     /// The socket of the forwarded agent, once the client has asked for it.
     agent_listener: Option<(UnixListener, SocketFile)>,
+    /// Agent connections waiting for a client, oldest first, with their arrival time.
+    agent_waiting: Vec<(UnixStream, Instant)>,
     next_channel: u32,
+    /// Forwarded streams, which outlive the client connections.
+    hub: Hub,
+    /// Whether streams send next when output and streams both have frames.
+    stream_turn: bool,
+    /// Sender for finished stream connects.
+    connects: mpsc::UnboundedSender<(StreamId, Connected)>,
+    connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
+    /// Listeners of remote forwards by index, which live with the session.
+    listeners: HashMap<u32, Listener>,
+    /// Sender for accepted connections, with the index of their forward.
+    forwarded: mpsc::Sender<(u32, Box<dyn Socket>)>,
+    forwarded_rx: mpsc::Receiver<(u32, Box<dyn Socket>)>,
+    /// Sender for the answers of sibling session starts.
+    spawned: mpsc::UnboundedSender<ServerFrame>,
+    spawned_rx: mpsc::UnboundedReceiver<ServerFrame>,
+    /// Answers to `Listen` waiting to be sent.
+    listen_answers: VecDeque<ServerFrame>,
     /// Whether a client ever completed its handshake.
     ever_connected: bool,
+    /// End offset of the input of a program on pipes, once the client sent it.
+    input_end: Option<u64>,
 }
 
 /// The chunk of input that is being written to the shell.
@@ -125,6 +157,8 @@ struct Turn {
     deadline: Option<Instant>,
     /// When a finished session stops waiting for the client to confirm the exit status.
     grace_deadline: Option<Instant>,
+    /// Deadline of the oldest waiting agent connection.
+    agent_deadline: Option<Instant>,
 }
 
 enum Event {
@@ -141,6 +175,11 @@ enum Event {
     AckTimer,
     Command(Option<SessionCommand>),
     AgentConnected(io::Result<UnixStream>),
+    AgentWaitOver,
+    StreamSocket(StreamId, SocketEvent),
+    StreamConnected(StreamId, Connected),
+    Forwarded(u32, Box<dyn Socket>),
+    Spawned(ServerFrame),
 }
 
 impl<B: Backend> Actor<B> {
@@ -156,6 +195,9 @@ impl<B: Backend> Actor<B> {
             commands,
         } = session;
         let (control_tx, control_rx) = mpsc::channel(64);
+        let (connects, connects_rx) = mpsc::unbounded_channel();
+        let (forwarded, forwarded_rx) = mpsc::channel(FORWARDED_QUEUE);
+        let (spawned, spawned_rx) = mpsc::unbounded_channel();
         let mut actor = Self {
             backend,
             output: ReplayBuffer::new(config.replay_capacity),
@@ -180,8 +222,20 @@ impl<B: Backend> Actor<B> {
             buf: vec![0u8; READ_CHUNK],
             compressor: Compressor::new(),
             agent_listener: None,
+            agent_waiting: Vec::new(),
             next_channel: 0,
+            hub: Hub::new(Side::Server),
+            stream_turn: false,
+            connects,
+            connects_rx,
+            listeners: HashMap::new(),
+            forwarded,
+            forwarded_rx,
+            spawned,
+            spawned_rx,
+            listen_answers: VecDeque::new(),
             ever_connected: false,
+            input_end: None,
         };
         if let Some(start) = actor.config.prestart.clone() {
             actor
@@ -210,12 +264,12 @@ impl<B: Backend> Actor<B> {
     /// Works out what this turn waits for, after skipping the output that nobody waits for.
     fn turn(&mut self) -> Turn {
         let config = &self.config;
+        // output on pipes is data that must not be lost, so the program waits as with `ssh`.
+        let drops = config.slow_client == SlowClient::Drop && !config.raw;
         // backpressure holds only while somebody is there to acknowledge the output. With nobody
         // there (no connection, or one that stays silent while the buffer is full) the job must
         // go on, so the oldest output is forgotten, as a `tmux` session does.
-        if config.slow_client == SlowClient::Drop
-            && let Some(a) = self.active.as_mut().filter(|a| a.hello_done)
-        {
+        if drops && let Some(a) = self.active.as_mut().filter(|a| a.hello_done) {
             a.gap += skip_ahead(
                 &mut a.output_sent,
                 a.replay_end,
@@ -231,11 +285,12 @@ impl<B: Backend> Actor<B> {
         }
         // with `Drop` the job never waits, so it always counts as away: the oldest output is
         // forgotten instead.
-        let away = config.slow_client == SlowClient::Drop
-            || active.is_none()
-            || self
-                .full_since
-                .is_some_and(|t| t.elapsed() >= config.away_after);
+        let away = !config.raw
+            && (drops
+                || active.is_none()
+                || self
+                    .full_since
+                    .is_some_and(|t| t.elapsed() >= config.away_after));
         // a shell that was started for a client that has yet to come waits when the buffer is
         // full: the first `Start` joins it only if nothing was forgotten
         let away = away && !(self.config.prestart.is_some() && !self.ever_connected);
@@ -250,6 +305,8 @@ impl<B: Backend> Actor<B> {
         };
         let data_pending = active.is_some_and(|a| {
             a.pong_due
+                || !self.listen_answers.is_empty()
+                || self.hub.has_frames()
                 || a.gap > 0
                 || (a.output_sent < self.output.end() && room_to_send(a, &self.output, config))
                 || exit_due
@@ -283,6 +340,10 @@ impl<B: Backend> Actor<B> {
                 .exit_lost
                 .filter(|_| self.active.is_none())
                 .map(|since| since + config.exit_grace),
+            agent_deadline: self
+                .agent_waiting
+                .first()
+                .map(|(_, since)| *since + self.config.agent_wait),
         }
     }
 
@@ -340,7 +401,12 @@ impl<B: Backend> Actor<B> {
             () = wait_until(turn.grace_deadline) => Event::ExitGrace,
             () = wait_until(turn.away_deadline) => Event::AwayTimer,
             () = wait_until(turn.ack_deadline) => Event::AckTimer,
+            () = wait_until(turn.agent_deadline) => Event::AgentWaitOver,
             stream = async { match agent { Some((l, _)) => l.accept().await.map(|(s, _)| s), None => pending().await } } => Event::AgentConnected(stream),
+            (id, event) = self.hub.event() => Event::StreamSocket(id, event),
+            Some((id, socket)) = self.connects_rx.recv() => Event::StreamConnected(id, socket),
+            Some((index, socket)) = self.forwarded_rx.recv() => Event::Forwarded(index, socket),
+            Some(answer) = self.spawned_rx.recv() => Event::Spawned(answer),
         }
     }
 
@@ -366,6 +432,21 @@ impl<B: Backend> Actor<B> {
             Event::Control(None) => unreachable!("the actor holds a sender"),
             Event::Control(Some(tagged)) => return self.on_control(tagged).await,
             Event::AgentConnected(stream) => self.on_agent_connected(stream).await,
+            Event::StreamSocket(id, event) => self.hub.apply(id, event),
+            Event::StreamConnected(id, Ok(socket)) => self.hub.connected(id, socket),
+            Event::StreamConnected(id, Err(reason)) => self.hub.refuse(id, &reason),
+            Event::Forwarded(index, socket) => {
+                // with too many streams the connection is closed.
+                let _ = self.hub.open(Target::Forward(index), socket);
+            }
+            // sent with the listener answers when a client is connected.
+            Event::Spawned(answer) => self.listen_answers.push_back(answer),
+            Event::AgentWaitOver => {
+                // the program sees a closed socket.
+                let now = Instant::now();
+                self.agent_waiting
+                    .retain(|(_, since)| *since + self.config.agent_wait > now);
+            }
             Event::Input(None) => {}
             Event::Input(Some(data)) => {
                 self.pending_input = PendingInput {
@@ -460,6 +541,16 @@ impl<B: Backend> Actor<B> {
                     self.violation(ErrorCode::Violation);
                 }
             }
+            Control::Stream(frame) => self.on_stream_frame(frame),
+            Control::Listen(index, at) => {
+                let answer = self.listen(index, &at);
+                self.listen_answers.push_back(answer);
+            }
+            // dropping the listener closes it and removes its socket file.
+            Control::Unlisten(index) => {
+                self.listeners.remove(&index);
+            }
+            Control::Spawn(request, prestart) => self.spawn_sibling(request, prestart),
             Control::Close => return self.on_gone(true),
             Control::Lost => return self.on_gone(false),
             Control::Ping => {
@@ -472,6 +563,9 @@ impl<B: Backend> Actor<B> {
                     && self.agent_listener.is_some()
                 {
                     a.agent = Some(Channels::new());
+                    for (stream, _) in std::mem::take(&mut self.agent_waiting) {
+                        self.serve_agent(stream);
+                    }
                 }
             }
             Control::Agent(id, data) => {
@@ -496,9 +590,28 @@ impl<B: Backend> Actor<B> {
                 self.active = None;
                 self.detached();
             }
+            Control::InputEnd(offset) => {
+                // the end cannot lie before received input, nor change.
+                if offset < self.input_received || self.input_end.is_some_and(|end| end != offset) {
+                    self.violation(ErrorCode::Violation);
+                } else {
+                    self.input_end = Some(offset);
+                    self.close_input_at_end();
+                }
+            }
             Control::Violation(code) => self.violation(code),
         }
         None
+    }
+
+    /// Closes the input of the program once it took all input up to the announced end.
+    fn close_input_at_end(&mut self) {
+        if self.input_end == Some(self.input_received)
+            && self.pending_input.done()
+            && let Some(s) = self.shell.as_mut()
+        {
+            s.writer.close_input();
+        }
     }
 
     /// Answers the hello of the client, and starts, resizes, or redraws the shell for it.
@@ -510,6 +623,8 @@ impl<B: Backend> Actor<B> {
             && self.input_received == 0
             && self.output.start() == 0;
         let negotiated = match hello {
+            // another client could not resume a record stream in the middle.
+            Hello::Attach { .. } if self.config.raw => Err(ErrorCode::NoTerminal),
             Hello::Start { size, .. } if joins => Ok((
                 Welcome {
                     input_offset: 0,
@@ -548,6 +663,9 @@ impl<B: Backend> Actor<B> {
             .as_mut()
             .expect("the hello came on the active connection");
         a.hello_done = true;
+        // the streams resend what the last connection may have lost.
+        self.hub.reconnect();
+        self.listen_answers.clear();
         a.output_sent = welcome.output_offset;
         a.replay_end = self.output.end();
         a.input_acked = welcome.input_offset;
@@ -589,7 +707,8 @@ impl<B: Backend> Actor<B> {
             spawn_shell(&self.backend, &self.config, size, env, socket).await?;
         self.shell = Some(running);
         // it comes before the output of the shell, which is not read yet.
-        self.output.push_evicting(&dropped_notice(&dropped));
+        self.output
+            .push_evicting(&dropped_notice(&dropped, self.config.raw));
         Ok(())
     }
 
@@ -628,7 +747,16 @@ impl<B: Backend> Actor<B> {
             sleep(Duration::from_millis(100)).await;
             return;
         };
-        // without a client that serves the agent, the program sees a closed socket.
+        let served = self.active.as_ref().is_some_and(|a| a.agent.is_some());
+        if served {
+            self.serve_agent(stream);
+        } else if self.agent_waiting.len() < AGENT_WAITING_MAX {
+            self.agent_waiting.push((stream, Instant::now()));
+        }
+    }
+
+    /// Opens an agent channel to the client for a connection to the agent socket.
+    fn serve_agent(&mut self, stream: UnixStream) {
         if let Some(a) = self.active.as_mut()
             && let Some(channels) = a.agent.as_mut()
         {
@@ -658,6 +786,7 @@ impl<B: Backend> Actor<B> {
                 self.ack_since.get_or_insert_with(Instant::now);
                 if self.pending_input.done() {
                     self.pending_input.release();
+                    self.close_input_at_end();
                 }
             }
         }
@@ -715,7 +844,18 @@ impl<B: Backend> Actor<B> {
             ServerFrame::InputAck(self.input_received)
         } else if a.gap > 0 {
             ServerFrame::Gap(std::mem::take(&mut a.gap))
+        } else if let Some(answer) = self.listen_answers.pop_front() {
+            answer
+        } else if self.hub.has_frames()
+            && (self.stream_turn
+                || !(a.output_sent < self.output.end()
+                    && room_to_send(a, &self.output, &self.config)))
+        {
+            // output and streams take turns, so neither starves.
+            self.stream_turn = false;
+            ServerFrame::Stream(self.hub.next_frame()?)
         } else if a.output_sent < self.output.end() && room_to_send(a, &self.output, &self.config) {
+            self.stream_turn = true;
             let chunk = self
                 .output
                 .read_from(a.output_sent, MAX_DATA_LEN)
@@ -744,6 +884,95 @@ impl<B: Backend> Actor<B> {
             ServerFrame::Exit(wire_exit(s.status.expect("ready implies a status")))
         };
         Some(frame)
+    }
+
+    /// Passes a stream frame to the hub, and connects the streams that the client opens.
+    fn on_stream_frame(&mut self, frame: StreamFrame) {
+        // the server does not retry refused remote forward streams.
+        let opens = match self.hub.handle(frame) {
+            Ok(handled) => handled.opens,
+            Err(_) => return self.violation(ErrorCode::Violation),
+        };
+        for (id, target) in opens {
+            // as sshd would allow it.
+            if let Err(reason) = self.config.forwarding.may_open(&target) {
+                self.hub.refuse(id, reason);
+                continue;
+            }
+            let connects = self.connects.clone();
+            tokio::spawn(async move {
+                let _ = connects.send((id, ssj_net::sockets::connect(&target).await));
+            });
+        }
+    }
+
+    /// Starts a sibling session on a thread, since the start waits for the new process. The
+    /// answer comes as an event.
+    fn spawn_sibling(&mut self, request: u32, prestart: ssj_proto::bootstrap::Prestart) {
+        let Some(siblings) = self.config.siblings.clone() else {
+            let reason = "this server does not start sessions for a master".to_owned();
+            self.listen_answers
+                .push_back(ServerFrame::SpawnFailed { request, reason });
+            return;
+        };
+        let spawned = self.spawned.clone();
+        tokio::task::spawn_blocking(move || {
+            let answer = match (siblings.0)(prestart) {
+                Ok(connect) => ServerFrame::Spawned { request, connect },
+                Err(reason) => ServerFrame::SpawnFailed { request, reason },
+            };
+            let _ = spawned.send(answer);
+        });
+    }
+
+    /// Listens for remote forward `index` unless it does already, and returns the answer.
+    ///
+    /// TCP forwards bind loopback only, as sshd does with `GatewayPorts no`.
+    fn listen(&mut self, index: u32, at: &ListenAt) -> ServerFrame {
+        let failed = |reason: String| ServerFrame::ListenFailed { index, reason };
+        if let Err(reason) = self.config.forwarding.may_listen(at) {
+            return failed(reason.to_owned());
+        }
+        if let Some(listener) = self.listeners.get(&index) {
+            return ServerFrame::Listening {
+                index,
+                port: listener.port,
+            };
+        }
+        let forwarded = self.forwarded.clone();
+        let listener = match at {
+            ListenAt::Tcp { port, .. } => {
+                ssj_net::sockets::listen_tcp(None, *port, false).map(|listeners| {
+                    let port = listeners
+                        .first()
+                        .and_then(|l| l.local_addr().ok())
+                        .map_or(*port, |a| a.port());
+                    let tasks = listeners
+                        .into_iter()
+                        .map(|l| tokio::spawn(accept_tcp(l, index, forwarded.clone())))
+                        .collect();
+                    Listener {
+                        port,
+                        tasks,
+                        path: None,
+                    }
+                })
+            }
+            ListenAt::Unix(path) => ssj_net::sockets::listen_unix(Path::new(path), false, 0o177)
+                .map(|l| Listener {
+                    port: 0,
+                    tasks: vec![tokio::spawn(accept_unix(l, index, forwarded))],
+                    path: Some(PathBuf::from(path)),
+                }),
+        };
+        match listener {
+            Ok(listener) => {
+                let port = listener.port;
+                self.listeners.insert(index, listener);
+                ServerFrame::Listening { index, port }
+            }
+            Err(err) => failed(err.to_string()),
+        }
     }
 
     /// Ends the connection, reports it if the client had completed its handshake, and starts the
@@ -848,4 +1077,54 @@ fn tell_channel_closed(out: &mpsc::Sender<ServerFrame>, id: u32) {
     tokio::spawn(async move {
         let _ = out.send(ServerFrame::AgentClose(id)).await;
     });
+}
+
+/// Container for the listener of a remote forward.
+struct Listener {
+    port: u16,
+    tasks: Vec<JoinHandle<()>>,
+    path: Option<PathBuf>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Capacity of the queue of accepted forward connections, which holds the listeners back when
+/// full.
+const FORWARDED_QUEUE: usize = 64;
+/// Pause after a listener failed to take a connection.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+
+async fn accept_tcp(listener: TcpListener, index: u32, to: mpsc::Sender<(u32, Box<dyn Socket>)>) {
+    loop {
+        let Ok((socket, _)) = listener.accept().await else {
+            // most likely out of file descriptors, which a pause may free.
+            sleep(ACCEPT_PAUSE).await;
+            continue;
+        };
+        let _ = socket.set_nodelay(true);
+        if to.send((index, Box::new(socket))).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn accept_unix(listener: UnixListener, index: u32, to: mpsc::Sender<(u32, Box<dyn Socket>)>) {
+    loop {
+        let Ok((socket, _)) = listener.accept().await else {
+            sleep(ACCEPT_PAUSE).await;
+            continue;
+        };
+        if to.send((index, Box::new(socket))).await.is_err() {
+            return;
+        }
+    }
 }
