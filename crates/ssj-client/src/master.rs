@@ -1,11 +1,7 @@
-//! The master of shared connections (`-M`, `ControlMaster yes`): a control socket at the
-//! `ControlPath` that speaks the protocol of `ssh` (see [`crate::mux`]), so that any `ssh`, the
-//! real one or `ssj`, asks it with `-O check`, `exit`, `stop`, `forward`, and `cancel`, and runs
-//! sessions and forwards of stdio through it.
+//! Master of shared connections (`-M`), with a control socket in the protocol of `ssh`.
 //!
-//! The local and the dynamic forwards of `-O forward` listen here, beside those of the command
-//! line. A remote forward, a forward of stdio, a new session, and the end of the master need the
-//! session, and go to it as [`Command`]s. `-O proxy` is refused for now.
+//! Local and dynamic forwards of `-O forward` listen here. Requests that need the session go to
+//! it as [`Command`]s.
 
 use std::io::IoSliceMut;
 use std::mem::MaybeUninit;
@@ -29,36 +25,34 @@ use crate::forward::{Accepted, Endpoint, Forward, ListenRules, listen_one};
 use crate::mux::{self, ForwardKind, Reply, Request, UNIX_PORT};
 use crate::vlog;
 
-/// A request of a client of the master that the session carries out.
+/// Request of a master client that the session handles.
 pub enum Command {
-    /// `-O exit`: the session ends, and the master with it.
+    /// `-O exit`, which ends the session and the master.
     Terminate,
-    /// `-O forward -R`: the server listens at `at` for `target`. The answer goes to `reply`.
+    /// `-O forward -R`.
     OpenRemote {
         id: u32,
         at: ListenAt,
         target: Target,
         reply: oneshot::Sender<Reply>,
     },
-    /// `-O cancel -R`: the server stops listening at `at` for `target`.
+    /// `-O cancel -R`.
     CloseRemote {
         id: u32,
         at: ListenAt,
         target: Target,
         reply: oneshot::Sender<Reply>,
     },
-    /// A session through the master: the server starts it beside this one, and `reply` gets its
-    /// connection data.
+    /// Sibling session for a client, whose connect data goes to `reply`.
     Spawn {
         size: ssj_proto::WindowSize,
         env: ssj_proto::Env,
         launch: ssj_proto::bootstrap::Launch,
         reply: oneshot::Sender<Result<ssj_proto::bootstrap::Connect, String>>,
     },
-    /// `-O conninfo` and `-O chaninfo`: what the session says about itself.
+    /// `-O conninfo` and `-O chaninfo`.
     Describe { reply: oneshot::Sender<Description> },
-    /// A forward of stdio through the master: a stream to `target` on `socket`. `ended` is told
-    /// when the stream is gone.
+    /// Stdio forward (`-W`) to `target` on `socket`, with `ended` notified at its end.
     OpenStream {
         target: Target,
         socket: Box<dyn ssj_net::streams::Socket>,
@@ -79,28 +73,27 @@ impl std::fmt::Debug for Command {
     }
 }
 
-/// Container for what the session of the master says about itself for `-O conninfo` and
-/// `-O chaninfo`.
+/// Container for the session info of `-O conninfo` and `-O chaninfo`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Description {
     pub session: String,
-    /// The transport of the link, if there is one now.
+    /// Transport of the current link, if any.
     pub transport: Option<String>,
-    /// The other end of the link, as far as it has an address.
+    /// Address of the peer, if known.
     pub peer: Option<std::net::SocketAddr>,
-    /// The streams of the forwards.
+    /// Number of forwarded streams.
     pub streams: usize,
 }
 
-/// Why the master has no socket.
+/// Failure to create the control socket.
 #[derive(Debug)]
 pub enum BindError {
-    /// A socket is at the path, of another master or a stale one, as `ssh` says it.
+    /// A socket exists at the path already.
     Exists,
     Failed(std::io::Error),
 }
 
-/// Container for the control socket, which is removed with it.
+/// Container for the control socket, which is removed on drop.
 #[derive(Debug)]
 pub struct Socket {
     path: PathBuf,
@@ -113,9 +106,8 @@ impl Drop for Socket {
     }
 }
 
-/// Makes the control socket at `path`, as `ssh` does: under a name of its own first, linked to
-/// `path` once it is ready, so that a socket at `path` is never taken over. Only the user may
-/// connect.
+/// Creates the control socket at `path` through a temporary name, as `ssh` does, so an existing
+/// socket is never taken over.
 pub fn bind(path: &Path) -> Result<Socket, BindError> {
     let mut temporary = path.as_os_str().to_owned();
     let nanos = std::time::SystemTime::now()
@@ -140,14 +132,13 @@ pub fn bind(path: &Path) -> Result<Socket, BindError> {
     }
 }
 
-/// Container for what the master needs to run the sessions of its clients: the identity of its
-/// own session, which the server lets in, and the address of the server for UDP.
+/// Container for what the master needs to start client sessions.
 pub struct SessionsOf {
     pub identity: Arc<ssj_net::Identity>,
     pub host: std::net::IpAddr,
 }
 
-/// Whether an `ssj` master listens at `path`: it names the extension of `ssj` in its hello.
+/// Whether an `ssj` master listens at `path`.
 pub fn is_ssj_master(path: &Path) -> bool {
     use std::io::Read;
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path) else {
@@ -163,46 +154,44 @@ pub fn is_ssj_master(path: &Path) -> bool {
     stream.read_exact(&mut body).is_ok() && mux::is_ssj_hello(&body)
 }
 
-/// The local and the dynamic forwards of `-O forward`, with the tasks of their listeners.
+/// Local and dynamic forwards of `-O forward`, with their listener tasks.
 type Opened = Arc<Mutex<Vec<(mux::Forward, Vec<JoinHandle<()>>)>>>;
 
-/// Container for what the clients of the master reach.
+/// Container for the state shared by the client tasks.
 #[derive(Clone)]
 struct Shared {
     accepted: mpsc::Sender<Accepted>,
     rules: ListenRules,
     session: mpsc::Sender<Command>,
     opened: Opened,
-    /// `-O stop`: no more clients.
+    /// Notification of `-O stop`.
     stop: Arc<Notify>,
-    /// The number of the next session of a client.
+    /// Number of the next client session.
     next_session: Arc<AtomicU32>,
-    /// What the sessions of the clients need, or `None` to refuse them.
+    /// What client sessions need, or `None` to refuse them.
     sessions_of: Option<Arc<SessionsOf>>,
-    /// `-O exit` came, which ends the sessions of the clients as well.
+    /// Whether `-O exit` came, which also ends the client sessions.
     terminated: Arc<AtomicBool>,
-    /// What hangs up the sessions of the clients.
+    /// Hangup senders of the client sessions.
     hangups: Arc<Mutex<Vec<mpsc::UnboundedSender<()>>>>,
-    /// The listeners of the forwards of the command line.
+    /// Listeners of the command line forwards.
     listeners: Arc<Mutex<Vec<JoinHandle<()>>>>,
-    /// The remote forwards that clients added and did not cancel.
+    /// Number of remote forwards that clients added and did not cancel.
     remote_forwards: Arc<AtomicUsize>,
 }
 
-/// What a master does once `-O stop` has closed its socket.
+/// Behavior of a master after `-O stop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Idle {
-    /// It ends with its last client: its own session runs nothing and carries no forward.
+    /// Ends with its last client, since its session runs nothing and carries no forward.
     Ends,
-    /// It runs on with its session.
+    /// Runs on with its session.
     Stays,
 }
 
-/// Answers the clients of the master until `-O stop`, `-O exit`, or the end of the session,
-/// which drops `session`. The socket goes with the end. The sessions of the clients end with
-/// `-O exit`; after another end of the session of the master they run on, and the master waits
-/// for them, as an `ssh` master does. Without `sessions_of` a session of a client is refused,
-/// and `ssh` makes a connection of its own.
+/// Serves the master clients until `-O stop`, `-O exit`, or the end of the session.
+///
+/// Client sessions end with `-O exit`, and otherwise the master waits for them, as with `ssh`.
 pub async fn serve(
     socket: Socket,
     accepted: mpsc::Sender<Accepted>,
@@ -245,8 +234,7 @@ pub async fn serve(
         }
     }
     drop(socket);
-    // with nothing else to carry, the master ends with its last client, as an `ssh -N` master
-    // ends once its socket and its clients are gone.
+    // with nothing to carry, the master ends with its last client, as an `ssh -N` master does.
     let carries = !shared.opened.lock().expect("not poisoned").is_empty()
         || shared.remote_forwards.load(Ordering::Relaxed) > 0;
     if stopped && idle == Idle::Ends && !carries {
@@ -257,7 +245,7 @@ pub async fn serve(
         );
         let _ = shared.session.send(Command::Terminate).await;
     }
-    // the forwards of the master end with the session, and not with `-O stop`.
+    // the forwards end with the session, not with `-O stop`.
     session.closed().await;
     for (_, tasks) in shared.opened.lock().expect("not poisoned").drain(..) {
         tasks.iter().for_each(JoinHandle::abort);
@@ -273,7 +261,7 @@ pub async fn serve(
     while clients.join_next().await.is_some() {}
 }
 
-/// Talks with one client of the master until it leaves.
+/// Serves one master client until it leaves.
 async fn client(mut stream: UnixStream, shared: Shared) {
     if stream
         .write_all(&mux::encode_reply(&Reply::Hello))
@@ -292,7 +280,7 @@ async fn client(mut stream: UnixStream, shared: Shared) {
             }
             None => return,
         };
-        // the client says hello first, and in the version of the master.
+        // the client sends hello first.
         let reply = match request {
             Request::Hello { version } if !said_hello && version == mux::VERSION => {
                 said_hello = true;
@@ -330,9 +318,9 @@ async fn client(mut stream: UnixStream, shared: Shared) {
     }
 }
 
-/// Reads the next request of a client, or `None` once it has gone. A packet is read exactly, and
-/// not a byte after it: the descriptors that may follow ride on the bytes after it, and a plain
-/// read of those would drop them.
+/// Reads the next request, or `None` once the client is gone.
+///
+/// It reads exactly one packet, since a following read must receive the file descriptors.
 async fn next_request(stream: &mut UnixStream) -> Option<Result<Request, mux::Malformed>> {
     let mut length = [0u8; 4];
     stream.read_exact(&mut length).await.ok()?;
@@ -345,7 +333,7 @@ async fn next_request(stream: &mut UnixStream) -> Option<Result<Request, mux::Ma
     Some(mux::parse_request(&body))
 }
 
-/// Carries out one request, and returns the answer, or `None` to end the talk.
+/// Handles one request, and returns the answer, or `None` to end the connection.
 async fn answer(request: Request, shared: &Shared) -> Option<Reply> {
     let reply = match request {
         Request::Hello { .. } | Request::NewStdioForward { .. } | Request::NewSession { .. } => {
@@ -358,8 +346,7 @@ async fn answer(request: Request, shared: &Shared) -> Option<Reply> {
         Request::Terminate { id } => {
             vlog!(1, "master: told to end (-O exit)");
             shared.terminated.store(true, Ordering::Relaxed);
-            // the ports are free once `ssh -O exit` returns, as with `ssh`, which closes them
-            // before the session has ended.
+            // the ports are free once `ssh -O exit` returns, as with `ssh`.
             for listener in shared.listeners.lock().expect("not poisoned").drain(..) {
                 listener.abort();
             }
@@ -381,8 +368,7 @@ async fn answer(request: Request, shared: &Shared) -> Option<Reply> {
     Some(reply)
 }
 
-/// Answers `-O conninfo` and `-O chaninfo` with what the master has: a session of `ssj` over QUIC
-/// or a stream of `ssh`, and no connection of SSH whose algorithms it could name.
+/// Answers `-O conninfo` and `-O chaninfo` with the session and its transport.
 async fn info(id: u32, name: &str, shared: &Shared) -> Reply {
     let (reply, described) = oneshot::channel();
     if shared
@@ -448,7 +434,7 @@ fn refused(id: u32, what: &str) -> Reply {
     }
 }
 
-/// Takes the descriptor that the client sends on one byte (`mm_send_fd` of `ssh`).
+/// Receives a file descriptor that the client sends with one byte (`mm_send_fd`).
 async fn receive_descriptor(stream: &UnixStream) -> std::io::Result<OwnedFd> {
     loop {
         stream.readable().await?;
@@ -476,7 +462,7 @@ fn descriptor_of(stream: &UnixStream) -> std::io::Result<OwnedFd> {
         if let RecvAncillaryMessage::ScmRights(mut descriptors) = message
             && let Some(descriptor) = descriptors.next()
         {
-            // not for the programs that `ssj` starts, such as its logins.
+            // not inherited by the programs that `ssj` starts.
             rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::CLOEXEC)?;
             return Ok(descriptor);
         }
@@ -484,19 +470,19 @@ fn descriptor_of(stream: &UnixStream) -> std::io::Result<OwnedFd> {
     Err(std::io::Error::other("no descriptor came with the byte"))
 }
 
-/// Container for the session that a client asks for (`MUX_C_NEW_SESSION`).
+/// Container for a session request (`MUX_C_NEW_SESSION`).
 struct Asked {
     tty: bool,
     subsystem: bool,
     term: String,
     command: String,
-    /// `NAME=VALUE`, of `SendEnv` and `SetEnv` of the client.
+    /// `NAME=VALUE` pairs of `SendEnv` and `SetEnv`.
     env: Vec<String>,
 }
 
-/// A session through the master (`ssh -S PATH host cmd`): the server starts it beside the session
-/// of the master, and the master runs it on the descriptors of the client until it ends, which
-/// the exit message tells the client. A client that leaves hangs it up.
+/// Runs a sibling session on the file descriptors of the client until it ends.
+///
+/// A client that leaves hangs the session up.
 async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Shared) {
     let mut descriptors = Vec::new();
     for _ in 0..3 {
@@ -539,7 +525,7 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
         (false, true) => Program::Shell,
         (false, false) => Program::Command(asked.command),
     };
-    // the protocol of the socket does not carry `Compression` of the client.
+    // the mux protocol does not carry `Compression`.
     let launch = Launch {
         program,
         terminal: asked.tty,
@@ -610,7 +596,7 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
     };
     let running = crate::run::run_sibling(sibling);
     tokio::pin!(running);
-    // the client sends nothing more: the end of its talk is its end.
+    // the client sends nothing more, so a read returns at its end.
     let mut byte = [0u8; 1];
     let finished = loop {
         tokio::select! {
@@ -627,7 +613,7 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
     let status = match finished {
         Ok(crate::run::Finished::Exited(code)) => u32::from(code),
         Ok(crate::run::Finished::Forwarded) => 0,
-        // as `ssh` ends on an error of its own.
+        // as `ssh` exits on its own errors.
         _ => 255,
     };
     let _ = stream
@@ -635,9 +621,7 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
         .await;
 }
 
-/// A forward of stdio through the master (`ssh -S PATH -W HOST:PORT`): one stream of the session
-/// on the stdin and the stdout of the client, which the master holds until the stream ends. The
-/// end of the talk tells the client.
+/// Runs a stdio forward (`ssh -S PATH -W HOST:PORT`) on the file descriptors of the client.
 async fn stdio_forward(mut stream: UnixStream, id: u32, host: String, port: u32, shared: &Shared) {
     let (Ok(input), Ok(output)) = (
         receive_descriptor(&stream).await,
@@ -678,7 +662,7 @@ async fn stdio_forward(mut stream: UnixStream, id: u32, host: String, port: u32,
     let _ = end.await;
 }
 
-/// Starts a forward of `-O forward`. One that runs already is fine, as with `ssh`.
+/// Starts a forward of `-O forward`. An existing one is fine, as with `ssh`.
 async fn open(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
     if forward.kind == ForwardKind::Remote {
         let Some((at, target)) = remote_of(&forward) else {
@@ -746,7 +730,7 @@ async fn close(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
             .unwrap_or_else(|_| failure(id, "the session has ended"));
         if matches!(answer, Reply::Ok { .. }) && shared.remote_forwards.load(Ordering::Relaxed) > 0
         {
-            // only a forward that a client added is cancelled by one.
+            // forwards of the command line were never counted.
             shared.remote_forwards.fetch_sub(1, Ordering::Relaxed);
         }
         return answer;
@@ -762,15 +746,15 @@ async fn close(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
         return failure(id, "port forwarding not found");
     };
     tasks.iter().for_each(JoinHandle::abort);
-    // the socket of a listener goes with it, as with `ssh`.
+    // the socket file goes with the listener, as with `ssh`.
     if known.listen_port == UNIX_PORT {
         let _ = std::fs::remove_file(&known.listen_host);
     }
     Reply::Ok { id }
 }
 
-/// Whether two forwards have the same listener: `-O cancel` names a dynamic forward by it, and a
-/// local one by it and its target.
+/// Whether `-O cancel` names the forward: a dynamic one by its listener, and a local one also by
+/// its target.
 fn same_listener(known: &mux::Forward, asked: &mux::Forward) -> bool {
     known.kind == asked.kind
         && known.listen_host == asked.listen_host
@@ -787,7 +771,7 @@ fn failure(id: u32, reason: &str) -> Reply {
     }
 }
 
-/// The listener of a forward: a socket, the loopback addresses for an empty host, or a host.
+/// Returns the listen endpoint of a forward.
 fn endpoint(host: &str, port: u32) -> Option<Endpoint> {
     if port == UNIX_PORT {
         return (!host.is_empty()).then(|| Endpoint::Unix(PathBuf::from(host)));
@@ -798,7 +782,7 @@ fn endpoint(host: &str, port: u32) -> Option<Endpoint> {
     })
 }
 
-/// The forward of the listeners of this side, for a local or a dynamic one.
+/// Returns a local or dynamic forward of this side.
 fn local_of(forward: &mux::Forward) -> Option<Forward> {
     let listen = endpoint(&forward.listen_host, forward.listen_port)?;
     match forward.kind {
@@ -811,7 +795,7 @@ fn local_of(forward: &mux::Forward) -> Option<Forward> {
     }
 }
 
-/// Where the server listens for a remote forward, and its target on this side.
+/// Returns the listen address and the local target of a remote forward.
 fn remote_of(forward: &mux::Forward) -> Option<(ListenAt, Target)> {
     let at = if forward.listen_port == UNIX_PORT {
         ListenAt::Unix(forward.listen_host.clone())

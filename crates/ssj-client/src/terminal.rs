@@ -66,11 +66,10 @@ pub fn exit_on_interrupt() {
     }
 }
 
-/// Whether a Ctrl-C is left to the session, which hangs up (see [`hang_up_on_interrupt`]).
+/// Whether Ctrl-C hangs up the session instead of ending the process.
 static INTERRUPT_HANGS_UP: AtomicBool = AtomicBool::new(false);
 
-/// Makes a Ctrl-C no longer end the process at once: a session without a terminal takes it as a
-/// hangup, which ends the program on the host, as `ssh` ends a command when it is interrupted.
+/// Makes Ctrl-C hang up the session, which ends the program on the host, as with `ssh`.
 pub fn hang_up_on_interrupt() {
     INTERRUPT_HANGS_UP.store(true, Ordering::Relaxed);
 }

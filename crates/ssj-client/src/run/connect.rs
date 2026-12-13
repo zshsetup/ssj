@@ -39,8 +39,7 @@ fn agent_socket(forward: bool, socket: Option<OsString>) -> Option<PathBuf> {
         .filter(|path| forward && path.is_absolute())
 }
 
-/// Whether the agent is forwarded, and the socket of the agent that is, as `ssh -G` says it from
-/// `-A`, `-a`, and `ForwardAgent`. A socket that `ForwardAgent` names replaces `SSH_AUTH_SOCK`.
+/// Returns whether the agent is forwarded, and the socket that `ForwardAgent` names.
 fn agent_wanted(ssh: Option<&SshConfig>) -> (bool, Option<OsString>) {
     let from_ssh = ssh.filter(|config| config.forward_agent);
     let socket = match from_ssh.and_then(|config| config.agent_socket.as_deref()) {
@@ -72,23 +71,18 @@ fn local_env(ssh: Option<&SshConfig>) -> Env {
     env
 }
 
-/// The patterns of the variables to send: what `ssh` sends for the destination (`from_ssh`, its
-/// `SendEnv`, also of `-o SendEnv`), or `TERM`, `LANG`, and `LC_*` when `ssh` gave no answer or
-/// patterns that the session cannot take.
+/// Returns the `SendEnv` patterns of `ssh -G`, or `TERM`, `LANG`, and `LC_*` without a usable
+/// answer.
 fn send_patterns(from_ssh: Option<Vec<String>>) -> EnvFilter {
     from_ssh
         .and_then(|patterns| EnvFilter::new(patterns).ok())
         .unwrap_or_else(EnvFilter::default_patterns)
 }
 
-/// The variables that `filter` selects, and always `TERM`: the shell needs the terminal type
-/// whatever else the user sends, as with `ssh`, which sends it with the request for the terminal.
-/// Without it the shell takes the terminal for a dumb one and draws its prompt wrongly.
+/// Returns the variables that `filter` selects, always with `TERM`, and the names left out.
 ///
-/// What `Env` does not take is left out instead of failing the connection, as sshd leaves out
-/// what it does not accept: a variable that is not valid alone, and those beyond the limits of
-/// count and size (`SendEnv *` selects all). `TERM` comes first, then the variables that a pattern
-/// names without a wildcard, then the others by name. Returns the left out names too.
+/// `ssh` sends `TERM` with the terminal request. Invalid variables and those beyond the limits are
+/// left out, as sshd does. `TERM` comes first, then exact names, then the others.
 fn selected_env(
     vars: impl IntoIterator<Item = (String, String)>,
     filter: &EnvFilter,
@@ -164,8 +158,7 @@ async fn start_or_install(
         Err(StartError::Choose(sessions)) => {
             choose_and_start(args, fingerprint, prestart, sessions, reuse).await
         }
-        // only an explicit `ssjs attach` has to find a session; `--name` and `--auto-attach` start
-        // one when there is none, and so may install the server.
+        // only `ssjs attach` needs a session; `--name` and `--auto-attach` may start one.
         Err(StartError::Missing) if extra.first().is_some_and(|word| word == "--attach") => {
             Err(format!(
                 "ssj-server is not installed on {}, so no session runs there",
@@ -237,8 +230,7 @@ async fn choose_and_start(
     }
 }
 
-/// Runs the real `ssh` with the line, for a subsystem that `ssj-server` does not find and sshd
-/// may know. Returns only on an error, with its message.
+/// Runs the real `ssh` for a subsystem that sshd may know, and returns only the error.
 fn ask_sshd(args: &Args) -> String {
     vlog!(
         1,
@@ -368,12 +360,8 @@ async fn build_tiers(
     Ok(tiers)
 }
 
-/// Lets the first stream transport run over the `ssh` that started the server, if the server
-/// still holds it.
-/// Replaces the dial of each stream in `tiers` with an error.
-///
-/// A new `ssh` would run the `ProxyCommand` on the way again, so only the `ssh` of the login
-/// carries a stream (see [`with_first_stream_held`]).
+/// Replaces the dial of each stream tier with an error, since a new `ssh` would run the
+/// `ProxyCommand` again.
 fn without_new_logins(tiers: Vec<Tier>) -> Vec<Tier> {
     tiers
         .into_iter()
@@ -504,20 +492,14 @@ async fn relay_plan(args: &Args, target: Option<&SshConfig>) -> Option<RelayPlan
 /// Variable that selects the [`ProxyPolicy`].
 const PROXY_COMMAND_VAR: &str = "SSJ_PROXY_COMMAND";
 
-/// Handling of a host that `ssh` reaches through a `ProxyCommand`.
-///
-/// The command may be the one of the host or of a jump host on the way. `ssj` cannot see what it
-/// does, and every new `ssh` runs it again: a login in the browser, a session of a cloud service,
-/// or a packet that wakes a machine. The login of the session has run it once, as `ssh` would.
+/// Policy for a host behind a `ProxyCommand`, which every new `ssh` runs again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProxyPolicy {
-    /// The session runs on the `ssh` of the login, and a lost connection is not made again: the
-    /// client ends, the session keeps running, and `ssjs attach` joins it (the default).
+    /// The session runs on the login `ssh` without reconnects (the default).
     Once,
-    /// An error, and the login is ended.
+    /// The connection is refused.
     Refuse,
-    /// The session reconnects through new `ssh`, each of which runs the command again (for tests,
-    /// such as the `sshd -i` of the tests of OpenSSH).
+    /// Reconnects run the command again, for tests.
     Allow,
 }
 
@@ -535,11 +517,9 @@ impl ProxyPolicy {
     }
 }
 
-/// Returns the host whose `ProxyCommand` `ssh` runs on the way to the destination.
+/// Returns the host whose `ProxyCommand` runs on the way: the destination or the first jump host.
 ///
-/// That is the destination, or the first jump host and those it stands behind. The later jump
-/// hosts do not count, since `ssh` reaches them with `-J`, which overrides their `ProxyCommand`.
-/// Returns `None` also when a jump host cannot be looked up, and `ssh` then decides.
+/// Later jump hosts do not count, since `-J` overrides their `ProxyCommand`.
 async fn proxied_by(args: &Args, target: &SshConfig) -> Option<String> {
     if target.proxy_command {
         return Some(args.destination.clone());
@@ -559,10 +539,7 @@ async fn proxied_by(args: &Args, target: &SshConfig) -> Option<String> {
     None
 }
 
-/// Applies [`ProxyPolicy`] beside the login, so that other hosts connect as fast as before.
-///
-/// Returns `Ok(true)` when a `ProxyCommand` is on the way and the session must not make a new
-/// connection.
+/// Applies the [`ProxyPolicy`], and returns `Ok(true)` when the session must not reconnect.
 ///
 /// # Errors
 ///
@@ -711,19 +688,20 @@ async fn finish_relay(
 
 /// Container for the forwards of a connection.
 struct Forwards {
-    /// The connections that the listeners take, and where the listeners of a master send theirs.
+    /// Accepted connections, also of the master listeners.
     accepted: mpsc::Receiver<crate::forward::Accepted>,
     sender: mpsc::Sender<crate::forward::Accepted>,
     rules: crate::forward::ListenRules,
-    /// The tasks of the listeners, which `-O exit` ends at once.
+    /// Listener tasks, which `-O exit` aborts.
     listeners: Vec<tokio::task::JoinHandle<()>>,
-    /// The remote forwards, which the server listens for.
     remote: crate::forward::Remote,
 }
 
-/// Starts the listeners of the forwards of the command line and the config, and returns them with
-/// the remote forwards, which the server listens for. A forward that cannot be made is a warning,
-/// and with `ExitOnForwardFailure` the end.
+/// Starts the local listeners and collects the remote forwards.
+///
+/// # Errors
+///
+/// Returns `Err` for a failed forward with `ExitOnForwardFailure`.
 fn listen_for_forwards(
     args: &Args,
     ssh: Option<&crate::tunnel::SshConfig>,
@@ -770,14 +748,13 @@ pub(super) async fn connect_session(
     fresh: bool,
 ) -> u8 {
     let identity = Identity::generate();
-    // a forward that cannot be made under `ExitOnForwardFailure` ends `ssj` as it ends `ssh`.
+    // the exit code for a failed forward under `ExitOnForwardFailure`.
     let exit_code = std::cell::Cell::new(1);
-    // set by the client once the session has run, for the logins of the `ssh` channel.
+    // set once the session ran, for the stream logins.
     let linked = Arc::new(AtomicBool::new(false));
     let mut args = args;
     if args.master {
-        // `ssh -G` says where the socket is, from `-S` and `-M`. The logins would take it, also
-        // through `-S`, and get neither.
+        // only `ssh -G` gets `-S` and `-M`, since the logins would take the socket.
         let mut asked = vec!["-M".to_owned()];
         let mut words = args.ssh_options.iter();
         while let Some(word) = words.next() {
@@ -801,9 +778,8 @@ pub(super) async fn connect_session(
         // the login starts first and the input follows.
         let mut spawned = spawn_server(&args, &first_arguments(&args, extra).0).ok();
         let ssh = crate::tunnel::ssh_config(&args).await;
-        // a setting of the config that changes what a login runs needs an option against it on
-        // every login of `ssj`, and the login that started without it starts again.
-        // with `-M` on the line the logins have their options already.
+        // settings that change the login command need overrides on every login, and the early
+        // login starts again. With `-M`, the logins have them already.
         let overrides = ssh
             .as_ref()
             .map(|c| {
@@ -823,9 +799,7 @@ pub(super) async fn connect_session(
             fixed = with;
             &fixed
         };
-        // a line for the `ControlPath` of an `ssj` master goes to it through the real `ssh`, which
-        // speaks the protocol of the socket: its session runs in the master, and survives a lost
-        // network there.
+        // the real `ssh` sends the session to an existing `ssj` master.
         if let Some(path) = ssh.as_ref().and_then(|c| c.control_path.as_deref())
             && fresh
             && !args.master
@@ -836,8 +810,7 @@ pub(super) async fn connect_session(
             vlog!(1, "{} is an ssj master: running ssh, which asks it", path.display());
             return Err(crate::real_ssh::exec(&args.ssh_command, &args.ssh_words));
         }
-        // a line of `ssj` (not `ssjs attach`) with a setting that `ssj` does not take yet runs the
-        // real `ssh`, which makes a login of its own.
+        // a setting that `ssj` lacks runs the real `ssh`.
         let fork = |c: &SshConfig| (c.fork && !args.fork).then_some("ForkAfterAuthentication");
         if let Some(setting) = ssh
             .as_ref()
@@ -848,8 +821,7 @@ pub(super) async fn connect_session(
             vlog!(1, "the ssh config sets {setting}, which ssj does not take: running ssh");
             return Err(crate::real_ssh::exec(&args.ssh_command, &args.ssh_words));
         }
-        // what a new session runs, with `RemoteCommand`, `SessionType`, and `RequestTTY` of the
-        // config. The start line takes it to the server, in place of the arguments of the login.
+        // the launch of a new session, sent in the start line.
         let launch = if fresh {
             let input_terminal =
                 !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
@@ -874,8 +846,7 @@ pub(super) async fn connect_session(
         } else {
             None
         };
-        // beside the login, which has run a `ProxyCommand` on the way once, as `ssh` would. The
-        // session stays on it; with `refuse` it ends here.
+        // the login ran the `ProxyCommand` once, so the session stays on it.
         let proxied = match check_proxy_command(args, ssh.as_ref()).await {
             Ok(proxied) => proxied,
             Err(message) => {
@@ -890,8 +861,7 @@ pub(super) async fn connect_session(
             ssh.as_ref().is_some_and(|c| c.jump)
         );
         let env = local_env(ssh.as_ref());
-        // the listeners come before the session, so that a port in use can still end `ssj` with
-        // `ExitOnForwardFailure`. What they take waits for the first link.
+        // listening before the session lets `ExitOnForwardFailure` end `ssj` early.
         let forwards = match listen_for_forwards(args, ssh.as_ref()) {
             Ok(forwards) => forwards,
             Err(message) => {
@@ -973,7 +943,6 @@ pub(super) async fn connect_session(
             .as_ref()
             .filter(|c| args.master || c.control_master)
             .and_then(|c| c.control_path.clone());
-        // `Compression` of `ssh`: the input is compressed while the link is the limit.
         let compress = ssh.as_ref().is_some_and(|c| c.compression);
         Ok::<_, String>((ready, forwards, launch, master, compress))
     }
@@ -992,20 +961,18 @@ pub(super) async fn connect_session(
         }
     };
 
-    // the client follows what the new session runs: on pipes without a terminal, and with no
-    // input for a session that runs nothing.
+    // the client follows the launch of a new session.
     if let Some(launch) = &launch {
         args.raw = !launch.terminal;
         args.null_input |= launch.program == Program::Nothing;
     }
-    // the server says the name: it is not only the one the user typed (`ssjs attach host` joins a
-    // session whose name the user may not remember).
+    // the name comes from the server, since `ssjs attach` may join a session by id.
     let session_name = connect.name.as_ref().map(|name| name.as_str().to_owned());
-    // what `ssjs attach` needs to join this session again after a connection that is not made again.
+    // the command that joins the session again without reconnects.
     let rejoin = session_name
         .clone()
         .unwrap_or_else(|| connect.id.as_str().to_owned());
-    // without a terminal on the host the local one stays as it is, and a Ctrl-C ends the program.
+    // without a terminal on the host, the local one stays as it is.
     let raw = match RawMode::enable() {
         _ if args.raw => {
             crate::terminal::hang_up_on_interrupt();
@@ -1017,8 +984,7 @@ pub(super) async fn connect_session(
             return 1;
         }
     };
-    // with the output in a pipe or a file (`ssj host ls | xxd`), only the output of the
-    // session goes there: the status goes to stderr as a line, and there is no local echo.
+    // with stdout in a pipe or a file, the status goes to stderr, without local echo.
     let terminal_out = raw.is_some() && std::io::IsTerminal::is_terminal(&std::io::stdout());
     let status: Box<dyn Status> = if terminal_out {
         Box::new(TitleStatus::default())
@@ -1058,12 +1024,12 @@ pub(super) async fn connect_session(
         control: None,
     };
     let mut io = io;
-    // `-M`: the master of the clients of the `ControlPath`, beside the session.
+    // `-M`: the master beside the session.
     let master = master.and_then(|path| {
         let socket = match crate::master::bind(&path) {
             Ok(socket) => socket,
             Err(crate::master::BindError::Exists) => {
-                // as `ssh` says it, which goes on without the master as well.
+                // as `ssh` does, which goes on without the master.
                 let shown = path.display();
                 say(
                     &args,
@@ -1082,7 +1048,7 @@ pub(super) async fn connect_session(
         vlog!(1, "master: listening on {}", path.display());
         let (session, control) = mpsc::channel(8);
         io.control = Some(control);
-        // the sessions of the clients run over UDP beside this one, with its identity.
+        // client sessions run over UDP with the identity of this one.
         let host = tiers.iter().find_map(|tier| match tier {
             Tier::Udp { addr, .. } => Some(addr.ip()),
             _ => None,
@@ -1091,7 +1057,7 @@ pub(super) async fn connect_session(
             identity: Arc::new(identity.duplicate()),
             host,
         });
-        // a master of `-N` without forwards ends with its last client after `-O stop`.
+        // an `-N` master without forwards ends with its last client after `-O stop`.
         let carries = !forwards.listeners.is_empty()
             || !forwards.remote.forwards.is_empty()
             || args.stdio_forward.is_some();
@@ -1122,7 +1088,7 @@ pub(super) async fn connect_session(
             first_attempt_timeout: FIRST_ATTEMPT_TIMEOUT,
             stream_dead_after: STREAM_DEAD_AFTER,
             env,
-            // the input of a program without a terminal is data, in which any byte may stand.
+            // input on pipes is data, in which any byte may occur.
             detach_key: args.detach_key.filter(|_| !args.raw),
             hangup_detaches: !args.raw && std::env::var_os("SSH_TTY").is_some(),
             attach,
@@ -1143,7 +1109,7 @@ pub(super) async fn connect_session(
     )
     .await;
     drop(raw);
-    // the master stays while the sessions of its clients run, as an `ssh` master does.
+    // the master stays while client sessions run, as with `ssh`.
     if let Some(master) = master {
         let _ = master.await;
     }
@@ -1156,7 +1122,7 @@ pub(super) async fn connect_session(
             code
         }
         Ok(Finished::HungUp) => 129,
-        // as a program that writes to a closed pipe ends with `SIGPIPE`.
+        // as a program that `SIGPIPE` ends.
         Ok(Finished::OutputClosed) => 141,
         Ok(Finished::Detached) => {
             let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();
@@ -1170,7 +1136,7 @@ pub(super) async fn connect_session(
             0
         }
         Ok(Finished::Lost) if args.raw => {
-            // only its own client may join a session without a terminal, and that client ends.
+            // only this client could resume a session on pipes.
             say(
                 &args,
                 "[connection lost; the command keeps running on the host, but without a terminal \
@@ -1179,7 +1145,7 @@ pub(super) async fn connect_session(
             255
         }
         Ok(Finished::Lost) => {
-            // as `ssh` ends when its connection is gone, but the session is still there.
+            // as `ssh` ends, but the session keeps running.
             let port = args.ssh_port.map(|p| format!(":{p}")).unwrap_or_default();
             say(
                 &args,

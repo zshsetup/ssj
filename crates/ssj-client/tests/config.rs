@@ -6,7 +6,7 @@ fn args(words: &[&str]) -> ssj_client::cli::Args {
     parse(words.iter().map(|w| w.to_string())).unwrap()
 }
 
-/// The settings from these variables, and no others.
+/// Returns the settings from these variables only.
 fn vars(pairs: &[(&str, &str)]) -> Result<Config, String> {
     Config::from_vars(|name| {
         pairs
@@ -105,7 +105,7 @@ fn the_command_line_wins_over_the_variables_and_they_over_the_defaults() {
     assert_eq!(plain.local_echo, LocalEcho::Auto);
     assert_eq!(plain.congestion, Some(Congestion::Cubic));
 
-    // each flag beats its variable, and leaves the other variables alone.
+    // each flag beats its own variable only.
     let mut flags = args(&[
         "--ssh-command",
         "other-ssh",

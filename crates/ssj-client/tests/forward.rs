@@ -17,9 +17,9 @@ fn unix(path: &str) -> Endpoint {
 
 #[test]
 fn the_forwards_are_read_from_what_ssh_g_prints() {
-    // what OpenSSH 10.5 prints for `-L 8080:db:5432 -L 127.0.0.1:9000:/tmp/s -L 7000:[::1]:70
+    // OpenSSH 10.5 output for `-L 8080:db:5432 -L 127.0.0.1:9000:/tmp/s -L 7000:[::1]:70
     // -L /tmp/l.sock:db:1 -L *:8081:db:2 -R 2222:localhost:22 -R 1080 -R 0:x:1
-    // -R /tmp/r.sock:/tmp/t.sock -D 1081 -D [::1]:1083`, in its order.
+    // -R /tmp/r.sock:/tmp/t.sock -D 1081 -D [::1]:1083`.
     let config = parse_ssh_config(
         "dynamicforward [127.0.0.1]:9000
 dynamicforward 1081
@@ -38,7 +38,7 @@ remoteforward /tmp/r.sock /tmp/t.sock
     assert_eq!(
         config.forwards,
         [
-            // the -L to a socket shows up as a dynamic forward too, which is dropped.
+            // the dynamic echo of the -L to a socket is dropped.
             Forward::Dynamic {
                 listen: tcp(None, 1081)
             },

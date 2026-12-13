@@ -73,7 +73,7 @@ pub enum Command {
     Edit,
     /// Make `ssh` a link to this program, or remove the link.
     Dropin { enable: bool, dir: Option<PathBuf> },
-    /// Run the real `ssh` with these words, for an option that it handles (`-Q`, `-G`, `-s`).
+    /// Run the real `ssh` with these words.
     Ssh(Vec<String>),
     /// Print the cached session names of a host, or of all hosts, for tab completion.
     Complete {
@@ -95,45 +95,38 @@ pub struct Args {
     pub name: Option<SessionName>,
     /// Command that replaces `ssh`, split at whitespace.
     pub ssh_command: Vec<String>,
-    /// Options of `ssh` from the command line (`-i`, `-o`, `-J`, ...), for every `ssh` to the
-    /// destination.
+    /// `ssh` options of the command line for every `ssh` to the destination.
     pub ssh_options: Vec<String>,
-    /// The ones of `ssh_options` that `ssh -J` passes on to a jump host: `-F`, `-4`, and `-6`.
+    /// Options that `ssh -J` passes to a jump host: `-F`, `-4`, and `-6`.
     pub jump_options: Vec<String>,
-    /// The forwards of the command line (`-L`, `-R`, `-D`, and `-g`), which only `ssh -G` gets:
-    /// the `ssh` that logs in makes none (see [`crate::tunnel::NO_FORWARDS`]).
+    /// Options for `ssh -G` only, such as the forwards.
     pub forward_options: Vec<String>,
-    /// The words of the line without the long options of `ssj`: what the real `ssh` gets when a
-    /// setting of the ssh config is not in `ssj` yet.
+    /// Words without the long options of `ssj`, for the real `ssh`.
     pub ssh_words: Vec<String>,
     pub server_path: ServerPath,
     /// Extra arguments for `ssj-server`.
     pub server_args: Vec<String>,
     /// A command to run in the session instead of the shell, as `ssh host command` does.
     pub remote_command: Option<String>,
-    /// The session runs without a terminal: its input, output, and errors are pipes, as with
-    /// `ssh host command` and no `-t`.
+    /// Whether the session runs on pipes, without a terminal.
     pub raw: bool,
-    /// `-N`: the session runs no command and only carries the forwards. It has no terminal and
-    /// reads nothing from stdin.
+    /// Whether the session runs no command (`-N`).
     pub no_command: bool,
-    /// `-f`: `ssj` goes to the background once the session runs (see [`crate::background`]).
+    /// Whether `ssj` goes to the background once the session runs (`-f`).
     pub fork: bool,
-    /// `-s`: the command names a subsystem, which the server runs as sshd would.
+    /// Whether the command names a subsystem (`-s`).
     pub subsystem: bool,
-    /// `-M`: `ssj` is the master of the clients of the control socket (see [`crate::master`]).
+    /// Whether `ssj` is a master of the control socket (`-M`).
     pub master: bool,
-    /// The process of `-f` that waits in the foreground, when this is the one that goes to the
-    /// background.
+    /// Foreground process of `-f`, in the background process.
     pub foreground_pid: Option<u32>,
-    /// `-W`: the target that stdin and stdout are forwarded to, in a session of `no_command`.
+    /// Target of stdin and stdout (`-W`).
     pub stdio_forward: Option<ssj_proto::stream::Target>,
-    /// How often `-t` was given: once for a terminal on the host with a command, twice also when
-    /// the input is not a terminal.
+    /// Number of `-t` options.
     pub tty: u8,
-    /// No terminal on the host (`-T`).
+    /// Whether `-T` is given.
     pub no_tty: bool,
-    /// The input is `/dev/null` (`-n`).
+    /// Whether stdin is `/dev/null` (`-n`).
     pub null_input: bool,
     /// Host name or address for the UDP connection when it differs from the destination.
     pub udp_host: Option<String>,
@@ -164,12 +157,11 @@ pub struct Args {
     pub log_file: Option<PathBuf>,
     /// Never prompt and give up early: for refreshes that nobody waits for.
     pub batch: bool,
-    /// Which of `ssh_command` and `detach_key` (and the others below) the command line set, since the
-    /// `SSJ_*` variables only fill in the rest.
+    /// Settings that the command line set, which the `SSJ_*` variables do not replace.
     pub explicit: Explicit,
 }
 
-/// Marks the options that the command line set, so that the `SSJ_*` variables do not replace them.
+/// Container for the flags that mark settings of the command line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Explicit {
     pub ssh_command: bool,
@@ -226,7 +218,7 @@ impl Args {
         }
     }
 
-    /// Fills in what the command line left open from the `SSJ_*` variables.
+    /// Fills in the settings that the command line left open.
     pub fn apply_config(&mut self, config: &crate::config::Config) {
         if !self.explicit.ssh_command {
             self.ssh_command = config.ssh_command.clone();
@@ -297,9 +289,7 @@ pub fn parse_detach_key(text: &str) -> Result<Option<u8>, String> {
     Ok(Some(byte))
 }
 
-/// Options of `ssh` for which the real `ssh` runs in place of `ssj`: the letter, what it is for,
-/// and whether it takes a value. The queries `-Q` and `-G` make no connection, sshd chooses the
-/// subsystem of `-s` on the host, and the rest are not in `ssj` yet.
+/// Options for which the real `ssh` runs: the letter, the purpose, and whether it takes a value.
 pub const PASSED_ON: [(char, &str, bool); 7] = [
     ('Q', "what this ssh supports", true),
     ('G', "the configuration of a host", false),
@@ -310,34 +300,32 @@ pub const PASSED_ON: [(char, &str, bool); 7] = [
     ('Z', "listing the keys", false),
 ];
 
-/// Turns a `clap` error into the message, or ends the program for help and version.
+/// Returns the message of a `clap` error, or exits for help and version.
 fn clap_error(error: clap::Error) -> String {
     if error.use_stderr() {
         error.render().to_string().trim_end().to_owned()
     } else {
-        // help and version go to the output and end the program.
         error.exit()
     }
 }
 
-/// The words of `ssj`, split as `ssh` splits them.
+/// Container for the words of `ssj`, split as `ssh` splits them.
 struct Line {
-    /// The options, as `-xVALUE` and `--long=VALUE`.
+    /// Options as `-xVALUE` and `--long=VALUE`.
     options: Vec<String>,
     destination: Option<String>,
-    /// The words of the command on the host.
+    /// Words of the remote command.
     command: Vec<String>,
-    /// Whether an option of [`PASSED_ON`] makes the line one for the real `ssh`.
+    /// Whether an option of [`PASSED_ON`] is given.
     passed_on: bool,
-    /// The words without the long options of `ssj`, which `ssh` does not know: what goes to the
-    /// real `ssh`.
+    /// Words without the long options of `ssj`, for the real `ssh`.
     ssh_words: Vec<String>,
 }
 
-/// Splits the words of `ssj` into the options, the destination, and the command, as `ssh` does:
-/// options may stand before and after the destination, and the command begins at the first word
-/// after the destination that is no option, or after a `--`. The options come back in the forms
-/// `-xVALUE` and `--long=VALUE`, so that a value that starts with a dash stays a value.
+/// Splits the words into options, destination, and command, as `ssh` does.
+///
+/// Options may follow the destination up to the first other word or `--`. They return joined with
+/// their values, so a value with a leading dash stays a value.
 fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String> {
     let mut line = Line {
         options: Vec::new(),
@@ -419,8 +407,7 @@ fn split_line(command: &clap::Command, words: &[String]) -> Result<Line, String>
     Ok(line)
 }
 
-/// Parses the arguments of `ssj`, which follow the grammar of `ssh`: options, the destination,
-/// and the words of a command to run instead of the shell.
+/// Parses the arguments of `ssj` with the grammar of `ssh`.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let words: Vec<String> = args.into_iter().collect();
     let command = crate::options::command();
@@ -432,7 +419,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ssh_words,
     } = split_line(&command, &words)?;
     if passed_on {
-        // the real `ssh` runs; of the options of `ssj` only the `ssh` command counts.
+        // the real `ssh` runs, with only `--ssh-command` of the `ssj` options.
         let mut args = Args::blank();
         if let Some(value) = options
             .iter()
@@ -489,12 +476,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
-/// Whether the program runs under a name of `ssjs`.
+/// Whether `name` is a name of `ssjs`.
 pub fn is_sessions_name(name: &str) -> bool {
     matches!(name, "ssjs" | "ssj-sessions")
 }
 
-/// Parses the arguments of `ssjs`: a command for the sessions of a host.
+/// Parses the arguments of `ssjs`.
 pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let words = std::iter::once("ssjs".to_owned()).chain(args);
     let cli = crate::options::sessions_command()
@@ -587,13 +574,12 @@ pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, St
 }
 
 impl SshOptions {
-    /// Puts the options for `ssh` into `args`: `-l` and `-p` into the destination, the others as
-    /// words.
+    /// Applies the `ssh` options to `args`.
     fn apply(self, args: &mut Args) -> Result<(), String> {
         if let Some(user) = self.login {
             args.destination = format!("{user}@{}", args.host());
         }
-        // as with `ssh`, `-p` wins over the port of an `ssh://` destination.
+        // `-p` wins over the port of an `ssh://` destination.
         if let Some(port) = self.port {
             args.ssh_port = Some(port);
         }
@@ -650,7 +636,7 @@ impl SshOptions {
         for option in self.option {
             pair(&mut words, "-o", option);
         }
-        // only `ssh -G` gets the forwards, which prints them with those of the config.
+        // `ssh -G` merges the forwards with those of the config.
         let mut forwards = Vec::new();
         if self.gateway_ports {
             forwards.push("-g".to_owned());
@@ -664,11 +650,11 @@ impl SshOptions {
         for forward in self.remote_forward {
             pair(&mut forwards, "-R", forward);
         }
-        // `ssj` writes its `-v` output where `ssh` writes its own, as `-E` says.
+        // `-E` gets the `-v` output of `ssj` too.
         args.log_file = self.ssh_log_file.clone();
         (args.ssh_options, args.jump_options) = (words, jump);
         args.forward_options.extend(forwards);
-        // `-f` reads nothing, as with `ssh`.
+        // `-f` implies `-n`, as with `ssh`.
         args.null_input = self.null_input || self.fork;
         args.no_command = self.no_command;
         (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
@@ -680,8 +666,7 @@ impl SshOptions {
         if let Some(spec) = self.stdio_forward.into_iter().next() {
             let target = crate::forward::parse_stdio_target(&spec)
                 .ok_or_else(|| format!("Bad stdio forwarding specification '{spec}'"))?;
-            // as with `ssh`, `-W` runs no command, and `ssh -G` turns off the other forwards and
-            // turns on `ExitOnForwardFailure`, unless the config says otherwise.
+            // `-W` implies `-N`, and `ssh -G` applies its forward settings.
             args.forward_options.extend(["-W".to_owned(), spec]);
             (args.stdio_forward, args.no_command) = (Some(target), true);
         }
@@ -759,7 +744,7 @@ impl Connection {
         if self.auto_attach || self.no_auto_attach {
             (args.auto_attach, args.explicit.auto_attach) = (self.auto_attach, true);
         }
-        // `ssh -G` says whether the agent goes, from `-A`, `-a`, and `ForwardAgent`.
+        // `ssh -G` merges `-A` and `-a` with `ForwardAgent`.
         if self.forward_agent {
             args.forward_options.push("-A".to_owned());
         }

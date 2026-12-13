@@ -234,8 +234,7 @@ pub enum StartError {
     Missing,
     /// Several sessions have no client and the caller asked to choose among them.
     Choose(Vec<ssj_proto::control::SessionInfo>),
-    /// The server does not find the subsystem of `-s`, or the login ran something else than the
-    /// server for it: sshd may know the subsystem.
+    /// The server lacks the subsystem, or the login ran something else, so sshd may know it.
     NoSubsystem,
     Failed(String),
 }
@@ -324,7 +323,7 @@ pub async fn start_server(
     };
     let mut stdin = child.stdin.take().expect("piped");
     let mut stdout = child.stdout.take().expect("piped");
-    // the first login shows what `ssh` shows at a login: the banner of the server and its warnings.
+    // the first login shows the banner and warnings, as `ssh` does.
     let mut stderr = Stderr::collect_shown(&mut child, !args.quiet);
 
     let read = timeout(BOOTSTRAP_TIMEOUT, async {
@@ -354,8 +353,7 @@ pub async fn start_server(
                 "the server answered after {:?}: keeping the ssh open for a stream",
                 began.elapsed()
             );
-            // `ssh` wrote the banner before the server answered, so it is in the pipe: the reader,
-            // on this thread, gets a turn to take it before the text is hidden.
+            // the banner is in the pipe already, so the reader gets a turn before it is hidden.
             for _ in 0..4 {
                 tokio::task::yield_now().await;
             }
@@ -389,14 +387,13 @@ pub async fn start_server(
                 prestart.is_some_and(|p| matches!(p.launch.program, Program::Subsystem(_)));
             match interpret(Remote {
                 stdout: rest,
-                // what the user saw already is not said again.
+                // not repeating what was shown.
                 stderr: if shown { Vec::new() } else { kept },
                 status,
             }) {
                 Ok(connect) => Ok((connect, None)),
-                // the login worked (`ssh` ends with 255 on an error of its own), and something
-                // else ran than the server: the forced command of a host that allows only SFTP
-                // (`ForceCommand internal-sftp`). sshd knows the subsystem then.
+                // any status but the 255 of `ssh` means the login worked, but a forced command
+                // such as `ForceCommand internal-sftp` ran, so sshd knows the subsystem.
                 Err(StartError::Failed(message)) if subsystem && status.code() != Some(255) => {
                     vlog!(1, "the login did not start the server ({message})");
                     Err(StartError::NoSubsystem)
@@ -410,9 +407,8 @@ pub async fn start_server(
     }
 }
 
-/// Writes what the host said before the connect line to stdout, as `ssh` shows it: the output of
-/// a `LocalCommand` of the ssh config, and of startup files of the shell on the host. Control
-/// characters become `?`, as in the error output.
+/// Writes the output before the connect line to stdout, as `ssh` shows it, with control
+/// characters as `?`.
 fn show_before_connect(out: &[u8]) {
     let start = if out.starts_with(PREFIX.as_bytes()) {
         0

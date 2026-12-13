@@ -221,7 +221,7 @@ pub(super) fn server_frame_name(frame: &ServerFrame) -> String {
     }
 }
 
-/// A frame of a stream by kind and size, for the debug output. Never the content or the target.
+/// Returns the kind and size of a stream frame for the debug output, never its content.
 fn stream_frame_name(frame: &StreamFrame) -> String {
     match frame {
         StreamFrame::Open { id, .. } => format!("stream {id} open"),

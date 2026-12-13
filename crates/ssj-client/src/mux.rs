@@ -1,18 +1,14 @@
-//! The protocol of the control socket of `ssh` (`ControlMaster`, `-M`, and `-O`), as
-//! `PROTOCOL.mux` of OpenSSH describes it, so that an `ssj` master answers any `ssh` that asks
-//! it. This part has no IO: it turns packets into messages and back.
+//! Codec of the control socket protocol of OpenSSH (`PROTOCOL.mux`), without IO.
 //!
-//! A packet is `uint32 length | uint32 type | body`, in the formats of the ssh wire: integers big
-//! endian, a string a `uint32` length and its bytes, and a flag a `uint32`.
+//! A packet is `uint32 length | uint32 type | body`, in the ssh wire format.
 
-/// The version of the protocol that `ssh` speaks and asks for.
+/// Protocol version that `ssh` speaks.
 pub const VERSION: u32 = 4;
-/// Longest packet that is taken, as the `sshbuf` of `ssh` limits it.
+/// Maximum packet length, as `ssh` limits it.
 pub const MAX_PACKET: usize = 256 * 1024;
-/// The extension of the hello of an `ssj` master, by which `ssj` knows one. `ssh` skips an
-/// extension that it does not know.
+/// Hello extension that marks an `ssj` master. `ssh` skips unknown extensions.
 pub const SSJ_EXTENSION: &str = "ssj-master@ssj";
-/// The port of a forward whose host is the path of a Unix socket.
+/// Port value of a forward whose host is a socket path.
 pub const UNIX_PORT: u32 = 0xffff_fffe;
 
 const MSG_HELLO: u32 = 0x0000_0001;
@@ -32,10 +28,10 @@ const S_ALIVE: u32 = 0x8000_0005;
 const S_SESSION_OPENED: u32 = 0x8000_0006;
 const S_REMOTE_PORT: u32 = 0x8000_0007;
 const S_EXT_INFO: u32 = 0x9000_0001;
-/// The extension of `-O conninfo` and `-O chaninfo`.
+/// Extension of `-O conninfo` and `-O chaninfo`.
 const INFO_EXTENSION: &str = "info";
 
-/// The kind of a forward of `-O forward` and `-O cancel`.
+/// Kind of a forward of `-O forward` and `-O cancel`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardKind {
     Local,
@@ -43,8 +39,7 @@ pub enum ForwardKind {
     Dynamic,
 }
 
-/// Container for a forward as a request carries it. A port of [`UNIX_PORT`] makes the host the
-/// path of a socket.
+/// Container for a forward of a request, where [`UNIX_PORT`] makes the host a socket path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forward {
     pub kind: ForwardKind,
@@ -54,13 +49,13 @@ pub struct Forward {
     pub connect_port: u32,
 }
 
-/// A request of a client of the master.
+/// Request of a master client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Hello {
         version: u32,
     },
-    /// A session that the master runs for the client, on the descriptors that follow.
+    /// Session on the file descriptors that follow.
     NewSession {
         id: u32,
         tty: bool,
@@ -91,20 +86,19 @@ pub enum Request {
     StopListening {
         id: u32,
     },
-    /// `-O conninfo` (`connection`) and `-O chaninfo` (`channels`), of the `info` extension.
+    /// `-O conninfo` and `-O chaninfo` of the `info` extension.
     Info {
         id: u32,
         name: String,
     },
-    /// A request that this master does not know, such as `MUX_C_PROXY`, which is answered with
-    /// a failure.
+    /// Unsupported request, such as `MUX_C_PROXY`, answered with a failure.
     Other {
         kind: u32,
         id: u32,
     },
 }
 
-/// An answer of the master.
+/// Answer of the master.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Hello,
@@ -135,8 +129,7 @@ pub enum Reply {
         id: u32,
         port: u32,
     },
-    /// The answer to [`Request::Info`]: whether the master knows the name, and the text, which
-    /// `ssh` prints as it is.
+    /// Answer to [`Request::Info`] with the text that `ssh` prints.
     Info {
         id: u32,
         known: bool,
@@ -144,12 +137,11 @@ pub enum Reply {
     },
 }
 
-/// A packet that does not follow the protocol.
+/// Packet that breaks the protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Malformed;
 
-/// Returns the body of the first packet in `buf` and how many bytes it took, or `None` while the
-/// packet is incomplete.
+/// Returns the body of the first packet in `buf` and its length, or `None` while incomplete.
 pub fn take_packet(buf: &[u8]) -> Result<Option<(&[u8], usize)>, Malformed> {
     let Some(length) = buf.get(..4) else {
         return Ok(None);
@@ -161,12 +153,12 @@ pub fn take_packet(buf: &[u8]) -> Result<Option<(&[u8], usize)>, Malformed> {
     Ok(buf.get(4..4 + length).map(|body| (body, 4 + length)))
 }
 
-/// Reads the body of a packet of a client.
+/// Parses the body of a client packet.
 pub fn parse_request(body: &[u8]) -> Result<Request, Malformed> {
     let mut r = Reader(body);
     let kind = r.u32()?;
     if kind == MSG_HELLO {
-        // the extensions that may follow are not used.
+        // the extensions are not used.
         return Ok(Request::Hello { version: r.u32()? });
     }
     let id = r.u32()?;
@@ -217,7 +209,7 @@ pub fn parse_request(body: &[u8]) -> Result<Request, Malformed> {
         C_NEW_STDIO_FWD => {
             r.string()?;
             let host = r.text()?;
-            // the port comes as a number, not as the string that the document says.
+            // the port is a number, not the string that `PROTOCOL.mux` describes.
             let port = r.u32()?;
             Request::NewStdioForward { id, host, port }
         }
@@ -231,7 +223,7 @@ pub fn parse_request(body: &[u8]) -> Result<Request, Malformed> {
     Ok(request)
 }
 
-/// Whether the body of a hello of a master names the extension of `ssj`.
+/// Whether a master hello names the extension of `ssj`.
 pub fn is_ssj_hello(body: &[u8]) -> bool {
     let mut r = Reader(body);
     if r.u32() != Ok(MSG_HELLO) || r.u32().is_err() {
@@ -252,7 +244,7 @@ pub fn is_ssj_hello(body: &[u8]) -> bool {
     false
 }
 
-/// Writes the packet of an answer, with its length.
+/// Encodes an answer as a packet.
 pub fn encode_reply(reply: &Reply) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     match reply {
@@ -288,7 +280,7 @@ pub fn encode_reply(reply: &Reply) -> Vec<u8> {
     packet
 }
 
-/// Writes the packet of a request, as `ssh` sends it, for tests of a master.
+/// Encodes a request as `ssh` sends it, for tests.
 pub fn encode_request(request: &Request) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     let forward = |w: &mut Writer, kind: u32, id: u32, forward: &Forward| {

@@ -1,24 +1,23 @@
-//! What a new session runs, and whether it gets a terminal on the host, by the rules of `ssh`
-//! for the command line and the ssh config.
+//! Program and terminal of a new session, by the rules of `ssh`.
 
 use ssj_proto::bootstrap::{Launch, MAX_COMMAND_LEN, Program};
 
 use crate::cli::Args;
 use crate::tunnel::SshConfig;
 
-/// How a terminal is asked for: `-T`, `-t`, and `-tt`, or `RequestTTY` of the ssh config.
+/// Terminal request from `-T`, `-t`, `-tt`, or `RequestTTY`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RequestTty {
     No,
     Yes,
     Force,
-    /// For a shell when the input is a terminal, and not for a command.
+    /// A terminal for a shell on a terminal, and none for a command.
     #[default]
     Auto,
 }
 
 impl RequestTty {
-    /// Reads the value that `ssh -G` prints.
+    /// Parses the value that `ssh -G` prints.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "false" | "no" => Some(Self::No),
@@ -30,16 +29,15 @@ impl RequestTty {
     }
 }
 
-/// Decides the launch of a new session from the command line and, once `ssh -G` has answered,
-/// the ssh config. The command line wins over the config, as with `ssh`. `input_terminal` says
-/// whether stdin is a terminal that `ssj` reads. The second value is the warning of `ssh` when
-/// a terminal is asked for without one.
+/// Decides the launch of a new session from the command line and the ssh config.
+///
+/// The command line wins over the config. Returns the warning of `ssh` too, when a terminal is
+/// requested without one.
 pub fn decide(
     args: &Args,
     config: Option<&SshConfig>,
     input_terminal: bool,
 ) -> Result<(Launch, Option<&'static str>), String> {
-    // `Compression` of `ssh`, which `-C` turns on.
     let compress = config.is_some_and(|c| c.compression);
     let nothing = Launch {
         program: Program::Nothing,

@@ -37,7 +37,7 @@ fn bad_command_lines_are_refused() {
         vec!["--ssh-command"],
         vec!["--ssh-command", "  ", "host"],
         vec!["host with space"],
-        // the variables follow SendEnv of ssh (`-o SendEnv`), and the agent ForwardAgent.
+        // removed in favor of SendEnv and ForwardAgent of ssh.
         vec!["--send-env", "LC_THEME", "host"],
         vec!["--forward-agent", "host"],
     ] {
@@ -358,7 +358,7 @@ fn congestion_is_a_flag() {
     assert!(args(&["--congestion", "reno", "host"]).is_err());
 }
 
-// `ssh -G` says whether the agent goes, from `-A`, `-a`, and `ForwardAgent` together, as for `ssh`.
+// `ssh -G` merges `-A` and `-a` with `ForwardAgent`.
 #[test]
 fn agent_forwarding_goes_to_ssh_g_with_the_forwards() {
     assert!(args(&["host"]).unwrap().forward_options.is_empty());
@@ -446,7 +446,7 @@ fn verbose_counts_up_to_three_and_the_log_file_is_a_path() {
     assert_eq!(args(&["-v", "-v", "-v", "h"]).unwrap().verbose, 3);
     assert_eq!(args(&["-vvvvv", "h"]).unwrap().verbose, 3);
     assert_eq!(args(&["--verbose", "h"]).unwrap().verbose, 1);
-    // the log file is the one of ssh (`-E`), which gets it as well.
+    // `-E` is the log file of ssh and ssj.
     let with_file = args(&["-E", "/tmp/ssj.log", "h"]).unwrap();
     assert_eq!(
         with_file.log_file.as_deref(),
@@ -480,7 +480,7 @@ fn a_command_after_the_destination_runs_in_the_session_as_with_ssh() {
             "host",
             Some("echo hi there"),
         ),
-        // the command begins at its first word, and its options are its own.
+        // the options after the command word belong to the command.
         (vec!["host", "ls", "-l"], "host", Some("ls -l")),
         (
             vec!["--local-echo", "auto", "host", "make", "-j4"],
@@ -488,7 +488,7 @@ fn a_command_after_the_destination_runs_in_the_session_as_with_ssh() {
             Some("make -j4"),
         ),
         (vec!["a", "b", "--", "ls"], "a", Some("b -- ls")),
-        // options between the destination and the command are options, as with `ssh`.
+        // options may follow the destination.
         (vec!["host", "--name", "x"], "host", None),
         (vec!["host", "-v", "ls", "-v"], "host", Some("ls -v")),
         // a `--` ends the options, before or after the destination.
@@ -518,7 +518,7 @@ fn a_command_after_the_destination_runs_in_the_session_as_with_ssh() {
         // an empty command
         vec!["host", "--", ""],
         vec!["host", "--", " "],
-        // an existing session would not run it.
+        // an existing session would not run the command.
         vec!["--name", "work", "host", "--", "ls"],
         vec!["--auto-attach", "host", "ls"],
         vec!["host", "--name", "work", "ls"],
@@ -567,7 +567,7 @@ fn the_options_of_ssh_go_to_ssh_and_the_jump_host_gets_its_share() {
     );
     assert_eq!(parsed.jump_options, ["-F", "cfg", "-4"]);
     assert_eq!(parsed.remote_command, None);
-    // `-l` and `-p` go into the destination, and win over what it says.
+    // `-l` and `-p` override the destination.
     let parsed = args(&["-l", "me", "-p", "2222", "other@host:22"]).unwrap();
     assert_eq!(
         (parsed.destination.as_str(), parsed.ssh_port),
@@ -589,7 +589,7 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
     for (line, passed) in [
         (vec!["-Q", "cipher"], vec!["-Q", "cipher"]),
         (vec!["-Qkex"], vec!["-Qkex"]),
-        // the long options are those of ssj, which ssh does not know.
+        // the long options of ssj, which ssh does not know.
         (
             vec!["--transport", "udp", "-G", "-p", "22", "host"],
             vec!["-G", "-p", "22", "host"],
@@ -599,7 +599,7 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
             vec!["-L", "1:a:2", "-G", "host"],
             vec!["-L", "1:a:2", "-G", "host"],
         ),
-        // the value of -w and -O is no destination, and the line goes on.
+        // the values of -w and -O are no destination.
         (
             vec!["-w", "0:1", "--transport=udp", "host", "top"],
             vec!["-w", "0:1", "host", "top"],
@@ -615,9 +615,9 @@ fn an_option_that_ssj_does_not_take_runs_the_real_ssh_without_the_options_of_ssj
     }
     let replaced = args(&["--ssh-command", "ssh -F cfg", "-G", "host"]).unwrap();
     assert_eq!(replaced.ssh_command, ["ssh", "-F", "cfg"]);
-    // the query word belongs to -Q and is no destination.
+    // the query word of -Q is no destination.
     assert!(args(&["-Q"]).is_err());
-    // a word of the command is not an option of ssh.
+    // the words of the command are no options.
     let command = args(&["host", "ssh", "-L", "1:a:2", "other"]).unwrap();
     assert!(!matches!(command.command, Command::Ssh(_)));
 }
@@ -666,7 +666,7 @@ fn stdio_forward_makes_a_session_without_a_command_and_asks_ssh_g_about_it() {
         port: 5432,
     };
     assert_eq!(parsed.stdio_forward, Some(db));
-    // `ssh -G` says what `-W` turns off and on, and what the config says against it.
+    // `ssh -G` applies the forward settings of `-W`.
     assert_eq!(parsed.forward_options, ["-W", "db:5432"]);
     let error = args(&["-W", "db", "host"]).unwrap_err();
     assert_eq!(error, "Bad stdio forwarding specification 'db'");
@@ -680,7 +680,7 @@ fn no_command_makes_a_session_that_only_carries_the_forwards() {
     assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
     assert!(parsed.no_command);
     assert_eq!(parsed.forward_options, ["-L", "8080:db:5432"]);
-    // a session without a terminal cannot be joined, so it has no name to join it by.
+    // a session without a terminal cannot be joined by name.
     assert!(args(&["-N", "--name", "work", "host"]).is_err());
 }
 
@@ -704,13 +704,13 @@ fn the_line_of_sftp_names_a_subsystem_for_the_session() {
 
 #[test]
 fn master_is_taken_and_o_goes_to_the_real_ssh() {
-    // `-MM` asks before each client, which ssj does not; both make it the master.
+    // `-MM` would confirm each client, which ssj does not.
     for line in [&["-fNM", "-S", "/tmp/ctl", "host"][..], &["-MMfN", "host"]] {
         let parsed = args(line).unwrap();
         assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
         assert!(parsed.master && parsed.fork);
     }
-    // `ssh -O` speaks the protocol of the socket, which an `ssj` master answers.
+    // the real `ssh -O` talks to the master.
     let parsed = args(&["-S", "/tmp/ctl", "-O", "check", "host"]).unwrap();
     let words = ["-S", "/tmp/ctl", "-O", "check", "host"]
         .map(str::to_owned)
@@ -724,11 +724,11 @@ fn fork_goes_to_the_background_and_reads_nothing() {
     assert_eq!(parsed.command, ssj_client::cli::Command::Connect);
     assert!(parsed.fork && parsed.no_command && parsed.null_input);
     assert_eq!(parsed.foreground_pid, None);
-    // the `ssj` that goes to the background is told the one that waits in the foreground.
+    // the background process gets the foreground pid.
     let parsed = args(&["--foreground-pid", "42", "-f", "host", "sleep 9"]).unwrap();
     assert_eq!(parsed.foreground_pid, Some(42));
     assert_eq!(parsed.remote_command.as_deref(), Some("sleep 9"));
-    // with an option that the real ssh takes, its line goes on without that of ssj.
+    // the real ssh gets the line without the options of ssj.
     let parsed = args(&["--foreground-pid", "42", "-fX", "host"]).unwrap();
     let words = vec!["-fX".to_owned(), "host".to_owned()];
     assert_eq!(parsed.command, ssj_client::cli::Command::Ssh(words));

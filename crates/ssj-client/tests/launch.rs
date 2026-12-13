@@ -42,7 +42,7 @@ fn the_terminal_follows_the_rules_of_ssh_for_the_line() {
         assert_eq!(decided, wanted, "{words:?}");
         assert_eq!(warning, None, "{words:?}");
     }
-    // `-t` without a terminal to give gets the warning of `ssh`, and no terminal.
+    // `-t` without a local terminal warns, as `ssh` does.
     let (decided, warning) = decide(&args(&["-t", "host", "top"]), none, false).unwrap();
     assert_eq!(decided, launch(command("top"), false));
     assert!(warning.is_some());
@@ -59,7 +59,7 @@ fn the_config_adds_a_command_a_session_without_one_and_the_wish_for_a_terminal()
     // the line wins over the config, as with `ssh`.
     let decided = decide(&args(&["-T", "host"]), Some(&tmux), true).unwrap().0;
     assert_eq!(decided, launch(command("tmux new -A"), false));
-    // a command of the config is a command: no terminal unless one is asked for.
+    // a `RemoteCommand` gets no terminal unless requested.
     let plain = config("remotecommand uptime\nrequesttty auto\n");
     let decided = decide(&args(&["host"]), Some(&plain), true).unwrap().0;
     assert_eq!(decided, launch(command("uptime"), false));
@@ -90,7 +90,7 @@ fn a_command_on_the_line_and_one_in_the_config_are_refused_as_by_ssh() {
     let config = parse_ssh_config("remotecommand uptime\n");
     let refused = decide(&args(&["host", "ls"]), Some(&config), true).unwrap_err();
     assert_eq!(refused, "Cannot execute command-line and remote command.");
-    // a session that may run already cannot run the command of the config.
+    // an existing session would not run the command.
     assert!(decide(&args(&["--name", "work", "host"]), Some(&config), true).is_err());
 }
 
@@ -116,6 +116,6 @@ fn compression_of_ssh_goes_with_the_launch_for_the_server() {
             .0
             .compress
     );
-    // without an answer of `ssh -G`, nothing is compressed, as the default of `ssh`.
+    // without `ssh -G`, compression stays off.
     assert!(!decide(&args(&["host"]), None, true).unwrap().0.compress);
 }

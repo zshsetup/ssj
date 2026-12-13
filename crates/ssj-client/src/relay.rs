@@ -107,9 +107,9 @@ pub struct Started {
     pub port: u16,
 }
 
-/// Runs the relay on the jump host and returns once it has said its port. `agent` offers the
-/// agent of this machine to the jump host, for the login from there to the destination, and
-/// `overrides` are those of [`crate::tunnel::login_overrides`] for the jump host.
+/// Runs the relay on the jump host and returns once it reported its port.
+///
+/// `agent` offers the local agent for the login from the jump host to the destination.
 pub async fn begin(
     args: &Args,
     hop: &Hop,

@@ -1,6 +1,5 @@
-//! Entry point of `ssj`. The name it runs under picks the command line: `ssjs` and
-//! `ssj-sessions` have the commands for the sessions of a host, and every other name (`ssj`,
-//! `ssh`) has the one of `ssh`.
+//! Entry point of `ssj`, which takes the session commands as `ssjs` or `ssj-sessions`, and the
+//! command line of `ssh` under any other name.
 
 use std::path::Path;
 use std::process::ExitCode;

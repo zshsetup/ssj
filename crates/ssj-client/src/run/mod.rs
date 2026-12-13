@@ -55,16 +55,13 @@ pub enum Finished {
     /// The terminal was closed or `ssj` was told to end, and the server was asked to end the
     /// session (it could not be, if the connection was down).
     HungUp,
-    /// The connection was lost and no new one is made (`reconnect` is off). The session keeps
-    /// running on the server.
+    /// The connection was lost without reconnects. The session keeps running.
     Lost,
-    /// The output of a session without a terminal could not be written (a closed pipe), and the
-    /// session was hung up.
+    /// The output of a session on pipes was closed, and the session was hung up.
     OutputClosed,
-    /// The server could not listen for a remote forward or reach the target of `-W`, and the
-    /// session was hung up.
+    /// A remote forward or the `-W` target failed, and the session was hung up.
     ForwardFailed(String),
-    /// The stream of `-W` ended, and the session was hung up.
+    /// The `-W` stream ended, and the session was hung up.
     Forwarded,
 }
 
@@ -157,16 +154,13 @@ pub struct Params {
     /// What the line that says the session began (`[started session ...]`) names, or `None` for no
     /// line (`-q`, or no terminal).
     pub announce: Option<Announce>,
-    /// Whether a lost connection is made again. Off for a host behind a `ProxyCommand`, which a
-    /// new `ssh` would run again: the client then ends, and the session keeps running.
+    /// Whether a lost connection is made again. Off behind a `ProxyCommand`, which a new `ssh`
+    /// would run again.
     pub reconnect: bool,
-    /// The session has no terminal: the output is records of stdout and stderr (see
-    /// `ssj_proto::pipes`), and the end of the input is passed on.
+    /// Whether the session runs on pipes, with output records and an input end.
     pub raw: bool,
-    /// The remote forwards, which the server listens for.
     pub remote: crate::forward::Remote,
-    /// Set once the session has run over a link: from then on a new login goes past a shared
-    /// connection of `ssh` (see [`crate::tunnel::NO_MASTER`]).
+    /// Whether the session ran over a link, after which logins bypass a shared connection.
     pub linked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -185,7 +179,7 @@ pub struct Announce {
 pub struct Io {
     pub input: Box<dyn AsyncRead + Send + Unpin>,
     pub output: Box<dyn AsyncWrite + Send + Unpin>,
-    /// The standard error of a program without a terminal.
+    /// Stderr of a program on pipes.
     pub errors: Box<dyn AsyncWrite + Send + Unpin>,
     pub size: WindowSize,
     /// New window sizes.
@@ -196,21 +190,19 @@ pub struct Io {
     /// The terminal was closed (SIGHUP) or `ssj` was told to end (SIGTERM). A channel that never
     /// sends is fine.
     pub hangups: mpsc::UnboundedReceiver<()>,
-    /// The connections that the listeners of the forwards took. A channel that never sends is
-    /// fine.
+    /// Accepted forward connections.
     pub forwards: mpsc::Receiver<crate::forward::Accepted>,
-    /// The stream of `-W`, whose end ends the session.
+    /// Stream of `-W`, whose end ends the session.
     pub stdio: Option<crate::forward::Stdio>,
-    /// The `ssj` of `-f` that waits in the foreground until the session runs.
+    /// Foreground process of `-f`, until the session runs.
     pub background: Option<crate::background::Background>,
-    /// The requests of the clients of the master (`-M`), for one.
+    /// Requests of the master clients (`-M`).
     pub control: Option<mpsc::Receiver<crate::master::Command>>,
 }
 
 /// Runs the client for a parsed command line and returns the exit code.
 pub fn run(args: Args) -> ExitCode {
-    // before any thread runs, and before the log is opened: the `ssj` that goes to the
-    // background does both.
+    // before any thread or log, which the background process makes.
     if args.fork && args.command == Command::Connect && args.foreground_pid.is_none() {
         return crate::background::wait_in_foreground();
     }
@@ -254,15 +246,15 @@ async fn session(mut args: Args) -> u8 {
         args.ssh_command = vec![real.to_string_lossy().into_owned()];
     }
     if args.command == Command::Connect && args.no_command {
-        // as `ssh -N`, which runs no command, wants no terminal, and reads nothing.
+        // as `ssh -N`: no command, no terminal, and no input.
         (args.raw, args.null_input, args.remote_command) = (true, true, None);
         args.server_args
             .extend(["--raw", "--no-command"].map(str::to_owned));
     } else if args.command == Command::Connect {
         let input_terminal =
             !args.null_input && std::io::IsTerminal::is_terminal(&std::io::stdin());
-        // a guess from the line alone, for the arguments of the login, which starts before `ssh -G`
-        // answers. The start line carries the decision with the config (see `crate::launch`).
+        // a guess from the line for the login, which starts before `ssh -G` answers. The start
+        // line carries the final decision.
         args.raw = match crate::launch::decide(&args, None, input_terminal) {
             Ok((launch, _)) => !launch.terminal,
             Err(message) => {
@@ -294,7 +286,7 @@ async fn session(mut args: Args) -> u8 {
         Command::Complete { host, connected } => complete(host.as_deref(), connected),
         Command::Ssh(words) => {
             eprintln!("ssj: {}", crate::real_ssh::exec(&args.ssh_command, &words));
-            // the code of `ssh` for an error of its own
+            // the exit code of `ssh` for its own errors
             255
         }
         Command::Dropin { enable, dir } => crate::dropin::run(enable, dir.as_deref()),
@@ -305,7 +297,7 @@ async fn session(mut args: Args) -> u8 {
             if let Some(name) = &args.name {
                 extra.extend(["--name".to_owned(), name.as_str().to_owned()]);
             } else if args.auto_attach && args.remote_command.is_none() {
-                // a command runs in a session of its own, which a running one would not do.
+                // a command needs a new session.
                 extra.push("--reuse".to_owned());
             }
             let attach = !extra.is_empty();
@@ -335,10 +327,7 @@ async fn session(mut args: Args) -> u8 {
     }
 }
 
-/// Reports SIGHUP (the terminal went away) and SIGTERM (`kill`): `ssj` then ends the session, as
-/// `ssh` would end its shell. Losing the connection is a different thing and keeps the session.
-///
-/// With `interrupt` a Ctrl-C counts as well (see [`crate::terminal::hang_up_on_interrupt`]).
+/// Reports SIGHUP and SIGTERM, and SIGINT with `interrupt`, on which `ssj` ends the session.
 fn hangup_signals(interrupt: bool) -> mpsc::UnboundedReceiver<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     let interrupt = interrupt.then(SignalKind::interrupt);
@@ -377,26 +366,25 @@ fn notice(args: &Args, text: &str) {
     }
 }
 
-/// Container for a session through a master (`ssh -S PATH host cmd`), which the server has
-/// started beside the session of the master, on the descriptors of the client of the master.
+/// Container for a sibling session of a master client, on the file descriptors of that client.
 pub struct Sibling {
     pub identity: ssj_net::Identity,
-    /// The UDP address of the new session.
+    /// UDP address of the session.
     pub addr: std::net::SocketAddr,
     pub connect: ssj_proto::bootstrap::Connect,
     pub env: Env,
     pub size: WindowSize,
-    /// Whether the session has a terminal, which the client of the master has put into raw mode.
+    /// Whether the session has a terminal, which the master client set to raw mode.
     pub terminal: bool,
     pub stdin: std::os::fd::OwnedFd,
     pub stdout: std::os::fd::OwnedFd,
     pub stderr: std::os::fd::OwnedFd,
-    /// Ends the session: the client of the master has gone.
+    /// Receiver that ends the session when the master client is gone.
     pub hangups: mpsc::UnboundedReceiver<()>,
 }
 
-/// Runs a session through a master until it ends. It reconnects over UDP as any session does,
-/// and has no other way: a stream of `ssh` would need a login.
+/// Runs a sibling session until it ends. It reconnects over UDP only, since `ssh` would need a
+/// login.
 pub async fn run_sibling(sibling: Sibling) -> Result<Finished, String> {
     let Sibling {
         identity,
@@ -412,7 +400,7 @@ pub async fn run_sibling(sibling: Sibling) -> Result<Finished, String> {
     } = sibling;
     let (resizes_tx, resizes) = mpsc::unbounded_channel();
     if terminal && let Ok(tty) = stdin.try_clone() {
-        // the client of the master passes its `SIGWINCH` to the master, as `ssh` does.
+        // the master client forwards `SIGWINCH`, as `ssh` does.
         tokio::spawn(async move {
             let Ok(mut changes) = signal(SignalKind::window_change()) else {
                 return;

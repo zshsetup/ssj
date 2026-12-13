@@ -33,7 +33,7 @@ const MOVE_TO_QUIC_AFTER: Duration = Duration::from_secs(1);
 /// A resize is sent when no newer one has come for this long.
 const RESIZE_QUIET: Duration = Duration::from_millis(50);
 const PING_EVERY: Duration = Duration::from_secs(1);
-/// Time stdout gets for the rest of the stream of `-W` once the stream is done.
+/// Time limit for writing the rest of the `-W` stream to stdout.
 const STDOUT_PATIENCE: Duration = Duration::from_secs(10);
 /// Most output that is written to the terminal in one go.
 const OUTPUT_BATCH: usize = 256 * 1024;
@@ -124,8 +124,8 @@ impl Client {
                 .clone()
                 .map(|socket| Forward::new(socket, link.out.clone())),
         };
-        // the streams send again what the link before may have lost, and the server is asked for
-        // the listeners of the remote forwards, which it answers on every link.
+        // the streams resend what the last link may have lost, and the listeners are requested
+        // again.
         self.hub.reconnect();
         for (index, (at, _)) in self.params.remote.forwards.iter().enumerate() {
             let index = u32::try_from(index).expect("fewer than MAX_LISTENERS");
@@ -228,8 +228,8 @@ impl Client {
         }
     }
 
-    /// Goes to the background for `-f` once the session runs, and under `ExitOnForwardFailure`
-    /// once the server has answered for every remote forward, as `ssh -f` does.
+    /// Goes to the background for `-f` once the session runs, and, with `ExitOnForwardFailure`,
+    /// every remote forward is answered.
     fn go_to_background(&mut self) {
         let waiting = self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a);
         if self.background.is_none() || waiting {
@@ -241,15 +241,14 @@ impl Client {
         }
     }
 
-    /// Ends the session once the stream of `-W` is done in both directions and stdout took the
-    /// rest, as `ssh -W` ends with its channel.
+    /// Ends the session once the `-W` stream is done and stdout took the rest.
     async fn stdio_ended(&mut self, link: &mut Link) -> Option<Pumped> {
         let (id, _) = self.stdio.as_ref()?;
         if self.hub.is_open(*id) {
             return None;
         }
         let (_, written) = self.stdio.take()?;
-        // a reader of stdout that stopped reading must not hold `ssj` forever.
+        // a stalled stdout reader must not hold `ssj` forever.
         if timeout(STDOUT_PATIENCE, written).await.is_err() {
             vlog!(1, "stdout took no more of the stream of -W: leaving");
         }
@@ -258,11 +257,11 @@ impl Client {
         Some(Pumped::Done(Finished::Forwarded))
     }
 
-    /// Connects a stream that the server opened for a remote forward to the target of the forward.
+    /// Connects a stream of a remote forward to its target.
     fn connect_stream(&mut self, id: StreamId, target: &Target) {
         let target = match target {
             Target::Forward(index) => self.remote_target(*index),
-            // the server opens streams only for the remote forwards of the client.
+            // the server opens streams only for remote forwards.
             _ => None,
         };
         let Some(target) = target else {
@@ -276,8 +275,7 @@ impl Client {
         });
     }
 
-    /// Notes that the server listens for a remote forward, and says the port that it picked for
-    /// one of port 0, once, as `ssh` does.
+    /// Records a listening remote forward, and prints the picked port for port 0, as `ssh` does.
     fn on_listening(&mut self, index: u32, port: u16) {
         let Some((at, target)) = self.remote_forward(index) else {
             return;
@@ -292,8 +290,8 @@ impl Client {
         vlog!(1, "forward: the host listens on port {port} for {target:?}");
     }
 
-    /// Reports a remote forward that the server cannot listen for, once. Returns the message
-    /// with which `ssj` ends under `ExitOnForwardFailure`.
+    /// Reports a failed remote forward once, and returns the exit message under
+    /// `ExitOnForwardFailure`.
     fn on_listen_failed(&mut self, index: u32, reason: &str) -> Option<String> {
         let (at, _) = self.remote_forward(index)?;
         let place = match &at {
@@ -308,7 +306,7 @@ impl Client {
         None
     }
 
-    /// Returns the remote forward of `index` the first time that the server answers for it.
+    /// Returns remote forward `index` on its first answer only.
     fn remote_forward(&mut self, index: u32) -> Option<(ListenAt, Target)> {
         let i = usize::try_from(index).ok()?;
         let answered = self.answered.get_mut(i)?;
@@ -318,7 +316,7 @@ impl Client {
         self.params.remote.forwards.get(i).cloned()
     }
 
-    /// Writes a line on stderr, which in a terminal session needs its own carriage return.
+    /// Writes a line to stderr, with a carriage return in a terminal session.
     fn say(&self, text: &str) {
         let end = if self.params.raw { "\n" } else { "\r\n" };
         let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}{end}"));
@@ -414,8 +412,8 @@ impl Client {
                 return Ok(Some(Pumped::Done(Finished::Detached)));
             }
             ServerFrame::Exit(status) => {
-                // under `ExitOnForwardFailure` a failed remote forward decides the end, as with
-                // `ssh`, even after a command that ended at once.
+                // with `ExitOnForwardFailure`, a failed remote forward decides the exit, as with
+                // `ssh`.
                 if self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a) {
                     vlog!(
                         1,
@@ -507,9 +505,9 @@ impl Client {
         Ok(())
     }
 
-    /// Writes the output of a session without a terminal to stdout and stderr, as its records say,
-    /// with the frames that are waiting behind it. A closed output (`ssj host cmd | head`) hangs
-    /// the session up, as `ssh` ends a command whose output nobody reads.
+    /// Writes the records of a session on pipes to stdout and stderr.
+    ///
+    /// A closed output hangs up the session, as `ssh` ends a command whose output nobody reads.
     async fn write_records(
         &mut self,
         mut data: Vec<u8>,
@@ -529,7 +527,7 @@ impl Client {
                         out = true;
                     }
                     Channel::Stderr => {
-                        // what went to stdout before comes first on a terminal that shows both.
+                        // flushing stdout keeps the order on a shared terminal.
                         if out {
                             self.io.output.flush().await?;
                         }
@@ -761,8 +759,7 @@ impl Client {
         } else {
             self.params.stream_dead_after * 3
         };
-        // without reconnects (a `ProxyCommand` on the way) neither: no new connection could take
-        // over, so the stream lasts as long as its `ssh`, as plain `ssh` would.
+        // without reconnects (a `ProxyCommand`), no new connection could take over.
         if !self.params.reconnect {
             return None;
         }
@@ -799,7 +796,7 @@ fn far() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(86_400)
 }
 
-/// Writes the target of a forward as `ssh` does.
+/// Formats the target of a forward as `ssh` does.
 fn show_target(target: &Target) -> String {
     match target {
         Target::Tcp { host, port } => format!("{host}:{port}"),
@@ -808,7 +805,7 @@ fn show_target(target: &Target) -> String {
     }
 }
 
-/// Waits for the next request of a client of the master, if there is a master.
+/// Waits for the next request of a master client, if this is a master.
 async fn next_command(
     control: &mut Option<tokio::sync::mpsc::Receiver<crate::master::Command>>,
 ) -> Option<crate::master::Command> {

@@ -1,6 +1,5 @@
-//! What the session does for the clients of its master (see [`crate::master`]): the end of
-//! `-O exit`, and the remote forwards of `-O forward -R` and `-O cancel -R`, which the server
-//! makes beside those of the command line, with indices after theirs.
+//! Requests of the master clients that the session handles: `-O exit`, remote forwards, and
+//! sibling sessions.
 
 use std::collections::HashMap;
 
@@ -18,29 +17,28 @@ use crate::vlog;
 /// Container for the remote forwards of the clients of the master.
 #[derive(Default)]
 pub(super) struct Added {
-    /// The forwards, by their index after those of the command line. A cancelled one is `None`,
-    /// since an index is not used again.
+    /// Forwards by index after those of the command line. A cancelled one is `None`.
     forwards: Vec<Option<(ListenAt, Target)>>,
-    /// The answers that wait for the server, by index: the id of the request, whether it asked
-    /// for any port, and where the answer goes.
+    /// Pending answers by index: the request id, whether any port was asked, and the reply
+    /// channel.
     waiting: HashMap<u32, (u32, bool, oneshot::Sender<Reply>)>,
-    /// The streams of the forwards of stdio through the master, with whom to tell their end.
+    /// Stdio forward streams of master clients, with their end notification.
     streams: Vec<(StreamId, oneshot::Sender<()>)>,
-    /// The sessions that the server starts for clients of the master, by request.
+    /// Sibling sessions being started, by request.
     spawns: HashMap<u32, Spawning>,
     next_spawn: u32,
 }
 
-/// Where the connection data of a session through the master goes.
+/// Reply channel for the connect data of a sibling session.
 type Spawning = oneshot::Sender<Result<Connect, String>>;
 
 impl Client {
-    /// The index of the first forward of the master.
+    /// Returns the index of the first master forward.
     fn first_added(&self) -> usize {
         self.params.remote.forwards.len()
     }
 
-    /// Returns the remote forward of `index`, of the command line or of the master.
+    /// Returns remote forward `index` of the command line or the master.
     pub(super) fn remote_target(&self, index: u32) -> Option<Target> {
         let i = usize::try_from(index).ok()?;
         match i.checked_sub(self.first_added()) {
@@ -54,9 +52,8 @@ impl Client {
         }
     }
 
-    /// Asks the server on a new link for the listeners of the forwards of the master as well. A
-    /// session that a client waits for is not asked for again: the server forgets the answers of
-    /// a link, and the client makes a connection of its own.
+    /// Asks for the listeners of the master forwards on a new link, and fails pending sibling
+    /// sessions, whose answers the server forgets.
     pub(super) fn listen_again(&mut self, link: &Link) {
         for (_, spawning) in self.added.spawns.drain() {
             let _ = spawning.send(Err("the connection of the master was lost".to_owned()));
@@ -70,7 +67,7 @@ impl Client {
         }
     }
 
-    /// Carries out a request of a client of the master.
+    /// Handles a request of a master client.
     pub(super) fn on_command(&mut self, command: Command, link: &Link) -> Option<Pumped> {
         match command {
             Command::Terminate => {
@@ -93,7 +90,7 @@ impl Client {
                     .forwards
                     .iter()
                     .chain(self.added.forwards.iter().flatten());
-                // one that runs already is fine, as with `ssh`.
+                // an existing forward is fine, as with `ssh`.
                 if known.into_iter().any(|(a, t)| *a == at && *t == target) {
                     let _ = reply.send(Reply::Ok { id });
                     return None;
@@ -179,12 +176,12 @@ impl Client {
         None
     }
 
-    /// Passes the answer of the server for a session through the master to the client.
+    /// Passes the answer for a sibling session to the client.
     pub(super) fn answer_spawn(&mut self, request: u32, answer: Result<String, String>) {
         let Some(spawning) = self.added.spawns.remove(&request) else {
             return;
         };
-        // the frame has the line without its newline, which the parser wants.
+        // the parser needs the newline that the frame omits.
         let answer = answer.and_then(|line| match parse_connect(format!("{line}\n").as_bytes()) {
             Ok(Some(connect)) => Ok(connect),
             _ => Err("the server answered with a broken connect line".to_owned()),
@@ -192,14 +189,13 @@ impl Client {
         let _ = spawning.send(answer);
     }
 
-    /// Tells the clients of the master whose streams have ended.
+    /// Notifies master clients whose streams ended.
     pub(super) fn end_streams(&mut self) {
         let hub = &self.hub;
         self.added.streams.retain(|(id, _)| hub.is_open(*id));
     }
 
-    /// Passes the answer of the server for a forward of the master to its client. Returns
-    /// whether the index was one of the master.
+    /// Passes the answer for a master forward to its client, and returns whether `index` is one.
     pub(super) fn answer_added(&mut self, index: u32, answer: Result<u16, &str>) -> bool {
         let Some(added) = usize::try_from(index)
             .ok()
@@ -208,7 +204,7 @@ impl Client {
             return false;
         };
         let Some((id, any_port, reply)) = self.added.waiting.remove(&index) else {
-            // an answer on a later link, which nobody waits for.
+            // a repeated answer on a later link.
             return true;
         };
         let answer = match answer {
@@ -218,7 +214,7 @@ impl Client {
             },
             Ok(_) => Reply::Ok { id },
             Err(reason) => {
-                // a forward that does not listen is not asked for again.
+                // a failed forward is not requested again.
                 if let Some(forward) = self.added.forwards.get_mut(added) {
                     *forward = None;
                 }

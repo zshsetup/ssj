@@ -1,11 +1,11 @@
-//! `ssjs dropin`: a link named `ssh` to this program, so that every `ssh` command is `ssj`.
+//! `ssjs dropin`: a link named `ssh` to this program.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::real_ssh::{all_in, is_ssj, same_file};
 
-/// Returns the directory of the link when none is given: `~/.local/bin`.
+/// Returns the default directory of the link, `~/.local/bin`.
 pub fn default_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
@@ -13,10 +13,11 @@ pub fn default_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "HOME is not set; give the directory with --dir".to_owned())
 }
 
-/// Makes `dir/ssh` a link to `me`, and returns what to tell the user.
+/// Makes `dir/ssh` a link to `me`, and returns the messages for the user.
 ///
-/// A file there that is not a link to `ssj` is left alone, and without another `ssh` in `path`
-/// nothing is made, since `ssj` needs the real one.
+/// # Errors
+///
+/// Returns `Err` when `path` has no real `ssh`, another file is in the way, or the link fails.
 pub fn enable(dir: &Path, me: &Path, path: &OsStr) -> Result<Vec<String>, String> {
     let link = dir.join("ssh");
     let real = all_in(path)
@@ -50,7 +51,7 @@ pub fn enable(dir: &Path, me: &Path, path: &OsStr) -> Result<Vec<String>, String
             real.parent().unwrap_or(&real).display()
         ));
     } else if all_in(path).next().is_some_and(|first| !is_ssj(&first, me)) {
-        // the link does nothing where the real one comes first in PATH.
+        // the link has no effect behind the real ssh in PATH.
         said.push(format!(
             "note: {} comes before {} in PATH, so ssh is still the real one",
             real.display(),
@@ -60,7 +61,7 @@ pub fn enable(dir: &Path, me: &Path, path: &OsStr) -> Result<Vec<String>, String
     Ok(said)
 }
 
-/// Removes `dir/ssh` if it is a link to `ssj`, and returns what to tell the user.
+/// Removes `dir/ssh` if it links to `ssj`, and returns the message for the user.
 pub fn disable(dir: &Path, me: &Path) -> Result<String, String> {
     let link = dir.join("ssh");
     if link.symlink_metadata().is_err() {
@@ -79,7 +80,7 @@ pub fn disable(dir: &Path, me: &Path) -> Result<String, String> {
     ))
 }
 
-/// Checks whether `link` is a link to this program, or to another `ssj` such as an older one.
+/// Whether `link` points to this program or another `ssj`.
 fn is_ours(link: &Path, me: &Path) -> bool {
     let is_link = link
         .symlink_metadata()

@@ -136,22 +136,22 @@ fn a_setting_that_ssj_does_not_take_yet_is_named_for_the_real_ssh() {
         // ssj makes the local forwards itself.
         ("localforward 8080 [localhost]:80\n", None),
         ("remoteforward 9000 [localhost]:22\n", None),
-        // a remote forward without a target answers SOCKS on the host, which ssj does not.
+        // ssj does not answer SOCKS on the host.
         ("remoteforward 9000 [socks]:0\n", Some("RemoteForward")),
         // and the dynamic ones.
         ("localforward 1 [a]:2\ndynamicforward 1080\n", None),
         ("forwardx11 yes\n", Some("ForwardX11")),
-        // ssj is the master of `-M` and `ControlMaster yes` itself (see `ssj_client::master`).
+        // ssj is a master itself.
         ("controlmaster true\n", None),
         ("forwardx11 no\nsessiontype default\ntunnel false\n", None),
-        // a subsystem runs in ssj as well (see `ssj_client::launch`).
+        // ssj runs subsystems.
         ("sessiontype subsystem\n", None),
-        // `-N` and `-W` make it, and the config alone is decided with the command line.
+        // decided together with the command line.
         ("sessiontype none\n", None),
-        // ssj runs the command of the config itself (see `ssj_client::launch`).
+        // ssj runs `RemoteCommand` itself.
         ("remotecommand tmux attach\n", None),
         ("remotecommand none\nforkafterauthentication no\n", None),
-        // `-f` on the line is in ssj, and so the config alone is decided where the line is known.
+        // decided together with `-f` of the command line.
         ("forkafterauthentication yes\n", None),
     ] {
         assert_eq!(parse_ssh_config(lines).for_real_ssh, setting, "{lines:?}");
@@ -190,11 +190,11 @@ fn a_login_after_the_session_ran_goes_past_a_shared_connection() {
         "host",
     ];
     let args = ssj_client::cli::parse(words.map(str::to_owned)).unwrap();
-    // the first login may use a master, which is as fresh as the network.
+    // the first login may use a shared connection.
     assert_eq!(login_options(&args, false), args.ssh_options);
     assert!(args.ssh_options.contains(&"-S".to_owned()));
-    // a reconnect follows a lost network, which a master may not have noticed. `ssh` takes the
-    // first value of an option, so the setting comes before those of the user.
+    // a reconnect bypasses a shared connection, which may be dead. `ssh` takes the first value,
+    // so the option comes first.
     assert_eq!(
         login_options(&args, true),
         [
@@ -211,7 +211,7 @@ fn a_login_after_the_session_ran_goes_past_a_shared_connection() {
 #[test]
 fn the_logins_of_ssj_turn_off_what_the_config_would_run_in_their_place() {
     let overrides = |text: &str| login_overrides(&parse_ssh_config(text));
-    // an `ssh` before `RemoteCommand` and `SessionType` would refuse the options.
+    // an older `ssh` would refuse the options.
     assert!(overrides("sessiontype default\nrequesttty auto\n").is_empty());
     assert_eq!(
         overrides("remotecommand tmux\nsessiontype none\n"),
@@ -221,7 +221,7 @@ fn the_logins_of_ssj_turn_off_what_the_config_would_run_in_their_place() {
         overrides("sessiontype subsystem\n"),
         ["-o", "SessionType=default"]
     );
-    // a master of ssj listens on the socket, which its logins would take.
+    // the logins of an ssj master must not take its socket.
     assert_eq!(
         overrides("controlmaster true\ncontrolpath /tmp/ctl\n"),
         ["-o", "ControlMaster=no", "-o", "ControlPath=none"]

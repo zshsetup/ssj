@@ -194,10 +194,9 @@ struct Client {
     compress: bool,
     compressor: Compressor,
     stdin_open: bool,
-    /// The input of a session without a terminal has ended, and the server is told on every
-    /// connection.
+    /// Whether the input of a session on pipes ended, which every connection repeats.
     input_ended: bool,
-    /// Reads the records of a session without a terminal, across connections.
+    /// Parser of the records of a session on pipes, across connections.
     records: Parser,
     chunk: Vec<u8>,
     size: WindowSize,
@@ -210,28 +209,26 @@ struct Client {
     status_shown: Option<String>,
     /// Since when the status waits for the end of a sequence of the remote side.
     status_blocked_since: Option<Instant>,
-    /// The streams of the forwards, which outlive the links.
+    /// Forwarded streams, which outlive the links.
     hub: Hub,
-    /// Remote forwards that the server has answered for, so that each is reported once.
+    /// Whether the server answered each remote forward, so each is reported once.
     answered: Vec<bool>,
-    /// The exit code of a command that ended before the server answered for every remote
-    /// forward, under `ExitOnForwardFailure`.
+    /// Exit code held back until every remote forward is answered (`ExitOnForwardFailure`).
     held_exit: Option<u8>,
-    /// The sockets to the local targets of the streams that the server opens, as their
-    /// connects end.
+    /// Sender for finished connects of streams that the server opens.
     connects: mpsc::UnboundedSender<(StreamId, Connected)>,
     connects_rx: mpsc::UnboundedReceiver<(StreamId, Connected)>,
-    /// The stream of `-W`, and the task that writes it to stdout.
+    /// Stream of `-W` and the task that writes it to stdout.
     stdio: Option<(StreamId, tokio::task::JoinHandle<()>)>,
-    /// The `ssj` of `-f` that waits in the foreground, until the session runs.
+    /// Foreground process of `-f`, until the session runs.
     background: Option<crate::background::Background>,
-    /// The requests of the clients of the master (`-M`), if this is one.
+    /// Requests of the master clients, if this is a master (`-M`).
     control: Option<mpsc::Receiver<crate::master::Command>>,
-    /// The remote forwards that the clients of the master added.
+    /// Remote forwards that the master clients added.
     added: control::Added,
 }
 
-/// The socket to the target of a stream, or why it was not reached.
+/// Socket to the target of a stream, or why it was not reached.
 type Connected = Result<Box<dyn ssj_net::streams::Socket>, String>;
 
 /// Runs one session until it ends, and returns how it ended.
@@ -246,7 +243,7 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
     let net = Some(std::mem::replace(&mut io.net, mpsc::unbounded_channel().1));
     let answered = vec![false; params.remote.forwards.len()];
     let (connects, connects_rx) = mpsc::unbounded_channel();
-    // the stream of `-W` opens once, and goes on over every link.
+    // the stream of `-W` opens once and continues over every link.
     let mut hub = Hub::new(Side::Client);
     let background = io.background.take();
     let control = io.control.take();
@@ -425,8 +422,7 @@ impl Client {
         else {
             return;
         };
-        // without the message of the day of a login, nothing else says when the session begins.
-        // The terminal of the input is raw by now, hence the carriage return.
+        // nothing else announces the session. The terminal is raw, hence the carriage return.
         let what = if *started || matches!(hello, Hello::Start { .. }) {
             "started session"
         } else {
@@ -439,9 +435,8 @@ impl Client {
         // no transport: the first connection is often the `ssh` channel, which hands over to QUIC
         // a moment later, and `-v` tells both.
         let line = format!("[{what} {session} on {destination}]\r\n");
-        // stderr, as `ssh` does for its own lines: the standard output carries only the output of
-        // the session, also into a pipe (`ssj host ls | xxd`). The flush keeps the order on
-        // a terminal that both go to.
+        // stderr, as for `ssh`, so stdout carries only session output. The flush keeps the order
+        // on a shared terminal.
         let _ = self.io.output.flush().await;
         let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
@@ -580,9 +575,9 @@ impl Client {
         }
     }
 
-    /// Notes the end of the input. A session without a terminal passes it on to the program, now
-    /// over `link` and on every later connection; a shell on a terminal keeps running, as with
-    /// `ssh`.
+    /// Records the end of the input, and passes it on for a session on pipes.
+    ///
+    /// A shell on a terminal keeps running, as with `ssh`.
     fn end_input(&mut self, link: Option<&mpsc::UnboundedSender<ClientFrame>>) {
         self.stdin_open = false;
         if !self.params.raw {

@@ -1,5 +1,4 @@
-//! The settings of `ssj` in its environment, one `SSJ_*` variable for each, as `SSH_AUTH_SOCK` is
-//! for `ssh`. Flags on the command line override them.
+//! Settings of `ssj` from `SSJ_*` variables, which the flags override.
 
 use clap::ValueEnum;
 use ssj_net::Congestion;
@@ -22,7 +21,7 @@ pub enum AutoInstall {
 /// A byte typed at the terminal, or `None` for none.
 type Key = Option<u8>;
 
-/// The variables, each with its values and what it is for, for the man page.
+/// Variables with their values and descriptions, for the man page.
 pub const VARIABLES: [(&str, &str, &str); 8] = [
     (
         "SSJ_AUTO_INSTALL",
@@ -70,16 +69,16 @@ pub const VARIABLES: [(&str, &str, &str); 8] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub auto_install: AutoInstall,
-    /// The detach key, or `None` for none.
+    /// Detach key, or `None` for none.
     pub detach_key: Key,
-    /// The words of the command that replaces `ssh`.
+    /// Command that replaces `ssh`.
     pub ssh_command: Vec<String>,
     pub transport: Transport,
     pub relay: Relay,
     /// Whether `ssj host` joins the only session without a client.
     pub auto_attach: bool,
     pub local_echo: LocalEcho,
-    /// `None` leaves it to the server.
+    /// Congestion control, or `None` for the choice of the server.
     pub congestion: Option<Congestion>,
 }
 
@@ -98,7 +97,7 @@ impl Default for Config {
     }
 }
 
-/// One of the words of a [`ValueEnum`], as the flag of the same name takes them.
+/// Parses a [`ValueEnum`] word, as the flag of the same name takes it.
 fn choice<T: ValueEnum>(text: &str) -> Result<T, String> {
     T::from_str(text, true).map_err(|_| {
         let words: Vec<String> = T::value_variants()
@@ -109,7 +108,7 @@ fn choice<T: ValueEnum>(text: &str) -> Result<T, String> {
     })
 }
 
-/// `yes` or `no`, as in the ssh config.
+/// Parses `yes` or `no`.
 fn yes_no(text: &str) -> Result<bool, String> {
     match text.to_ascii_lowercase().as_str() {
         "yes" => Ok(true),
@@ -119,13 +118,12 @@ fn yes_no(text: &str) -> Result<bool, String> {
 }
 
 impl Config {
-    /// Reads the `SSJ_*` variables of the environment, and rejects bad values. An empty variable
-    /// counts as one that is not set.
+    /// Reads the `SSJ_*` variables, where an empty variable counts as unset.
     pub fn from_env() -> Result<Self, String> {
         Self::from_vars(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
     }
 
-    /// Reads the settings from `var`, which gives the value of a variable.
+    /// Reads the settings from `var`, which returns the value of a variable.
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let mut config = Self::default();
         for (name, _, _) in VARIABLES {

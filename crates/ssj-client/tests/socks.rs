@@ -2,7 +2,7 @@ use ssj_client::socks::request;
 use ssj_proto::stream::Target;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-/// Sends `asked` to [`request`], and returns its result, its answer, and what it left unread.
+/// Sends `asked` to [`request`], and returns the result, the answer, and the unread rest.
 async fn ask(asked: &[u8]) -> (Result<Target, String>, Vec<u8>, Vec<u8>) {
     let (mut client, mut server) = duplex(4096);
     client.write_all(asked).await.unwrap();
@@ -63,7 +63,7 @@ async fn the_requests_of_socks_4_4a_and_5_name_their_targets() {
         let (result, got, rest) = ask(&[&asked[..], b"GET /"].concat()).await;
         assert_eq!(result, Ok(target), "{asked:?}");
         assert_eq!(got, answer, "{asked:?}");
-        // what the program sends after the request belongs to the stream.
+        // bytes after the request belong to the stream.
         assert_eq!(rest, b"GET /", "{asked:?}");
     }
 }

@@ -1,11 +1,10 @@
-//! The `ssh` that `ssj` runs when `ssj` itself is installed as `ssh`.
+//! The real `ssh` when `ssj` is installed as `ssh`.
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// Returns the first `ssh` in `PATH` that is not `ssj`, if the first one is `ssj`. Otherwise plain
-/// `ssh` finds the right one, and the answer is `None`.
+/// Returns the first `ssh` in `PATH` that is not `ssj`, or `None` if the first one is real.
 pub fn find() -> Option<PathBuf> {
     let me = this_program()?;
     let path = std::env::var_os("PATH")?;
@@ -17,14 +16,12 @@ pub fn find() -> Option<PathBuf> {
     candidates.find(|file| !is_ssj(file, &me))
 }
 
-/// Checks whether `file` is `ssj`: a link to this program, or anything that answers `-V` as
-/// `ssj` does, such as a copy of it or a script that runs it.
+/// Whether `file` is `ssj`: a link to this program, or anything that answers `-V` as `ssj`.
 pub fn is_ssj(file: &Path, me: &Path) -> bool {
     same_file(file, me) || answers_as_ssj(file)
 }
 
-/// Runs `file -V`, which makes no connection, and checks whether the answer is that of `ssj`.
-/// An `ssh` that does not answer within 2 seconds counts as a real one.
+/// Whether `file -V` answers as `ssj` within 2 seconds.
 fn answers_as_ssj(file: &Path) -> bool {
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -53,7 +50,7 @@ fn answers_as_ssj(file: &Path) -> bool {
             }
         }
     }
-    // OpenSSH answers on stderr, `ssj` (through `clap`) on stdout; the answers are one short line.
+    // OpenSSH answers on stderr and `ssj` on stdout, with one short line.
     let mut answer = String::new();
     for stream in [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn Read>),
@@ -72,7 +69,7 @@ pub fn this_program() -> Option<PathBuf> {
     std::env::current_exe().ok()?.canonicalize().ok()
 }
 
-/// Lists every executable `ssh` in the directories of `path`, in their order.
+/// Returns every executable `ssh` in the directories of `path`, in order.
 pub fn all_in(path: &OsStr) -> impl Iterator<Item = PathBuf> {
     std::env::split_paths(path)
         .map(|dir| dir.join("ssh"))
@@ -84,12 +81,12 @@ fn executable(file: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Checks whether `file`, with its links resolved, is `me`, which is resolved already.
+/// Whether `file` resolves to `me`, which is resolved already.
 pub fn same_file(file: &Path, me: &Path) -> bool {
     file.canonicalize().is_ok_and(|real| real == me)
 }
 
-/// Replaces this process with `ssh_command` and `words`, and returns why that failed.
+/// Replaces this process with `ssh_command` and `words`, and returns the error on failure.
 pub fn exec(ssh_command: &[String], words: &[String]) -> String {
     use std::os::unix::process::CommandExt;
     let Some((program, first)) = ssh_command.split_first() else {

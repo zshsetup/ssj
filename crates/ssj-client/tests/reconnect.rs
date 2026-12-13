@@ -327,7 +327,7 @@ struct Terminal {
     resizes: mpsc::UnboundedSender<WindowSize>,
     /// The terminal was closed.
     hangup: mpsc::UnboundedSender<()>,
-    /// Takes connections as the listeners of the forwards would.
+    /// Sender for accepted forward connections.
     forwards: mpsc::Sender<ssj_client::forward::Accepted>,
 }
 
@@ -447,15 +447,15 @@ fn start_client_tiers(
     )
 }
 
-/// How a client of [`start_client_inner`] joins, and what it brings.
+/// Container for the options of [`start_client_inner`].
 #[derive(Default)]
 struct Joining {
     attach: bool,
     hangup_detaches: bool,
     remote: Remote,
-    /// The stream of `-W`.
+    /// Stream of `-W`.
     stdio: Option<ssj_client::forward::Stdio>,
-    /// The requests of the clients of a master.
+    /// Requests of the master clients.
     control: Option<mpsc::Receiver<ssj_client::master::Command>>,
 }
 
@@ -1727,8 +1727,7 @@ async fn a_session_on_tcp_moves_to_quic_when_the_network_changes_and_quic_works(
     );
 }
 
-/// Sends `data` into the socket of a forward, closes its sending half, and returns what came
-/// back.
+/// Sends `data` through a forward, closes the sending half, and returns the answer.
 async fn send_through(
     mut socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     data: Vec<u8>,
@@ -1774,7 +1773,7 @@ async fn forwarded_connections_lose_no_byte_when_the_link_is_killed() {
             .collect();
         programs.push((tokio::spawn(send_through(far, data.clone())), data));
     }
-    // the link dies twice while the bytes flow, once soon and once after the first reconnect.
+    // the link dies twice during the transfer.
     for pause in [30, 300] {
         sleep(Duration::from_millis(pause)).await;
         proxy.kill.send_modify(|generation| *generation += 1);
@@ -1803,7 +1802,7 @@ async fn the_stream_of_stdio_forwarding_loses_no_byte_when_the_link_is_killed_an
     let server = start_server(ECHO_LINES, client_id.fingerprint());
     let proxy = start_tcp_proxy(server.tcp_addr).await;
     let port = start_echo().await;
-    // stdin and stdout of `ssj`, as one socket.
+    // stdin and stdout as one socket.
     let (socket, far) = tokio::io::duplex(64 * 1024);
     let stdio = ssj_client::forward::Stdio {
         target: ssj_proto::stream::Target::Tcp {
@@ -1847,7 +1846,7 @@ async fn the_stream_of_stdio_forwarding_loses_no_byte_when_the_link_is_killed_an
         proxy.made.load(Ordering::Relaxed) >= 3,
         "the link was not killed"
     );
-    // the end of the stream in both directions ends the client, as with `ssh -W`.
+    // the end of the stream ends the client, as with `ssh -W`.
     let finished = timeout(Duration::from_secs(10), terminal.client)
         .await
         .expect("the client stays")
@@ -1855,8 +1854,7 @@ async fn the_stream_of_stdio_forwarding_loses_no_byte_when_the_link_is_killed_an
     assert_eq!(finished, Ok(Finished::Forwarded));
 }
 
-/// Starts an echo on a port of the loopback address, as the target of a forward, and returns the
-/// port.
+/// Starts an echo server on loopback, and returns its port.
 async fn start_echo() -> u16 {
     let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = echo.local_addr().unwrap().port();
@@ -1893,7 +1891,7 @@ fn start_client_remote(
     )
 }
 
-/// A remote forward from `port` of the loopback address of the host to `target` on the client.
+/// Returns a remote forward from host `port` to local `target`.
 fn remote_forward(port: u16, target: u16) -> Remote {
     Remote {
         forwards: vec![(
@@ -1919,7 +1917,7 @@ async fn remote_forwarded_connections_lose_no_byte_when_the_link_is_killed() {
     let client_id = Identity::generate();
     let server = start_server(ECHO_LINES, client_id.fingerprint());
     let proxy = start_tcp_proxy(server.tcp_addr).await;
-    // the target on the side of the client, and the port of the host that leads to it.
+    // the local target and the host port.
     let (echo, port) = (start_echo().await, unused_port());
     let _terminal = start_client_remote(&server, client_id, proxy.addr, remote_forward(port, echo));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -1965,7 +1963,7 @@ async fn remote_forwarded_connections_lose_no_byte_when_the_link_is_killed() {
 async fn a_remote_forward_that_cannot_listen_ends_the_client_with_exit_on_forward_failure() {
     let client_id = Identity::generate();
     let server = start_server(ECHO_LINES, client_id.fingerprint());
-    // the port is taken on both loopback addresses, so the forward listens on neither.
+    // the port is taken on both loopback addresses.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();
     let _taken_too = std::net::TcpListener::bind(("::1", port));
@@ -2021,7 +2019,7 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
         reply,
     };
     commands.send(open).await.unwrap();
-    // a forward of any port gets the one that the host picked.
+    // port 0 gets the port that the host picked.
     let port = match timeout(Duration::from_secs(20), answer)
         .await
         .unwrap()
@@ -2061,7 +2059,7 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
         sleep(Duration::from_millis(20)).await;
     }
 
-    // `-O conninfo` hears from the session what it runs over.
+    // `-O conninfo` gets the transport.
     let (reply, described) = oneshot::channel();
     commands.send(Command::Describe { reply }).await.unwrap();
     let description = timeout(Duration::from_secs(20), described)
@@ -2071,7 +2069,7 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
     assert_eq!(description.transport.as_deref(), Some("tcp"));
     assert_eq!(description.session, "abcdef012345");
 
-    // a forward of stdio through the master is a stream of the session, whose end it is told.
+    // a stdio forward of a master client is a stream, whose end is notified.
     let (socket, far) = tokio::io::duplex(64 * 1024);
     let (ended, end) = oneshot::channel();
     let open = Command::OpenStream {
@@ -2100,7 +2098,7 @@ async fn the_clients_of_a_master_add_and_cancel_remote_forwards_and_end_it() {
 
 #[tokio::test]
 async fn a_remote_forward_on_a_taken_port_ends_the_session_only_with_exit_on_forward_failure() {
-    // the second forward asks for the port of the first, which the server cannot listen on twice.
+    // the second forward asks for the port of the first.
     let port = unused_port();
     for (exit_on_failure, expected) in [(true, None), (false, Some(Finished::Exited(3)))] {
         let client_id = Identity::generate();

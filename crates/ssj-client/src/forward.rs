@@ -1,5 +1,4 @@
-//! The forwards of a connection (`-L`, `-R`, `-D`, and their settings in the ssh config), as
-//! `ssh -G` prints them once it has merged the command line, `-o`, and the config.
+//! Forwards of a connection (`-L`, `-R`, and `-D`), as `ssh -G` prints them.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,11 +12,10 @@ use tokio::time::{sleep, timeout};
 
 use crate::vlog;
 
-/// One side of a forward: a TCP address, or a Unix socket.
+/// One side of a forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
-    /// A host and a port. `None` is the default address (the loopback one for a listener), and
-    /// `*` all of them.
+    /// Host and port, where `None` is the default address and `*` all addresses.
     Tcp {
         host: Option<String>,
         port: u16,
@@ -28,22 +26,22 @@ pub enum Endpoint {
 /// Container for one forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Forward {
-    /// `-L`: the client listens, and the server connects to the target.
+    /// `-L`, where the client listens and the server connects.
     Local { listen: Endpoint, target: Endpoint },
-    /// `-R`: the server listens, and the client connects to the target. Without a target the
-    /// client answers SOCKS (`-R PORT`).
+    /// `-R`, where the server listens and the client connects, or answers SOCKS without a
+    /// target.
     Remote {
         listen: Endpoint,
         target: Option<Endpoint>,
     },
-    /// `-D`: the client listens and answers SOCKS, and the server connects to what it names.
+    /// `-D`, where the client answers SOCKS and the server connects.
     Dynamic { listen: Endpoint },
 }
 
-/// The host that `ssh -G` prints as the target of a remote forward without one.
+/// Target host that `ssh -G` prints for a remote forward without a target.
 const SOCKS_TARGET: &str = "socks";
 
-/// Parses an endpoint of `ssh -G`: `PORT`, `[HOST]:PORT`, or the path of a socket.
+/// Parses an endpoint of `ssh -G`: `PORT`, `[HOST]:PORT`, or a socket path.
 pub fn parse_endpoint(text: &str) -> Option<Endpoint> {
     if text.starts_with('/') {
         return Some(Endpoint::Unix(PathBuf::from(text)));
@@ -64,7 +62,7 @@ pub fn parse_endpoint(text: &str) -> Option<Endpoint> {
     })
 }
 
-/// Parses the target of `-W`: `HOST:PORT`, `[HOST]:PORT`, or the path of a socket.
+/// Parses the target of `-W`: `HOST:PORT`, `[HOST]:PORT`, or a socket path.
 pub fn parse_stdio_target(text: &str) -> Option<Target> {
     if text.starts_with('/') {
         return (text.len() <= MAX_TEXT_LEN).then(|| Target::Unix(text.to_owned()));
@@ -84,7 +82,7 @@ pub fn parse_stdio_target(text: &str) -> Option<Target> {
         })
 }
 
-/// Parses one line of `ssh -G` (its lowercase key and its value) when it names a forward.
+/// Parses a line of `ssh -G` with a forward.
 pub fn parse_forward(key: &str, value: &str) -> Option<Forward> {
     let (listen, target) = match value.split_once(' ') {
         Some((listen, target)) => (parse_endpoint(listen)?, Some(target)),
@@ -108,8 +106,7 @@ pub fn parse_forward(key: &str, value: &str) -> Option<Forward> {
     }
 }
 
-/// Drops what `ssh -G` prints twice: a `-L` to a socket shows up as a `dynamicforward` of its
-/// listen address as well.
+/// Drops the `dynamicforward` that `ssh -G` also prints for a `-L` to a socket.
 pub fn without_echoes(forwards: Vec<Forward>) -> Vec<Forward> {
     let to_sockets: Vec<Endpoint> = forwards
         .iter()
@@ -127,25 +124,24 @@ pub fn without_echoes(forwards: Vec<Forward>) -> Vec<Forward> {
         .collect()
 }
 
-/// A connection that a listener of a forward took, with the target of its stream.
+/// Accepted forward connection with the target of its stream.
 pub type Accepted = (Target, Box<dyn Socket>);
 
-/// Connections that wait for the client to open their streams. A full queue holds the listeners
-/// back.
+/// Capacity of the queue of accepted connections, which holds the listeners back when full.
 const ACCEPTED_QUEUE: usize = 64;
 /// Pause after a listener failed to take a connection.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
-/// Time a connection to a dynamic forward gets to send its SOCKS request.
+/// Time limit for the SOCKS request of a dynamic forward.
 const SOCKS_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Rules for the listeners of the forwards, from `ssh -G`.
+/// Container for the listener settings of `ssh -G`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListenRules {
-    /// `GatewayPorts yes`: a listener without an address takes all of them.
+    /// Whether a listener without an address binds all addresses (`GatewayPorts`).
     pub gateway_ports: bool,
-    /// `StreamLocalBindUnlink yes`: a socket file in the way is removed first.
+    /// Whether an old socket file is removed first (`StreamLocalBindUnlink`).
     pub unlink: bool,
-    /// `StreamLocalBindMask`: the bits of the mode of a socket file that are cleared.
+    /// Mode bits cleared on a socket file (`StreamLocalBindMask`).
     pub mask: u32,
 }
 
@@ -159,15 +155,14 @@ impl Default for ListenRules {
     }
 }
 
-/// Returns the channel of the connections that the listeners of the forwards take.
+/// Returns the channel for accepted forward connections.
 pub fn accepted_channel() -> (mpsc::Sender<Accepted>, mpsc::Receiver<Accepted>) {
     mpsc::channel(ACCEPTED_QUEUE)
 }
 
-/// Starts the listeners of the local and the dynamic forwards (`-L` and `-D`), which pass the
-/// connections that they take to `accepted`. Returns their tasks, which end the listeners when
-/// they are aborted, and a message for each forward that cannot listen. A forward listens if one
-/// of its addresses works, as with `ssh`.
+/// Starts the listeners of `-L` and `-D` forwards, and returns their tasks and the failures.
+///
+/// A forward listens if one of its addresses works, as with `ssh`.
 pub fn listen(
     forwards: &[Forward],
     rules: ListenRules,
@@ -183,15 +178,13 @@ pub fn listen(
     (tasks, failures)
 }
 
-/// Starts the listeners of one local or dynamic forward, which pass their connections to
-/// `accepted`, and returns their tasks, which end the listeners when they are aborted. A remote
-/// forward has none.
+/// Starts the listeners of one `-L` or `-D` forward, and returns their tasks.
 pub fn listen_one(
     forward: &Forward,
     rules: ListenRules,
     accepted: &mpsc::Sender<Accepted>,
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
-    // `None` is a dynamic forward, whose connections name their targets.
+    // `None` for a dynamic forward, whose connections name their targets.
     let (listen, target) = match forward {
         Forward::Local { listen, target } => match target_of(target) {
             Some(target) => (listen, Some(target)),
@@ -221,20 +214,18 @@ pub fn listen_one(
     started.map_err(|err| format!("cannot listen on {}: {err}", show(listen)))
 }
 
-/// Container for the remote forwards (`-R`) of a connection, which the server listens for.
+/// Container for the remote forwards (`-R`) of a connection.
 #[derive(Debug, Clone, Default)]
 pub struct Remote {
-    /// Where the server listens, and the target of what comes in. The index of a forward in the
-    /// list is its number in the frames.
+    /// Listen address and target, indexed as in the frames.
     pub forwards: Vec<(ListenAt, Target)>,
-    /// Whether a forward that the server cannot listen for ends `ssj` (`ExitOnForwardFailure`).
+    /// Whether a failed forward ends `ssj` (`ExitOnForwardFailure`).
     pub exit_on_failure: bool,
-    /// Whether the port of a forward of port 0 is left unsaid (`-q`).
+    /// Whether the picked port of a port 0 forward is not printed (`-q`).
     pub quiet: bool,
 }
 
-/// Returns the remote forwards that have a target, and a message for each that cannot be made.
-/// Those without a target (SOCKS on the server) run the real `ssh`.
+/// Returns the remote forwards with a target, and the failures.
 pub fn remote(forwards: &[Forward]) -> (Vec<(ListenAt, Target)>, Vec<String>) {
     let (mut remote, mut failures) = (Vec::new(), Vec::new());
     for forward in forwards {
@@ -263,7 +254,7 @@ pub fn remote(forwards: &[Forward]) -> (Vec<(ListenAt, Target)>, Vec<String>) {
     (remote, failures)
 }
 
-/// Returns the target of a stream for an endpoint of a forward.
+/// Returns the stream target for a forward endpoint.
 fn target_of(endpoint: &Endpoint) -> Option<Target> {
     match endpoint {
         Endpoint::Tcp {
@@ -278,7 +269,7 @@ fn target_of(endpoint: &Endpoint) -> Option<Target> {
     }
 }
 
-/// Writes an endpoint as `ssh` does in its messages.
+/// Formats an endpoint as `ssh` does.
 pub fn show(endpoint: &Endpoint) -> String {
     match endpoint {
         Endpoint::Tcp {
@@ -297,7 +288,7 @@ async fn accept_tcp(
 ) {
     loop {
         let Ok((socket, from)) = listener.accept().await else {
-            // out of file descriptors, most likely: a moment may free some.
+            // most likely out of file descriptors, which a pause may free.
             sleep(ACCEPT_PAUSE).await;
             continue;
         };
@@ -326,15 +317,15 @@ async fn accept_unix(
     }
 }
 
-/// Passes a connection to the client with its target, or with the target that it names over
-/// SOCKS. Returns whether the client still takes connections.
+/// Passes a connection on with its target, or the SOCKS target, and returns whether the client
+/// still takes connections.
 async fn pass_on(
     mut socket: impl Socket,
     target: Option<Target>,
     accepted: &mpsc::Sender<Accepted>,
 ) -> bool {
     let Some(target) = target else {
-        // the request may be slow, and the listener goes on meanwhile.
+        // the listener goes on during a slow request.
         let sender = accepted.clone();
         tokio::spawn(async move {
             match timeout(SOCKS_TIMEOUT, crate::socks::request(&mut socket)).await {
@@ -352,19 +343,20 @@ async fn pass_on(
     accepted.send((target, Box::new(socket))).await.is_ok()
 }
 
-/// Bytes of the stream of `-W` that wait between the hub and stdout.
+/// Buffer size between the `-W` stream and stdout.
 const STDIO_PIPE: usize = 64 * 1024;
 
-/// Container for the stream of `-W`: stdin and stdout as one socket.
+/// Container for the `-W` stream, with stdin and stdout as one socket.
 pub struct Stdio {
     pub target: Target,
     pub socket: Box<dyn Socket>,
-    /// Ends once stdout took the last byte of the stream, or failed.
+    /// Task that ends once stdout took the last byte, or failed.
     pub written: tokio::task::JoinHandle<()>,
 }
 
-/// Makes the socket of `-W` for `target`. The stream writes into a pipe that a task of its own
-/// copies to stdout, so that the last bytes are written even after the hub let the stream go.
+/// Returns the `-W` socket for `target`.
+///
+/// A separate task copies to stdout, so the last bytes arrive after the hub drops the stream.
 pub fn stdio(target: Target) -> Stdio {
     let (stream_side, ours) = tokio::io::duplex(STDIO_PIPE);
     let written = tokio::spawn(async move {

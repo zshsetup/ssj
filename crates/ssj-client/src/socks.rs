@@ -1,8 +1,6 @@
-//! The SOCKS side of a dynamic forward (`-D`): versions 4, 4a, and 5, the `CONNECT` command
-//! only, and no authentication, as with `ssh`.
+//! SOCKS 4, 4a, and 5 for dynamic forwards (`-D`), with `CONNECT` only and no authentication.
 //!
-//! As `ssh` does, the client answers with success at once and opens the stream after: a target
-//! that cannot be reached closes the connection then.
+//! As with `ssh`, the answer is success at once, and an unreachable target closes the connection.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -11,11 +9,11 @@ use ssj_proto::stream::{MAX_HOST_LEN, Target};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const CONNECT: u8 = 1;
-/// The longest user name of SOCKS 4 that is read.
+/// Maximum length of a SOCKS 4 user name.
 const MAX_USER_LEN: usize = 255;
 
-/// Reads the request of a SOCKS client, answers it, and returns its target. Reads nothing past
-/// the request, so the bytes that the client sends after it stay in the socket.
+/// Reads and answers a SOCKS request, and returns its target. Bytes after the request stay in the
+/// socket.
 pub async fn request<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut S) -> io::Result<Target> {
     match socket.read_u8().await? {
         4 => version_4(socket).await,
@@ -30,7 +28,7 @@ async fn version_4<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut S) -> io::Res
     let mut ip = [0u8; 4];
     socket.read_exact(&mut ip).await?;
     read_text(socket, MAX_USER_LEN).await?;
-    // SOCKS 4a: an address of 0.0.0.x with x other than 0 says that a host name follows.
+    // SOCKS 4a: an address 0.0.0.x with x > 0 means a host name follows.
     let host = if ip[..3] == [0, 0, 0] && ip[3] != 0 {
         read_text(socket, MAX_HOST_LEN).await?
     } else {
@@ -51,7 +49,7 @@ async fn version_5<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut S) -> io::Res
     let count = socket.read_u8().await?;
     let mut methods = vec![0u8; usize::from(count)];
     socket.read_exact(&mut methods).await?;
-    // only "no authentication": the listener is on the loopback address, as with `ssh`.
+    // only "no authentication", as with `ssh`.
     if !methods.contains(&0) {
         socket.write_all(&[5, 0xff]).await?;
         return Err(refused("SOCKS 5 without the method of no authentication"));
@@ -97,12 +95,12 @@ async fn version_5<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut S) -> io::Res
     Ok(Target::Tcp { host, port })
 }
 
-/// Returns an answer of SOCKS 5 with the code, and the address 0.0.0.0:0 as `ssh` gives it.
+/// Returns a SOCKS 5 reply with `code` and the address 0.0.0.0:0, as `ssh` sends it.
 fn reply_5(code: u8) -> [u8; 10] {
     [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
 }
 
-/// Reads text that ends with a zero byte, as SOCKS 4 sends it.
+/// Reads a zero-terminated SOCKS 4 text.
 async fn read_text<S: AsyncRead + Unpin>(socket: &mut S, max: usize) -> io::Result<String> {
     let mut text = Vec::new();
     loop {

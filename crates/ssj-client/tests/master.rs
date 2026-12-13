@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-/// A short directory, since the path of a socket is limited to about 100 bytes.
+/// Returns a short directory, since socket paths are limited to about 100 bytes.
 fn short_dir() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -64,7 +64,7 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
         "{said}"
     );
 
-    // `-O conninfo` says what the session says about itself (`chaninfo` is not in every `ssh`).
+    // `chaninfo` is not in every `ssh`.
     for (asked, wanted) in [("conninfo", "  transport udp\n  -> 192.0.2.7:60001\n")] {
         let asking = tokio::spawn({
             let path = path.clone();
@@ -92,7 +92,7 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
         assert!(said.contains(wanted), "{said}");
     }
 
-    // a local forward of `-O forward` listens in the master, and `-O cancel` ends it.
+    // the master listens for a local forward until `-O cancel`.
     let port = free_port();
     let forward = format!("{port}:127.0.0.1:7");
     for _ in 0..2 {
@@ -120,7 +120,7 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
             .is_err()
     );
 
-    // a remote forward goes to the session, whose answer reaches `ssh`.
+    // the session handles a remote forward and answers `ssh`.
     let asking = tokio::spawn({
         let path = path.clone();
         async move { ask(&path, &["-O", "forward", "-R", "0:localhost:22"]).await }
@@ -201,7 +201,7 @@ async fn a_session_through_the_master_is_refused_and_ssh_connects_on_its_own() {
         .unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("session request failed"), "{said}");
-    // the master refused, and `ssh` tried a connection of its own.
+    // the master refused, and `ssh` connected by itself.
     assert_eq!(output.status.code(), Some(255), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -249,7 +249,7 @@ async fn a_forward_of_stdio_through_the_master_is_a_stream_of_its_session() {
         port: 7,
     };
     assert_eq!(target, wanted);
-    // the session echoes the stream, which carries the stdin of `ssh` and its stdout.
+    // the session echoes the stream of stdin and stdout.
     let mut line = vec![0u8; 19];
     timeout(Duration::from_secs(5), socket.read_exact(&mut line))
         .await

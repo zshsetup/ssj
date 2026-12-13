@@ -1,5 +1,4 @@
-//! The command lines of `ssj` and `ssjs` as `clap` sees them, which `ssj-assets` also turns into
-//! the completions and the man pages.
+//! Command lines of `ssj` and `ssjs`, also the source of the completions and man pages.
 
 use std::path::PathBuf;
 
@@ -14,22 +13,17 @@ type Key = Option<u8>;
 /// The words of a command.
 type Words = Vec<String>;
 
-/// The command line of `ssj` (also as `ssh`) for parsing, the help, the man page, and the
-/// completions. A repeated option takes the last value, except those of `ssh` that repeat.
+/// Returns the command line of `ssj`, where a repeated option takes its last value.
 pub fn command() -> clap::Command {
     Cli::command()
 }
 
-/// The command line of `ssjs` (also as `ssj-sessions`), the commands for the sessions of a host.
+/// Returns the command line of `ssjs`.
 pub fn sessions_command() -> clap::Command {
     SessionsCli::command().mut_subcommands(|sub| sub.args_override_self(true))
 }
 
-/// Container for the command line of `ssj`, which is the one of `ssh` with options of its own.
-///
-/// Every word after the destination belongs to the command that runs instead of the shell,
-/// options included, as with `ssh`: `ssj host ls -l`. Options may stand after the destination
-/// too, up to the first word of the command.
+/// Container for the command line of `ssj`: that of `ssh` with options of its own.
 #[derive(Parser, Debug)]
 #[command(
     name = "ssj",
@@ -66,13 +60,11 @@ pub struct Cli {
     pub command: Vec<String>,
 }
 
-/// Container for the options of `ssh` that `ssj` takes. They reach every `ssh` to the destination;
-/// `-F`, `-4`, and `-6` also reach the `ssh` to a jump host, as `ssh -J` passes them on. The
-/// forwards (`-L`, `-R`, `-D`, and `-g`) only reach `ssh -G`, and `ssj` makes them.
+/// Container for the options of `ssh` that `ssj` takes.
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Options of ssh")]
 pub struct SshOptions {
-    /// Use protocol 2, the only one (accepted, as by ssh)
+    /// Use protocol 2, the only one
     #[arg(short = '2')]
     pub protocol_2: bool,
     /// Use IPv4 addresses only
@@ -93,16 +85,16 @@ pub struct SshOptions {
     /// Compression of ssh
     #[arg(short = 'C')]
     pub ssh_compression: bool,
-    /// Forward the connections to a local port, over SOCKS, to the targets they name (repeatable)
+    /// Forward a local port over SOCKS (repeatable)
     #[arg(short = 'D', value_name = "[BIND:]PORT", action = clap::ArgAction::Append)]
     pub dynamic_forward: Vec<String>,
-    /// Log file of ssh, which gets the -v output of ssj as well
+    /// Log file of ssh and ssj
     #[arg(short = 'E', value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub ssh_log_file: Option<PathBuf>,
     /// Config file of ssh
     #[arg(short = 'F', value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub config_file: Option<PathBuf>,
-    /// Let remote hosts connect to the local forwarded ports
+    /// Let remote hosts connect to local forwards
     #[arg(short = 'g')]
     pub gateway_ports: bool,
     /// PKCS#11 library of ssh
@@ -120,7 +112,7 @@ pub struct SshOptions {
     /// Do not delegate GSSAPI credentials
     #[arg(short = 'k', overrides_with = "gssapi")]
     pub no_gssapi: bool,
-    /// Forward a local port or socket to a target that the host reaches (repeatable)
+    /// Forward a local port or socket to a target of the host (repeatable)
     #[arg(short = 'L', value_name = "[BIND:]PORT:HOST:HOSTPORT", action = clap::ArgAction::Append)]
     pub local_forward: Vec<String>,
     /// User on the host
@@ -138,40 +130,40 @@ pub struct SshOptions {
     /// Port of the ssh server
     #[arg(short = 'p', value_name = "PORT")]
     pub port: Option<u16>,
-    /// Forward a port or socket of the host to a target that your machine reaches (repeatable)
+    /// Forward a port or socket of the host to a local target (repeatable)
     #[arg(short = 'R', value_name = "[BIND:]PORT:HOST:HOSTPORT", action = clap::ArgAction::Append)]
     pub remote_forward: Vec<String>,
     /// Control socket of ssh
     #[arg(short = 'S', value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub control_path: Option<String>,
-    /// No X11 forwarding (there is none anyway)
+    /// No X11 forwarding
     #[arg(short = 'x')]
     pub no_x11: bool,
     /// Log of ssh to syslog
     #[arg(short = 'y')]
     pub syslog: bool,
-    /// Escape character: only none, since ssj has the detach key instead
+    /// Escape character, only none (ssj has the detach key)
     #[arg(short = 'e', value_name = "CHAR", value_parser = ["none"])]
     pub escape: Option<String>,
-    /// Read nothing from stdin, which is /dev/null
+    /// Read stdin from /dev/null
     #[arg(short = 'n')]
     pub null_input: bool,
-    /// Run no command: the session only carries the forwards
+    /// Run no command, only forwards
     #[arg(short = 'N')]
     pub no_command: bool,
-    /// Go to the background once the session runs, after any password (implies -n)
+    /// Go to the background once the session runs (implies -n)
     #[arg(short = 'f')]
     pub fork: bool,
-    /// Run the subsystem that the command names, such as sftp
+    /// Run the subsystem that the command names
     #[arg(short = 's')]
     pub subsystem: bool,
-    /// Be the master of the clients of the control socket (-S, ControlPath)
+    /// Be the master of the control socket (-S, ControlPath)
     #[arg(short = 'M', action = clap::ArgAction::Count)]
     pub master: u8,
-    /// The process of `-f` that waits in the foreground for this one
+    /// Foreground process of -f
     #[arg(long, hide = true, value_name = "PID")]
     pub foreground_pid: Option<u32>,
-    /// Forward stdin and stdout to a host and port, or a socket, that the host reaches
+    /// Forward stdin and stdout to a target of the host
     #[arg(short = 'W', value_name = "HOST:PORT")]
     pub stdio_forward: Vec<String>,
 }
@@ -284,9 +276,7 @@ pub enum CommandLine {
         #[command(flatten)]
         host: Host,
     },
-    /// Edit server.toml on a host
-    ///
-    /// The editor is $EDITOR. The server on the host checks the text before it is saved.
+    /// Edit server.toml on a host in $EDITOR
     Edit {
         #[command(flatten)]
         ssh: Ssh,
@@ -295,22 +285,21 @@ pub enum CommandLine {
         #[command(flatten)]
         host: Host,
     },
-    /// Make ssh this program, or plain ssh again
+    /// Make ssh a link to ssj, or remove it
     ///
-    /// enable makes a link named ssh to ssj in DIR (default ~/.local/bin), which must come
-    /// before the real ssh in PATH; ssj then runs the real one for its connections. disable
-    /// removes the link. A file that is not a link to ssj is never touched.
+    /// The link goes to DIR (default ~/.local/bin), which must come before the real ssh in PATH.
+    /// A file that is not a link to ssj is never touched.
     Dropin {
-        /// Whether to make the link or to remove it
+        /// Make or remove the link
         #[arg(value_name = "ACTION")]
         action: DropinAction,
-        /// The directory of the link
+        /// Directory of the link
         #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
         dir: Option<PathBuf>,
     },
 }
 
-/// What `ssjs dropin` does.
+/// Action of `ssjs dropin`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum DropinAction {
     /// Make the link named ssh
@@ -327,7 +316,7 @@ pub struct Host {
     pub destination: String,
 }
 
-/// Container for the options of `ssj` that reach a host. Its log file is `-E`, as for `ssh`.
+/// Container for the options of `ssj` that reach a host.
 #[derive(Args, Debug)]
 pub struct SsjSsh {
     /// Print what is happening: -v for the steps, -vv for details, -vvv for every frame
@@ -400,7 +389,7 @@ pub struct Session {
     #[arg(long, value_name = "WAY")]
     pub transport: Option<Transport>,
 
-    /// Whether UDP goes to the first jump host, which passes it on over ssh (default: auto)
+    /// Relay UDP through the first jump host (default: auto)
     #[arg(long, value_name = "WAY")]
     pub relay: Option<Relay>,
 
@@ -436,11 +425,11 @@ pub struct Session {
 /// Container for the options of a new session.
 #[derive(Args, Debug)]
 pub struct Connection {
-    /// Give a command a terminal on the host; twice also when the input is not a terminal
+    /// Request a terminal on the host; twice to force it
     #[arg(short = 't', action = clap::ArgAction::Count, overrides_with = "no_tty")]
     pub tty: u8,
 
-    /// Give the session no terminal: every byte passes unchanged
+    /// Request no terminal on the host
     #[arg(short = 'T', overrides_with = "tty")]
     pub no_tty: bool,
 
@@ -456,11 +445,11 @@ pub struct Connection {
     #[arg(long, overrides_with = "auto_attach")]
     pub no_auto_attach: bool,
 
-    /// Let programs on the host use your ssh agent, as ForwardAgent of ssh
+    /// Forward the ssh agent
     #[arg(short = 'A', overrides_with = "no_forward_agent")]
     pub forward_agent: bool,
 
-    /// Do not forward the agent, whatever ForwardAgent of ssh says
+    /// Do not forward the ssh agent
     #[arg(short = 'a', overrides_with = "forward_agent")]
     pub no_forward_agent: bool,
 

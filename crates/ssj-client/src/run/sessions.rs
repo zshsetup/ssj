@@ -69,7 +69,7 @@ pub fn format_age(seconds: u64) -> String {
     }
 }
 
-/// One session in the output of `ssjs list --json`.
+/// Container for a session in `ssjs list --json`.
 #[derive(serde::Serialize)]
 struct JsonSession<'a> {
     id: &'a str,
@@ -128,7 +128,7 @@ pub(super) fn complete(host: Option<&str>, connected: bool) -> u8 {
             Some(port) => format!("ssh://{}:{port}", origin.destination),
             None => origin.destination.clone(),
         };
-        // the list writes the cache; the process is not waited for. The name makes it `ssjs`.
+        // a background `ssjs list` refreshes the cache.
         let _ = std::process::Command::new(&exe)
             .arg0("ssjs")
             .args(["list", "--batch", &target])
@@ -222,7 +222,7 @@ pub(super) async fn list_sessions(args: &Args) -> u8 {
     0
 }
 
-/// The lines of `ssjs list`, with a header line if `header` is set.
+/// Returns the lines of `ssjs list`, with a header if `header` is set.
 pub fn list_lines(infos: &[SessionInfo], header: bool) -> Vec<String> {
     let id_width = infos
         .iter()
@@ -249,7 +249,7 @@ pub fn list_lines(infos: &[SessionInfo], header: bool) -> Vec<String> {
     lines
 }
 
-/// The sessions of the host, as `ssjs list` has them.
+/// Fetches the sessions of the host.
 async fn fetch_sessions(args: &Args) -> Result<Vec<SessionInfo>, String> {
     let remote = run_remote(args, &["--list".to_owned()], "").await?;
     if remote.server_missing() {
@@ -276,9 +276,12 @@ pub(super) fn session_infos(stdout: &[u8]) -> Vec<SessionInfo> {
         .collect()
 }
 
-/// What `ssjs kill HOST` does without an id: the only session is ended after a question (unless
-/// `-f` is given), and several sessions go into a menu, where the choice is the consent. Returns
-/// the id, or the message that ends the command.
+/// Picks the session for `ssjs kill` without an id: the only one after a question, or one from a
+/// menu.
+///
+/// # Errors
+///
+/// Returns the message that ends the command.
 async fn session_to_kill(args: &Args) -> Result<String, String> {
     if !interactive() {
         // the server ends the only session, and refuses when there are several, and says so when
@@ -339,7 +342,7 @@ pub(super) async fn kill_session(args: &Args, mut ids: Vec<String>) -> u8 {
     send_order(args, ids, &KILL).await
 }
 
-/// What `ssjs kill` and `ssjs detach` ask the server for, and what they say.
+/// Container for the request and messages of `ssjs kill` and `ssjs detach`.
 pub(super) struct Order {
     flag: &'static str,
     question: &'static str,

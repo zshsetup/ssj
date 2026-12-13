@@ -1,10 +1,8 @@
-//! `-f`: going to the background once the session runs, after any password, as `ssh -f` does.
+//! `-f`: going to the background once the session runs, as `ssh -f` does.
 //!
-//! `ssj` runs on threads by then, which a `fork` would not take along. So the `ssj` of the command
-//! line starts itself again at once, with `--foreground-pid`, and waits. The second one asks for
-//! passwords on the terminal as any `ssj` does, makes the session, then leaves the session of the
-//! terminal and tells the first one, which ends with 0. A second one that ends before that ends
-//! the first one with its exit code.
+//! A `fork` would not keep the threads, so `ssj` starts itself again with `--foreground-pid` and
+//! waits. The second process makes the session, leaves the terminal session, and signals the
+//! first, which exits with 0, or with the exit code of the second if it ends earlier.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
@@ -13,7 +11,7 @@ use std::process::{ExitCode, Stdio};
 use rustix::process::{Pid, Signal, getppid, kill_process, setsid};
 use tokio::signal::unix::{SignalKind, signal};
 
-/// Container for the link of the `ssj` in the background to the one that waits in the foreground.
+/// Container for the link from the background process to the waiting foreground process.
 #[derive(Debug)]
 pub struct Background {
     foreground: u32,
@@ -24,8 +22,7 @@ impl Background {
         Self { foreground }
     }
 
-    /// Leaves the session of the terminal, so that its end no longer reaches `ssj`, and lets the
-    /// `ssj` in the foreground end. A foreground that is gone already is not looked for.
+    /// Leaves the terminal session, and lets the foreground process end.
     pub fn detach(self) {
         let Some(foreground) = i32::try_from(self.foreground).ok().and_then(Pid::from_raw) else {
             return;
@@ -38,8 +35,8 @@ impl Background {
     }
 }
 
-/// Starts `ssj` again with the same words for the background, and waits until it is there or
-/// ends. Returns the exit code of the `ssj` in the foreground.
+/// Starts the background process and waits until it is ready or ends, and returns the exit
+/// code.
 pub fn wait_in_foreground() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -55,7 +52,7 @@ pub fn wait_in_foreground() -> ExitCode {
 }
 
 async fn wait() -> u8 {
-    // the signal is taken before the other `ssj` can send it.
+    // the handler is set before the other process can signal.
     let mut ready = match signal(SignalKind::user_defined1()) {
         Ok(ready) => ready,
         Err(err) => {
@@ -90,7 +87,7 @@ async fn wait() -> u8 {
         _ = ready.recv() => 0,
         status = child.wait() => match status.ok().and_then(|status| status.code()) {
             Some(code) => u8::try_from(code).unwrap_or(255),
-            // as `ssh`, which ends with 255 on an error of its own.
+            // as `ssh` exits on its own errors.
             None => 255,
         },
     }

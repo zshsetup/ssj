@@ -1,15 +1,8 @@
-//! `ssjs edit host`: change `server.toml` on a host in `$EDITOR`.
+//! `ssjs edit host`: edits `server.toml` on a host in `$EDITOR`.
 //!
-//! The text is edited in a private temporary file and judged as soon as the editor ends, by
-//! `ssj-server --check-config` on the host, since only the server knows its own keys and defaults.
-//! A file that is not valid is never saved: the error is shown and the editor can be opened again,
-//! as `visudo` does.
-//!
-//! Two editors at the same time must not lose each other's work. The save is a compare and swap: it
-//! happens only if the file still has the content that the editor started from (compared by its
-//! SHA-256), under a lock directory on the host that makes the comparison and the replacement one
-//! step. If the file changed meanwhile, nothing is overwritten, and the edited text is kept in a
-//! file whose name is shown.
+//! The server on the host checks the text before it is saved, and an invalid text can be edited
+//! again, as with `visudo`. The save is a compare and swap under a lock directory on the host. If
+//! the file changed meanwhile, the edited text is kept in a file whose name is shown.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -103,7 +96,7 @@ fn changed_message(what: &str, text: &str) -> String {
     }
 }
 
-/// `ssjs edit user@host`. Returns the exit code.
+/// Runs `ssjs edit user@host`, and returns the exit code.
 pub async fn run(args: &Args) -> u8 {
     match edit_remote(args).await {
         Ok(message) => {
