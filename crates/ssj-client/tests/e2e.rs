@@ -2879,7 +2879,8 @@ if [ -n "$config" ]; then
   exit 0
 fi
 echo $$ >> "$SSJ_TEST_LOGINS"
-exec sh -c "$*"
+# the server takes the pid of the login, also where `sh` is dash, which does not exec by itself.
+exec sh -c "exec $*"
 "#;
 
 /// Returns `ssj DESTINATION WORDS...` through [`PROXY_SSH`] with `policy`, and the logins file.
@@ -3267,11 +3268,12 @@ fn without_a_command_the_session_carries_the_forwards_until_ssj_is_told_to_end()
 fn a_login_after_a_lost_connection_goes_past_a_shared_connection() {
     let dir = fake_ssh("").with_file_name("");
     let (log, count) = (dir.join("logins"), dir.join("count"));
-    // the first stream ends after a second, while the session runs.
+    // the first stream ends after a second, while the session runs. dash gives a background job
+    // `/dev/null` as stdin, so the real one goes through fd 3.
     let cut = format!(
         "case \"$*\" in *--stdio*)\n\
   n=$(($(cat {count} 2>/dev/null || echo 0) + 1)); echo $n > {count}\n\
-  if [ $n = 1 ]; then sh -c \"$*\" 0<&0 & sleep 1; kill $!; exit 1; fi;;\n\
+  if [ $n = 1 ]; then exec 3<&0; sh -c \"exec $*\" <&3 & sleep 1; kill $!; exit 1; fi;;\n\
 esac",
         count = count.display()
     );
