@@ -1,4 +1,4 @@
-//! The man page and the completions of `ssjs`, the commands for the sessions of a host.
+//! Man page and completions of `ssjs`.
 
 use std::{fs, io, path::Path};
 
@@ -16,7 +16,7 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
     man.render_name_section(&mut page)?;
     man.render_synopsis_section(&mut page)?;
     man.render_description_section(&mut page)?;
-    // the options of all commands in one list; COMMANDS says which command reads which
+    // the options of all commands; COMMANDS says which command reads which
     let all = clap::Command::new("ssjs").args(every_option(&tree).into_iter().cloned());
     clap_mangen::Man::new(all).render_options_section(&mut page)?;
     man.render_version_section(&mut page)?;
@@ -45,7 +45,7 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The options of all commands, each once.
+/// Returns the options of all commands, each once.
 fn every_option(tree: &clap::Command) -> Vec<&clap::Arg> {
     let mut all: Vec<&clap::Arg> = Vec::new();
     for arg in tree
@@ -59,8 +59,7 @@ fn every_option(tree: &clap::Command) -> Vec<&clap::Arg> {
     all
 }
 
-/// The COMMANDS section of the man page: the usage of each command, what it does, and its
-/// options.
+/// Returns the COMMANDS section of the man page.
 fn commands_section() -> String {
     let roff = |text: &str| text.replace('\\', "\\\\").replace('-', "\\-");
     let mut command = options::sessions_command();
@@ -69,7 +68,7 @@ fn commands_section() -> String {
     for sub in command.get_subcommands() {
         let usage = sub.clone().render_usage().to_string();
         let usage = usage.trim_start_matches("Usage: ");
-        // the long text of `clap` starts with the line about the command
+        // the long text of `clap` starts with the summary line
         let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
         let long = sub
             .get_long_about()
@@ -94,9 +93,7 @@ fn commands_section() -> String {
     section
 }
 
-/// The tree of the commands with what only the generators need: the generators list hidden
-/// options too, so only the visible ones are copied. What the hosts have and the sessions of a
-/// host stay with the functions that are added in the shells.
+/// Returns the command tree for the generators, without hidden options.
 fn completion_tree() -> clap::Command {
     let full = options::sessions_command();
     let mut tree = clap::Command::new("ssjs")
@@ -110,7 +107,7 @@ fn completion_tree() -> clap::Command {
             copy = copy.about(about.clone());
         }
         for arg in sub.get_arguments().filter(|arg| !arg.is_hide_set()) {
-            // the functions added to the zsh file look for the arguments without a text.
+            // the added zsh functions find the arguments without help text.
             let arg = if arg.is_positional() {
                 arg.clone().help(None::<&str>)
             } else {
@@ -120,8 +117,7 @@ fn completion_tree() -> clap::Command {
         }
         match sub.get_name() {
             "kill" | "detach" => {}
-            // nothing is left to say after them, which `_arguments` of zsh would answer with the
-            // options even before a dash is typed: a rest that completes nothing keeps them back
+            // an empty rest keeps zsh `_arguments` from offering options before a dash
             _ => {
                 let rest = clap::Arg::new("rest").value_name("NOTHING").num_args(0..);
                 copy = copy.arg(rest);
@@ -132,7 +128,7 @@ fn completion_tree() -> clap::Command {
     tree
 }
 
-/// The words of the commands.
+/// Returns the command words.
 fn words() -> Vec<String> {
     options::sessions_command()
         .get_subcommands()
@@ -140,7 +136,7 @@ fn words() -> Vec<String> {
         .collect()
 }
 
-/// The functions that the zsh file adds to what `clap` writes.
+/// Functions that the zsh file adds to the output of `clap`.
 const ZSH_HELPERS: &str = r#"
 # the hosts of ~/.ssh/config are known to `_ssh_hosts`, not to `_hosts`.
 _ssjs_hosts() { if (( $+functions[_ssh_hosts] )); then _ssh_hosts; else _hosts; fi; }
@@ -157,27 +153,25 @@ _ssjs_session_ids() {
 }
 "#;
 
-/// The zsh file: the functions of `clap` with the hosts of the ssh config and the sessions.
+/// Returns the zsh file, with hosts and sessions added.
 fn zsh(text: &str, value_options: &str, free_options: &[String]) -> String {
     let mut text = text
         .replace(":_hosts'", ":_ssjs_hosts'")
         .replace(":id:_default'", ":id:_ssjs_session_ids'")
-        // one colon: the options may still stand among the ids
+        // one colon, so options may stand among the ids
         .replace("'*::id:", "'*:id:")
-        // one colon: the options may still stand among the words that this rest takes
+        // one colon, so options may stand among the rest
         .replace("'*::rest:_default'", "'*:rest:_ssjs_nothing'");
     let end = "        esac\n    ;;\nesac";
     assert!(text.contains(end), "the end of the case of the commands");
     text = text.replacen(
         end,
-        // the status is that of the completion: with several matchers (the `matcher-list` of
-        // oh-my-zsh has three) a function that ends with 1 is run again for the next matcher,
-        // and the lists of all of them are shown
+        // return the completion status: with several matchers, a status of 1 reruns the
+        // function and shows every list
         "        esac\n    ;;\nesac\n    return ret",
         1,
     );
-    // `#compdef` must stay the first line, or the completion is not found.
-    // an option with a free text completes nothing, where the default would offer files.
+    // `#compdef` must stay the first line, and free text completes nothing, rather than files.
     let text = text
         .lines()
         .map(|line| {
@@ -199,9 +193,8 @@ fn zsh(text: &str, value_options: &str, free_options: &[String]) -> String {
     }
 }
 
-/// The bash file: the function of `clap` and, in front of it, the one that is registered. It
-/// finds the words that are no options, and offers the hosts and the sessions to them, and leaves
-/// the options and their values to `clap`.
+/// Returns the bash file: a wrapper that completes hosts and sessions, and the `clap` function for
+/// the options.
 fn bash(text: &str, value_options: &str, free_options: &[String]) -> String {
     let free = free_options
         .iter()
@@ -215,7 +208,7 @@ fn bash(text: &str, value_options: &str, free_options: &[String]) -> String {
     format!("{text}{wrapper}")
 }
 
-/// The function that bash calls for `ssjs`.
+/// Completion function that bash registers for `ssjs`.
 const BASH_WRAPPER: &str = r#"
 _ssjs_sessions() {
     local current=${COMP_WORDS[COMP_CWORD]}
@@ -305,10 +298,9 @@ _ssjs_sessions() {
 complete -F _ssjs_sessions -o bashdefault -o default ssjs ssj-sessions
 "#;
 
-/// The fish file: the rules of `clap`, which find the command word with `argparse`, and the rules
-/// for the hosts and the sessions.
+/// Returns the fish file: the `clap` rules, and rules for hosts and sessions.
 fn fish(text: &str, value_options: &str, free_options: &[String]) -> String {
-    // the options with a free text complete nothing, files included.
+    // free text completes nothing, not even files.
     let text = text
         .lines()
         .map(|line| {
@@ -333,7 +325,7 @@ fn fish(text: &str, value_options: &str, free_options: &[String]) -> String {
     format!("{text}{rules}")
 }
 
-/// What the fish file adds.
+/// Rules that the fish file adds.
 const FISH_RULES: &str = r#"
 # the words that are neither options nor the values of options, without the one being typed
 function __ssjs_words

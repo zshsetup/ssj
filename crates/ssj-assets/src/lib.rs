@@ -1,5 +1,4 @@
-//! The man pages and the shell completions of `ssj` and `ssjs`, made from their command lines.
-//! The release workflow writes them with `cargo run -p ssj-assets -- DIR`.
+//! Man pages and shell completions of `ssj` and `ssjs`, generated from their command lines.
 
 use std::{io, path::Path};
 
@@ -9,8 +8,7 @@ use confique::meta::{FieldKind, LeafKind, Meta};
 mod ssj;
 mod ssjs;
 
-/// The ENVIRONMENT and FILES sections around the variables of `ssj` and the keys of the config file
-/// of the server, which come from their definitions.
+/// Template of the ENVIRONMENT and FILES sections of `ssj`.
 const FILES: &str = r#".SH ENVIRONMENT
 Settings of \fBssj\fR, which the options of the command line override. An empty variable counts as
 one that is not set, and a bad value is an error.
@@ -26,8 +24,7 @@ The session names last seen on each host, for tab completion. Written by \fBssjs
 refreshed in the background.
 "#;
 
-/// The ENVIRONMENT and FILES sections of `ssjs`, which reads the variables and the files that
-/// `ssj` reads.
+/// ENVIRONMENT and FILES sections of `ssjs`, which refer to `ssj`.
 const FILES_SEE_SSJ: &str = r#".SH ENVIRONMENT
 The variables of \fBssj\fR(1).
 .SH FILES
@@ -61,7 +58,7 @@ fn keys(meta: &Meta) -> String {
     out
 }
 
-/// The variables of `ssj` for the man page, with their values.
+/// Returns the man page entries of the `SSJ_*` variables.
 fn variables() -> String {
     let mut out = String::new();
     for (name, values, doc) in ssj_client::config::VARIABLES {
@@ -71,22 +68,20 @@ fn variables() -> String {
     out
 }
 
-/// The ENVIRONMENT and FILES sections of `ssj`, with its variables and the keys of the config file
-/// of the server.
+/// Returns the ENVIRONMENT and FILES sections of `ssj`.
 fn files() -> String {
     FILES
         .replace("VARIABLES", &variables())
         .replace("SERVER_KEYS", &keys(&ssj_server::config::Config::META))
 }
 
-/// Writes the man pages and the completions of both programs to `out`: `ssj.1`, `ssjs.1`, and for
-/// each program a file for bash (`ssj.bash`), zsh (`_ssj`), and fish (`ssj.fish`).
+/// Writes the man pages and the bash, zsh, and fish completions of both programs to `out`.
 pub fn write(out: &Path) -> io::Result<()> {
     ssj::write(out)?;
     ssjs::write(out)
 }
 
-/// The options that take a value, spelled as typed: the word after one is not a destination.
+/// Returns the options that take a value, as typed, for skipping their values.
 fn value_options<'a>(args: impl IntoIterator<Item = &'a clap::Arg>) -> String {
     args.into_iter()
         .filter(|arg| arg.get_action().takes_values() && !arg.is_positional())
@@ -99,7 +94,7 @@ fn value_options<'a>(args: impl IntoIterator<Item = &'a clap::Arg>) -> String {
         .join(" ")
 }
 
-/// Whether an option takes a free text: no fixed values, no file or host, and not a session name.
+/// Whether an option takes free text rather than values, files, hosts, or session names.
 fn is_free(arg: &clap::Arg) -> bool {
     arg.get_action().takes_values()
         && !arg.is_positional()
@@ -111,7 +106,7 @@ fn is_free(arg: &clap::Arg) -> bool {
         && arg.get_long() != Some("name")
 }
 
-/// The long names of the options with a free text.
+/// Returns the long names of the options with free text.
 fn free_options<'a>(args: impl IntoIterator<Item = &'a clap::Arg>) -> Vec<String> {
     args.into_iter()
         .filter(|arg| is_free(arg))

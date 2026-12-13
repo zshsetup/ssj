@@ -1,4 +1,4 @@
-//! Writes the man pages and the shell completions of `ssj` and `ssjs` to the directory given.
+//! Writes the man pages and shell completions of `ssj` and `ssjs` to a directory.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -1,8 +1,7 @@
-//! The completion scripts of `ssj` and `ssjs`, run in the shells they are for.
+//! Completion scripts of `ssj` and `ssjs`, run in their shells.
 //!
-//! A fake `ssjs` stands in for `ssjs --complete HOST`, which lists the session names that are
-//! cached for a host. A shell that is not installed is skipped, unless `SSJ_REQUIRE_SHELLS` is set, as in
-//! CI, where a missing shell would otherwise hide a broken script.
+//! A fake `ssjs --complete HOST` lists the session names. A missing shell is skipped, unless
+//! `SSJ_REQUIRE_SHELLS` is set, as in CI.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,8 +18,7 @@ fn generated(name: &str) -> PathBuf {
     .join(name)
 }
 
-/// The bash or fish files of both programs in one, which bash calls through `__complete` with the
-/// function that it registered for the first word.
+/// Returns the bash or fish files of both programs combined in one file.
 fn both(shell: &str) -> PathBuf {
     let path = generated(&format!("both.{shell}"));
     let mut text = std::fs::read_to_string(generated(&format!("ssj.{shell}"))).unwrap();
@@ -31,7 +29,7 @@ fn both(shell: &str) -> PathBuf {
              else _ssjs_sessions \"$@\"; fi; }\n",
         );
     }
-    // a file that another test reads is written whole, under another name first.
+    // another test may read the file, so it is written under a temporary name first.
     let partial = path.with_extension(format!("{}.{}", std::process::id(), thread_id()));
     std::fs::write(&partial, text).unwrap();
     std::fs::rename(&partial, &path).unwrap();
@@ -42,7 +40,7 @@ fn thread_id() -> String {
     format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "")
 }
 
-/// A directory with a fake `ssjs`: `--complete` prints the names of a host.
+/// Returns a directory with a fake `ssjs` whose `--complete` prints session names.
 fn fake_ssj() -> PathBuf {
     // one directory for each call, since tests of one process run at the same time and a file
     // that is being written cannot be run.
@@ -175,10 +173,10 @@ fn bash_offers_the_sessions_of_the_host_after_attach_and_kill() {
     assert_eq!(hosts("ssjs attach me@box --udp-host ''", 4), "boxa boxb");
     // an option that the command does not read has no values
     assert_eq!(hosts("ssjs install me@box --udp-host ''", 4), "");
-    // options may stand after the destination, as with ssh, up to the command.
+    // options may follow the destination, up to the command.
     assert_eq!(hosts("ssj me@box -l", 2), "-l");
     assert!(hosts("ssj me@box --lo", 2).contains("--local-echo"));
-    // a hidden option, such as the one of the `ssj` that `-f` starts, is never offered.
+    // hidden options are never offered.
     assert!(!hosts("ssj --f", 1).contains("--foreground-pid"));
     assert!(hosts("ssjs list me@box -", 3).contains("--json"));
     assert_eq!(hosts("ssjs attach --transport udp ''", 4), "boxa boxb");
@@ -371,7 +369,7 @@ fn fish_offers_the_commands_and_the_hosts() {
     assert_eq!(case("ssjs attach me@box --udp-host "), "boxa boxb");
     // the values of an option that the command does not read are not completed
     assert_eq!(case("ssjs install me@box --udp-host "), "");
-    // options may stand after the destination, and the dashes after the command are its own.
+    // options may follow the destination, and dashes after the command belong to it.
     assert!(options("ssj me@box --ser"));
     assert!(!options("ssj me@box ls --ser"));
 }
@@ -574,7 +572,7 @@ fn positions() -> Vec<Position> {
     // the options of a command are skipped, and so are their values
     add("ssjs attach -v me@box ", words("work build"));
     add("ssjs list --server-path x ", hosts());
-    // `ssj`: the host, the options, and files for the command on the host
+    // `ssj`: hosts, options, and files for the command
     add("ssj ", hosts());
     add("ssj -", dashed(SSJ));
     add("ssj --name ", words("work build other"));
@@ -623,7 +621,7 @@ fn positions() -> Vec<Position> {
     add("ssjs detach me@box work ", words("work"));
     add("ssjs list me@box ", none());
     add("ssjs install me@box ", none());
-    // `dropin`: what it does, and no host
+    // `dropin`: its actions, and no host
     add("ssjs dropin ", words("enable disable"));
     add("ssjs dropin enable ", none());
     add("ssjs edit ", hosts());
@@ -802,7 +800,7 @@ fn the_man_pages_and_the_completions_are_built() {
         "port_range",
         "SSJ_AUTO_ATTACH",
         "congestion",
-        // the options of ssh that ssj refuses, from the list of the parser
+        // the options that run the real ssh
         "X11 forwarding",
         "ssjs",
     ] {
@@ -822,7 +820,7 @@ fn the_man_pages_and_the_completions_are_built() {
     ] {
         let text = std::fs::read_to_string(generated(file)).unwrap();
         assert!(text.contains("transport"), "{file}");
-        // the names come from ssjs, which has the cache.
+        // ssjs has the cache of the names.
         assert!(text.contains("ssjs --complete"), "{file}");
     }
     // the id after the host of `attach` and `kill` is completed from the sessions of that host.

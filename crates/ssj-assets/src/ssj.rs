@@ -1,4 +1,4 @@
-//! The man page and the completions of `ssj`, which takes the command line of `ssh`.
+//! Man page and completions of `ssj`.
 
 use std::{fs, io, path::Path};
 
@@ -7,7 +7,7 @@ use ssj_client::{cli::PASSED_ON, options};
 
 use crate::{files, is_free, value_options};
 
-/// What the options cannot show: the command on the host, the terminal, and the names.
+/// Man page section on commands, terminals, and names.
 const COMMAND: &str = r#".SH RUNNING A COMMAND
 \fBssj\fR \fIDESTINATION\fR \fICOMMAND\fR... runs the command in the session instead of the shell,
 as \fBssh\fR does, and ends with its exit code. The shell of the host runs it with \fB-c\fR (not as
@@ -29,8 +29,7 @@ The program reads the command line of \fBssh\fR when its name is \fBssj\fR or \f
 PATH is this program, \fBssj\fR runs the next one in the PATH.
 "#;
 
-/// The section on the options of `ssh` for which the real `ssh` runs, from the list that the
-/// parser reads.
+/// Returns the man page section on the options that run the real `ssh`.
 fn passed_on() -> String {
     let mut out = String::from(
         ".SH OPTIONS FOR THE REAL SSH\nWith one of these options \\fBssj\\fR runs the real \
@@ -59,7 +58,7 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
     fs::write(out.join("ssj.1"), page)?;
 
     let value_options = value_options(command.get_arguments());
-    // the options with a free text, spelled as typed
+    // the options with free text, as typed
     let free: Vec<String> = command
         .get_arguments()
         .filter(|arg| is_free(arg))
@@ -88,8 +87,7 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The command line without its hidden options (such as `--foreground-pid` of `-f`), which the
-/// generators of `clap_complete` would offer too.
+/// Returns the command without hidden options, which `clap_complete` would offer too.
 fn visible(command: &clap::Command) -> clap::Command {
     let mut copy =
         clap::Command::new(command.get_name().to_owned()).version(env!("CARGO_PKG_VERSION"));
@@ -102,7 +100,7 @@ fn visible(command: &clap::Command) -> clap::Command {
     copy
 }
 
-/// The functions that the zsh file adds to what `clap` writes.
+/// Functions that the zsh file adds to the output of `clap`.
 const ZSH_HELPERS: &str = r#"
 # the hosts of ~/.ssh/config are known to `_ssh_hosts`, not to `_hosts`.
 _ssj_hosts() { if (( $+functions[_ssh_hosts] )); then _ssh_hosts; else _hosts; fi; }
@@ -112,12 +110,12 @@ _ssj_nothing() { return 1; }
 _ssj_sessions() { local -a s; s=(${(f)"$(ssjs --complete 2>/dev/null)"}); compadd -a s; }
 "#;
 
-/// The zsh file: the function of `clap` with the hosts of the ssh config and the session names.
+/// Returns the zsh file, with hosts and session names added.
 fn zsh(text: &str, free: &[String]) -> String {
     let text = text
         .replace(":_hosts'", ":_ssj_hosts'")
         .replace(":NAME:_default'", ":NAME:_ssj_sessions'");
-    // an option with a free text completes nothing, where the default would offer files.
+    // free text completes nothing, rather than files.
     let text = text
         .lines()
         .map(|line| {
@@ -139,9 +137,8 @@ fn zsh(text: &str, free: &[String]) -> String {
     }
 }
 
-/// The bash file: the function of `clap` and, in front of it, the one that is registered. It
-/// offers the hosts to the destination and the files to the command, and leaves the options and
-/// their values to `clap`.
+/// Returns the bash file: a wrapper that completes hosts and files, and the `clap` function for
+/// the options.
 fn bash(text: &str, value_options: &str, free: &[String]) -> String {
     let wrapper = BASH_WRAPPER
         .replace("__FREE_OPTIONS__", &free.join(" "))
@@ -149,7 +146,7 @@ fn bash(text: &str, value_options: &str, free: &[String]) -> String {
     format!("{text}{wrapper}")
 }
 
-/// The function that bash calls for `ssj`.
+/// Completion function that bash registers for `ssj`.
 const BASH_WRAPPER: &str = r#"
 _ssj_destination() {
     local current=${COMP_WORDS[COMP_CWORD]}
@@ -207,13 +204,13 @@ _ssj_destination() {
 complete -F _ssj_destination -o bashdefault -o default ssj
 "#;
 
-/// The fish file: the rules of `clap`, which hold up to the destination, and the rules for the
-/// hosts and the session names.
+/// Returns the fish file: the `clap` rules up to the destination, and rules for hosts and session
+/// names.
 fn fish(text: &str, value_options: &str, free: &[String]) -> String {
     let text = text
         .lines()
         .map(|line| {
-            // the options with a free text complete nothing, files included.
+            // free text completes nothing, not even files.
             let is_free = line.ends_with(" -r")
                 && free.iter().any(|flag| {
                     let spelled = match flag.strip_prefix("--") {
@@ -222,7 +219,7 @@ fn fish(text: &str, value_options: &str, free: &[String]) -> String {
                     };
                     line.contains(&spelled)
                 });
-            // the options stand before the command.
+            // options stand before the command.
             let line = line.replacen(
                 "complete -c ssj ",
                 "complete -c ssj -n '__ssj_before_command' ",
@@ -239,7 +236,7 @@ fn fish(text: &str, value_options: &str, free: &[String]) -> String {
     format!("{text}{rules}")
 }
 
-/// What the fish file adds.
+/// Rules that the fish file adds.
 const FISH_RULES: &str = r#"
 # the words that are neither options nor the values of options, without the one being typed;
 # from the first word of the command on, every word is one.
