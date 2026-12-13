@@ -22,7 +22,7 @@ pub enum AutoInstall {
 /// A byte typed at the terminal, or `None` for none.
 type Key = Option<u8>;
 
-/// The variables, each with its values and what it is for, for the help and the man page.
+/// The variables, each with its values and what it is for, for the man page.
 pub const VARIABLES: [(&str, &str, &str); 8] = [
     (
         "SSJ_AUTO_INSTALL",
