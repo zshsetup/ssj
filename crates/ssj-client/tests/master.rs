@@ -30,6 +30,23 @@ async fn ask(path: &Path, words: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Whether the real `ssh` knows `-O command`, which OpenSSH before 10 lacks for `conninfo`.
+fn knows(command: &str) -> bool {
+    let output = std::process::Command::new("ssh")
+        .args([
+            "-F",
+            "/dev/null",
+            "-S",
+            "/nonexistent/ctl",
+            "-O",
+            command,
+            "somehost",
+        ])
+        .output()
+        .unwrap();
+    !String::from_utf8_lossy(&output.stderr).contains("Invalid multiplex command")
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -66,6 +83,9 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
 
     // `chaninfo` is not in every `ssh`.
     for (asked, wanted) in [("conninfo", "  transport udp\n  -> 192.0.2.7:60001\n")] {
+        if !knows(asked) {
+            continue;
+        }
         let asking = tokio::spawn({
             let path = path.clone();
             async move { ask(&path, &["-O", asked]).await }
