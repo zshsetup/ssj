@@ -415,7 +415,7 @@ fn dropped_notice(dropped: &[String], raw: bool) -> Vec<u8> {
     }
     let line = format!(
         "ssj: the host does not accept {names} ({})",
-        "AcceptEnv of sshd, or accept_env in its server.toml"
+        "AcceptEnv of its sshd_config"
     );
     if !raw {
         return format!("{line}\r\n").into_bytes();

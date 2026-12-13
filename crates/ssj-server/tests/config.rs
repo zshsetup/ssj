@@ -20,36 +20,28 @@ fn defaults_apply_without_a_file() {
     assert_eq!(config.live_backlog, 1 << 20);
     assert_eq!(config.compress, ssj_net::Compress::Off);
     assert_eq!(config.congestion, ssj_net::Congestion::Auto);
-    // the variables follow the AcceptEnv of sshd, unless the file names them.
-    assert!(config.accept_env.is_none());
 }
 
 #[test]
-fn the_variables_of_the_client_follow_sshd_unless_the_file_names_them() {
+fn the_variables_of_the_client_follow_accept_env_of_sshd() {
     let dir = std::env::temp_dir().join(format!("ssj-accept-env-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sshd_config = dir.join("sshd_config");
     std::fs::write(&sshd_config, "AcceptEnv LANG LC_*\nAcceptEnv _XXX_TEST\n").unwrap();
     let sshd = sshd_config.to_str().unwrap();
-    let config = Config::from_text("")
-        .unwrap()
-        .with(&flags(&["--sshd-config", sshd]));
+    let config = Config::from_text(&format!("sshd_config = \"{sshd}\"")).unwrap();
     let accepted = config.accept_env();
     // the lines add up, as in sshd, and TERM comes with the terminal in `ssh`.
     for name in ["LANG", "LC_ALL", "_XXX_TEST", "TERM"] {
         assert!(accepted.matches(name), "{name}");
     }
     assert!(!accepted.matches("EDITOR"));
-    // the file decides when it names them.
-    let named = Config::from_text("accept_env = [\"EDITOR\"]").unwrap();
-    let named = named.with(&flags(&["--sshd-config", sshd]));
-    assert!(named.accept_env().matches("EDITOR") && !named.accept_env().matches("LANG"));
+    // the file of ssj has no key for them.
+    assert!(Config::from_text("accept_env = [\"EDITOR\"]").is_err());
     // where the config of sshd cannot be read, the usual ones.
     let missing = dir.join("missing");
     let missing = missing.to_str().unwrap();
-    let config = Config::from_text("")
-        .unwrap()
-        .with(&flags(&["--sshd-config", missing]));
+    let config = Config::from_text(&format!("sshd_config = \"{missing}\"")).unwrap();
     let accepted = config.accept_env();
     assert!(accepted.matches("TERM") && accepted.matches("LC_CTYPE") && !accepted.matches("PATH"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -66,8 +58,7 @@ fn every_key_is_read() {
          compress = \"off\"\n\
          congestion = \"cubic\"\n\
          live_backlog = 300000\n\
-         shell = \"/bin/zsh\"\n\
-         accept_env = [\"TERM\", \"EDITOR\"]\n",
+         shell = \"/bin/zsh\"\n",
     )
     .unwrap();
     let a = config.clone().with(&flags(&[]));
@@ -80,8 +71,6 @@ fn every_key_is_read() {
     assert_eq!(a.compress, ssj_net::Compress::Off);
     assert_eq!(a.congestion, ssj_net::Congestion::Cubic);
     assert_eq!(a.shell.as_deref(), Some(std::path::Path::new("/bin/zsh")));
-    let accepted = config.accept_env();
-    assert!(accepted.matches("EDITOR") && !accepted.matches("LANG"));
 }
 
 #[test]
@@ -117,8 +106,13 @@ fn flags_win_over_the_file() {
 }
 
 #[test]
-fn accept_env_cannot_be_set_on_the_command_line() {
-    assert!(parse(["--accept-env", "X"].iter().map(OsString::from)).is_err());
+fn the_filter_of_the_variables_cannot_be_set_on_the_command_line() {
+    for flag in ["--accept-env", "--sshd-config"] {
+        assert!(
+            parse([flag, "/x"].iter().map(OsString::from)).is_err(),
+            "{flag}"
+        );
+    }
 }
 
 #[test]
@@ -145,8 +139,7 @@ fn mistakes_are_errors_that_name_the_problem() {
             "congestion: unknown variant `reno`",
         ),
         ("shell = \"zsh\"", "absolute path"),
-        ("accept_env = [\"A B\"]", "accept_env: InvalidCharacter"),
-        ("accept_env = \"TERM\"", "line 1: accept_env: invalid type"),
+        ("accept_env = [\"TERM\"]", "unknown field `accept_env`"),
     ] {
         let error = Config::from_text(text).unwrap_err();
         assert!(error.contains(expected), "{text:?}: {error}");

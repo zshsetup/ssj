@@ -1,8 +1,8 @@
 //! The config file `server.toml`.
 //!
-//! Flags on the command line override the file ([`Config::with`]), except `accept_env`, which only
-//! the file sets: the command line is built by the client, and the client must not choose its own
-//! filter.
+//! Flags on the command line override the file ([`Config::with`]), except `sshd_config`, which only
+//! the file sets: the command line is built by the client, and the client must not choose the
+//! `AcceptEnv` that filters its variables.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -57,14 +57,9 @@ pub struct Config {
     #[config(deserialize_with = shell)]
     pub shell: Option<PathBuf>,
     /// Absolute path of the config of sshd, where the subsystems of -s and AcceptEnv are found.
-    /// Default: "/etc/ssh/sshd_config".
+    /// Default: "/etc/ssh/sshd_config". Only the file sets it.
     #[config(deserialize_with = shell)]
     pub sshd_config: Option<PathBuf>,
-    /// Variables of the client that the shell gets, as patterns. Default: AcceptEnv of the
-    /// config of sshd and TERM, or TERM, LANG, and LC_* where it cannot be read. Only the file
-    /// sets it.
-    #[config(deserialize_with = accept_env)]
-    pub accept_env: Option<EnvFilter>,
     /// Whether the client may forward connections through the server (-L, -D, and -R), as
     /// AllowTcpForwarding of sshd. Only the file sets it.
     #[config(default = true)]
@@ -80,8 +75,6 @@ parsed!(shell, String => PathBuf, |s| {
 });
 /// The variables of the client that a session takes where the config of sshd cannot be read.
 const DEFAULT_ACCEPT_ENV: [&str; 3] = ["TERM", "LANG", "LC_*"];
-
-parsed!(accept_env, Vec<String> => EnvFilter, |p| EnvFilter::new(p).map_err(|e| format!("{e:?}")));
 
 /// Reads a number of seconds, where `0` and `"none"` mean no limit.
 fn timeout<'de, D: Deserializer<'de>>(d: D) -> Result<Timeout, D::Error> {
@@ -126,13 +119,10 @@ impl Config {
         ssj_config::parse(text)
     }
 
-    /// Returns the variables of the client that a session takes: those of the file, else what
-    /// sshd takes (`AcceptEnv`) and `TERM`, which `ssh` passes with the terminal and not as a
-    /// variable.
+    /// Returns the variables of the client that a session takes: what sshd takes (`AcceptEnv`)
+    /// and `TERM`, which `ssh` passes with the terminal and not as a variable. Where the config of
+    /// sshd cannot be read, `TERM`, `LANG`, and `LC_*`.
     pub fn accept_env(&self) -> EnvFilter {
-        if let Some(filter) = &self.accept_env {
-            return filter.clone();
-        }
         let patterns = match crate::sshd_config::accept_env(self.sshd_config()) {
             Some(mut patterns) => {
                 patterns.push("TERM".to_owned());
@@ -180,7 +170,6 @@ impl Config {
         self.compress = flags.compress.unwrap_or(self.compress);
         self.congestion = flags.congestion.unwrap_or(self.congestion);
         self.shell = flags.shell.or(self.shell);
-        self.sshd_config = flags.sshd_config.or(self.sshd_config);
         self
     }
 }

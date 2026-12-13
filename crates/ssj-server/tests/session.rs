@@ -496,7 +496,7 @@ async fn only_accepted_client_variables_reach_the_shell() {
     // and the user is told which ones were left out, before the output of the shell.
     let notice = concat!(
         "ssj: the host does not accept LD_PRELOAD, FOO ",
-        "(AcceptEnv of sshd, or accept_env in its server.toml)\r\n"
+        "(AcceptEnv of its sshd_config)\r\n"
     );
     assert!(text.starts_with(notice), "{text}");
 }

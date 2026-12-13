@@ -236,11 +236,7 @@ fn config_file_is_validated_and_the_server_refuses_a_bad_one() {
     let config_home = runtime_dir();
     std::fs::create_dir_all(config_home.join("ssj")).unwrap();
     let file = config_home.join("ssj/server.toml");
-    std::fs::write(
-        &file,
-        "accept_env = [\"ONLY_THIS\"]\nport_range = \"1024:1024\"\n",
-    )
-    .unwrap();
+    std::fs::write(&file, "detached_timeout = 60\nport_range = \"1024:1024\"\n").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let start = |extra: &[&str]| {
@@ -281,11 +277,16 @@ fn config_file_is_validated_and_the_server_refuses_a_bad_one() {
     );
 
     // a broken file stops the server before it does anything.
-    std::fs::write(&file, "accept_env = \"TERM\"\n").unwrap();
+    std::fs::write(&file, "port_range = 5\n").unwrap();
     let broken = start(&[]);
     assert_eq!(broken.status.code(), Some(2));
     assert!(broken.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&broken.stderr).contains("accept_env: invalid type"));
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("port_range: invalid type"));
+    // the variables follow AcceptEnv of sshd, and the file has no key for them.
+    std::fs::write(&file, "accept_env = [\"TERM\"]\n").unwrap();
+    let gone = start(&[]);
+    assert_eq!(gone.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("unknown field `accept_env`"));
 
     // a file that others can write is refused.
     std::fs::write(&file, "").unwrap();
@@ -296,7 +297,7 @@ fn config_file_is_validated_and_the_server_refuses_a_bad_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn accept_env_of_the_file_decides_which_client_variables_reach_the_shell() {
+async fn accept_env_of_sshd_decides_which_client_variables_reach_the_shell() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
@@ -304,8 +305,11 @@ async fn accept_env_of_the_file_decides_which_client_variables_reach_the_shell()
     let runtime = runtime_dir();
     let config_home = runtime_dir();
     std::fs::create_dir_all(config_home.join("ssj")).unwrap();
+    let sshd_config = config_home.join("sshd_config");
+    std::fs::write(&sshd_config, "AcceptEnv ONLY_THIS\n").unwrap();
     let file = config_home.join("ssj/server.toml");
-    std::fs::write(&file, "accept_env = [\"ONLY_THIS\"]\n").unwrap();
+    let line = format!("sshd_config = \"{}\"\n", sshd_config.display());
+    std::fs::write(&file, line).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let client = Identity::generate();
@@ -360,10 +364,8 @@ async fn accept_env_of_the_file_decides_which_client_variables_reach_the_shell()
     let (shown, _) = read_until(&mut rx, |_| false).await;
 
     assert!(shown.contains("ONLY_THIS=yes"), "{shown}");
-    assert!(
-        !shown.contains("TERM=xterm-x"),
-        "the file replaces the default list: {shown}"
-    );
+    // TERM comes with the terminal in `ssh`, and so here too.
+    assert!(shown.contains("TERM=xterm-x"), "{shown}");
 }
 
 // a client of a master asks for a session through it: the session of the master asks the server

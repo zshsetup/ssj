@@ -73,7 +73,7 @@ The shell of a fresh session starts during the bootstrap:
   (`tunnel::login_overrides`; the relay gets those of the jump host). Without the setting the
   options stay off, since an `ssh` older than it refuses them. `RequestTTY` needs nothing: the
   logins pass `-T`.
-- The daemon starts the shell at once, with `accept_env` applied as for a `Hello`, and the shell
+- The daemon starts the shell at once, with `AcceptEnv` applied as for a `Hello`, and the shell
   runs its startup files while the client makes the handshake. What the shell prints waits in the
   replay buffer.
 - The first `Start` hello of a client then joins the running shell: the welcome is 0 and 0 as for
@@ -1703,10 +1703,10 @@ them.
 - Server: the accepted names are those of `AcceptEnv` in the config of sshd (`sshd_config`
   module: the lines add up over the files of `Include`, and `Match` blocks are skipped), and
   `TERM`, which `ssh` passes with the terminal and not as a variable. Where a file of that config
-  cannot be read (600 on RHEL and Fedora), they are `TERM`, `LANG`, and `LC_*`. `accept_env` in
-  the server config file (`server.toml` in the config directory below) names them instead. They
-  are never taken from the command line that the client passes through `ssh`, since that would
-  let the client override the filter.
+  cannot be read (600 on RHEL and Fedora), they are `TERM`, `LANG`, and `LC_*`. `ssj` has no
+  setting of its own for them. Where the config of sshd is comes from `sshd_config` of
+  `server.toml` and never from the command line that the client passes through `ssh`, since that
+  would let the client choose its filter.
 - A session that a login starts has the variables that sshd took with the login (`SendEnv` and
   `SetEnv` of the `ssh` of the login, filtered by `AcceptEnv`) as well, since the shell gets the
   environment of the server. A session through a master (see "Shared connections") has no login,
@@ -1730,7 +1730,7 @@ them.
   a pattern names without a wildcard, then the others by name; `-v` names what was left out.
 - Loader and startup variables (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, and
   `SSH_*`) are never matched by a wildcard. They are accepted only when named exactly in
-  `accept_env` or `AcceptEnv`.
+  `AcceptEnv`.
 
 The filter is protection against mistakes and unexpected variables, not a privilege boundary.
 A client with the pinned key already has a full shell as the same user.

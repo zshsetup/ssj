@@ -3553,24 +3553,28 @@ fn a_forward_of_fork_works_after_the_foreground_is_gone() {
     assert!(found.success(), "no ssj in the background");
 }
 
-/// The words for a server that finds the subsystems in an `sshd_config` with these lines.
-fn sshd_config_with(lines: &str) -> Vec<String> {
-    let config = fake_ssh("").with_file_name("sshd_config");
+/// A config directory (`XDG_CONFIG_HOME`) whose `server.toml` names an `sshd_config` with these
+/// lines, which only the file of the server may name.
+fn sshd_config_with(lines: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let home = fake_ssh("").with_file_name("config");
+    std::fs::create_dir_all(home.join("ssj")).unwrap();
+    let config = home.join("sshd_config");
     std::fs::write(&config, lines).unwrap();
-    ["--server-arg", "--sshd-config", "--server-arg"]
-        .map(str::to_owned)
-        .into_iter()
-        .chain([config.display().to_string()])
-        .collect()
+    let file = home.join("ssj/server.toml");
+    std::fs::write(&file, format!("sshd_config = \"{}\"\n", config.display())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    home
 }
 
 #[test]
 fn a_subsystem_runs_what_the_config_of_sshd_names_and_passes_every_byte() {
     let ssh = fake_ssh(FORWARD_SSH);
-    let server = sshd_config_with("Subsystem copy /bin/cat\n");
-    let mut words: Vec<&str> = server.iter().map(String::as_str).collect();
-    words.extend(["-s", "copy"]);
-    let mut client = raw_command(&ssh, &words).spawn_locked().unwrap();
+    let home = sshd_config_with("Subsystem copy /bin/cat\n");
+    let mut client = raw_command(&ssh, &["-s", "copy"])
+        .env("XDG_CONFIG_HOME", &home)
+        .spawn_locked()
+        .unwrap();
     let sent: Vec<u8> = (0..100_000u32).map(|i| (i % 256) as u8).collect();
     let mut stdin = client.stdin.take().unwrap();
     let writer = {
@@ -3614,10 +3618,9 @@ echo \"sshd asked: $*\"\n\
 exit 7\n",
         inner.display()
     ));
-    let server = sshd_config_with("Subsystem copy /bin/cat\n");
-    let mut words: Vec<&str> = server.iter().map(String::as_str).collect();
-    words.extend(["-s", name]);
-    let output = raw_command(&ssh, &words)
+    let home = sshd_config_with("Subsystem copy /bin/cat\n");
+    let output = raw_command(&ssh, &["-s", name])
+        .env("XDG_CONFIG_HOME", &home)
         .spawn_locked()
         .unwrap()
         .wait_with_output()
@@ -3644,14 +3647,14 @@ fn sftp_puts_and_gets_a_file_through_ssj() {
     };
     let ssh = fake_ssh(FORWARD_SSH);
     let dir = ssh.with_file_name("");
-    let config = sshd_config_with(&format!("Subsystem sftp {server}\n"));
+    let home = sshd_config_with(&format!("Subsystem sftp {server}\n"));
     // `sftp -S` runs `ssj` as its `ssh`, with the words of `raw_command` and then its own.
-    let command = raw_command(&ssh, &[]);
+    let mut command = raw_command(&ssh, &[]);
+    command.env("XDG_CONFIG_HOME", &home);
     let quote =
         |word: &std::ffi::OsStr| format!("'{}'", word.to_string_lossy().replace('\'', "'\\''"));
     let mut words: Vec<String> = command.get_args().map(quote).collect();
     words.pop();
-    words.extend(config.iter().map(|word| quote(word.as_ref())));
     let env: Vec<String> = command
         .get_envs()
         .filter_map(|(key, value)| Some(format!("{}={}", key.to_string_lossy(), quote(value?))))
