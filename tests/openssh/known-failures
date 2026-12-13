@@ -11,12 +11,11 @@ agent-restrict
 forcecommand
 # a command keeps running when its connection ends, so the ChannelTimeout of sshd does not end it
 channel-timeout
-# ssj-server makes the forwards, so the PermitOpen and PermitListen of sshd do not limit them
-cfgmatch
+# ssj-server follows the forwarding rules of sshd_config, but cannot read those of the key of the
+# login in authorized_keys (permitopen=, permitlisten=, no-port-forwarding, restrict)
 cfgmatchlisten
-# the master of -M is ssj, whose forwards the PermitOpen and AllowTcpForwarding of sshd do not
-# limit, and whose session the UnusedConnectionTimeout of sshd does not end
 forward-control
+# the master of -M is ssj, whose session the UnusedConnectionTimeout of sshd does not end
 connection-timeout
 # the master of -M is ssj, which has no SSH connection whose algorithms -O conninfo could name,
 # and which refuses -O proxy
