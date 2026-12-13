@@ -3,7 +3,26 @@ mod common;
 use std::path::Path;
 
 use common::runtime_dir;
-use ssj_server::sshd_config::subsystem as find;
+use ssj_server::sshd_config::{Login, SshdConfig, subsystem};
+
+/// The login that the tests check `Match` lines against.
+fn login() -> Login {
+    Login {
+        user: Some("me".to_owned()),
+        groups: vec!["staff".to_owned()],
+        address: Some("192.0.2.5".to_owned()),
+        local_address: Some("192.0.2.1".to_owned()),
+        local_port: Some("22".to_owned()),
+    }
+}
+
+fn read(config: &Path) -> SshdConfig {
+    SshdConfig::read(config, &login())
+}
+
+fn find(name: &str, config: &Path) -> Option<String> {
+    subsystem(name, &read(config))
+}
 
 fn write(dir: &Path, name: &str, text: &str) -> std::path::PathBuf {
     let path = dir.join(name);
@@ -76,7 +95,7 @@ fn a_config_that_cannot_be_read_still_has_sftp_where_the_system_has_it() {
 }
 
 #[test]
-fn accept_env_adds_up_over_includes_and_skips_match_blocks() {
+fn accept_env_adds_up_over_includes_and_the_match_blocks_that_apply() {
     use ssj_server::sshd_config::accept_env;
     let dir = runtime_dir();
     let part = write(&dir, "part.conf", "AcceptEnv EDITOR\n");
@@ -84,20 +103,26 @@ fn accept_env_adds_up_over_includes_and_skips_match_blocks() {
         &dir,
         "sshd_config",
         &format!(
-            "AcceptEnv LANG LC_*\nInclude {}\nMatch User other\n    AcceptEnv SECRET\n",
+            concat!(
+                "AcceptEnv LANG LC_*\nInclude {}\n",
+                "Match User other\n    AcceptEnv SECRET\n",
+                "Match Group staff Address 192.0.2.0/24\n    AcceptEnv MINE\n",
+                "Match Host *.example.com\n    AcceptEnv UNSURE\n",
+            ),
             part.display()
         ),
     );
-    let patterns = accept_env(&config).unwrap();
-    assert_eq!(patterns, ["LANG", "LC_*", "EDITOR"]);
+    let patterns = accept_env(&read(&config)).unwrap();
+    // a block for another user does not count, nor one that only sshd can check (`Host`).
+    assert_eq!(patterns, ["LANG", "LC_*", "EDITOR", "MINE"]);
     // a config that cannot be read says nothing about the variables.
-    assert_eq!(accept_env(&dir.join("missing")), None);
+    assert_eq!(accept_env(&read(&dir.join("missing"))), None);
 }
 
-// a `Match` block may override the subsystem of the main config for a user, which only sshd
-// knows, so it is not found here and sshd is asked.
+// a `Match` block that applies overrides the subsystem of the main config, and one that only sshd
+// can check leaves it to sshd.
 #[test]
-fn a_subsystem_that_a_match_block_names_is_left_to_sshd() {
+fn a_match_block_overrides_the_subsystem_when_it_applies() {
     let dir = runtime_dir();
     let config = write(
         &dir,
@@ -105,10 +130,18 @@ fn a_subsystem_that_a_match_block_names_is_left_to_sshd() {
         concat!(
             "Subsystem xxx /bin/sh -c \"exit 23\"\n",
             "Subsystem other /bin/true\n",
-            "Match user *\n",
+            "Match user m*,!root\n",
             "    Subsystem xxx /bin/sh -c \"exit 18\"\n",
+            "Match LocalPort 2222\n",
+            "    Subsystem other /bin/false\n",
+            "Match Host gateway\n",
+            "    Subsystem third /bin/false\n",
         ),
     );
-    assert_eq!(find("xxx", &config), None);
+    assert_eq!(
+        find("xxx", &config).as_deref(),
+        Some("/bin/sh -c \"exit 18\"")
+    );
     assert_eq!(find("other", &config).as_deref(), Some("/bin/true"));
+    assert_eq!(find("third", &config), None);
 }

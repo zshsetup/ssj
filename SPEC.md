@@ -1580,13 +1580,19 @@ process group of its own. This is what `ssj host cmd | xxd` and `tar c dir | ssj
 `ssj -s host NAME` (and `SessionType subsystem` with the command of the line or `RemoteCommand`)
 runs the subsystem `NAME` in a session without a terminal: `sftp`, `scp` (SFTP since OpenSSH
 9.0), and sshfs then survive a lost network. The start line carries `Program::Subsystem(NAME)`,
-and the server runs what sshd would run (`subsystem::find`), with the shell of the user and
+and the server runs what sshd would run (`sshd_config::subsystem`), with the shell of the user and
 `-c`, as sshd does:
 
 - The first `Subsystem NAME COMMAND` of `sshd_config` (`/etc/ssh/sshd_config`, or `sshd_config`
-  of `server.toml` and `--sshd-config`) and the files of its `Include` lines, in their order,
-  with `*` and `?` in the name of a file sorted as sshd sorts them. Only `sshd -T` with root knows
-  which `Match` blocks apply, so a subsystem that one names is not found here, and sshd is asked.
+  of `server.toml`) and the files of its `Include` lines, in their order, with `*` and `?` in the
+  name of a file sorted as sshd sorts them; the first of a `Match` block that applies overrides
+  it, as in sshd.
+- `Match` blocks are checked as sshd checks them (`sshd_config::Login`) for what the server knows:
+  `All`, `User` and `Group` (the user of the server, and its groups from `/etc/group`), and
+  `Address`, `LocalAddress`, and `LocalPort` (from `SSH_CONNECTION` of the login, which is
+  `UNKNOWN` over a `ProxyCommand`), with lists, `!`, wildcards, and networks. A block with
+  another criterion (`Host`, `RDomain`, `Version`) only sshd can check: a subsystem that one
+  names is not found here, and sshd is asked.
 - `internal-sftp`, and `sftp` where a file cannot be read (600 on RHEL and Fedora), run
   `sftp-server` with the same arguments from the known places: `/usr/lib/openssh` (Debian,
   Ubuntu), `/usr/libexec/openssh` (RHEL, Fedora), `/usr/libexec` (macOS), and `/usr/lib/ssh`
@@ -1705,7 +1711,7 @@ them.
     `TERM` is always sent, as `ssh` sends it with the request for the terminal: a shell without it
     takes the terminal for a dumb one, and the prompt and the line editor draw wrongly.
 - Server: the accepted names are those of `AcceptEnv` in the config of sshd (`sshd_config`
-  module: the lines add up over the files of `Include`, and `Match` blocks are skipped), and
+  module: the lines add up over the files of `Include` and the `Match` blocks that apply), and
   `TERM`, which `ssh` passes with the terminal and not as a variable. Where a file of that config
   cannot be read (600 on RHEL and Fedora), they are `TERM`, `LANG`, and `LC_*`. `ssj` has no
   setting of its own for them. Where the config of sshd is comes from `sshd_config` of

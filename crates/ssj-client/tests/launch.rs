@@ -97,10 +97,25 @@ fn a_command_on_the_line_and_one_in_the_config_are_refused_as_by_ssh() {
 #[test]
 fn compression_of_ssh_goes_with_the_launch_for_the_server() {
     let on = parse_ssh_config("compression yes\n");
-    assert!(decide(&args(&["host"]), Some(&on), true).unwrap().0.compress);
-    assert!(decide(&args(&["-N", "host"]), Some(&on), true).unwrap().0.compress);
+    assert!(
+        decide(&args(&["host"]), Some(&on), true)
+            .unwrap()
+            .0
+            .compress
+    );
+    assert!(
+        decide(&args(&["-N", "host"]), Some(&on), true)
+            .unwrap()
+            .0
+            .compress
+    );
     let off = parse_ssh_config("compression no\n");
-    assert!(!decide(&args(&["host"]), Some(&off), true).unwrap().0.compress);
+    assert!(
+        !decide(&args(&["host"]), Some(&off), true)
+            .unwrap()
+            .0
+            .compress
+    );
     // without an answer of `ssh -G`, nothing is compressed, as the default of `ssh`.
     assert!(!decide(&args(&["host"]), None, true).unwrap().0.compress);
 }

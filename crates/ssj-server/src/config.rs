@@ -117,7 +117,7 @@ impl Config {
     /// and `TERM`, which `ssh` passes with the terminal and not as a variable. Where the config of
     /// sshd cannot be read, `TERM`, `LANG`, and `LC_*`.
     pub fn accept_env(&self) -> EnvFilter {
-        let patterns = match crate::sshd_config::accept_env(self.sshd_config()) {
+        let patterns = match crate::sshd_config::accept_env(&self.sshd()) {
             Some(mut patterns) => {
                 patterns.push("TERM".to_owned());
                 patterns
@@ -127,6 +127,12 @@ impl Config {
         EnvFilter::new(patterns).unwrap_or_else(|_| {
             EnvFilter::new(DEFAULT_ACCEPT_ENV.map(str::to_owned).to_vec()).expect("valid")
         })
+    }
+
+    /// Reads the config of sshd as it applies to the login that started this server.
+    pub fn sshd(&self) -> crate::sshd_config::SshdConfig {
+        let login = crate::sshd_config::Login::current();
+        crate::sshd_config::SshdConfig::read(self.sshd_config(), &login)
     }
 
     /// Returns the path of the config of sshd.

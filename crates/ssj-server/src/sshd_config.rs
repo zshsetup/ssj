@@ -21,31 +21,265 @@ const SFTP_SERVERS: [&str; 4] = [
 /// Files of `Include` that are followed, against a loop of them.
 const MAX_FILES: usize = 64;
 
+/// Container for what sshd checks a `Match` line against, as far as `ssj-server` knows it: the
+/// user and its groups, and the addresses of the login from `SSH_CONNECTION`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Login {
+    pub user: Option<String>,
+    pub groups: Vec<String>,
+    /// The address of the client and the local address and port, as sshd writes them, which is
+    /// `UNKNOWN` for a login over a `ProxyCommand`.
+    pub address: Option<String>,
+    pub local_address: Option<String>,
+    pub local_port: Option<String>,
+}
+
+impl Login {
+    /// The login that started this server: `USER` and `SSH_CONNECTION`, which sshd sets, and the
+    /// groups of the user from `/etc/group`.
+    pub fn current() -> Self {
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .ok();
+        let connection = std::env::var("SSH_CONNECTION").unwrap_or_default();
+        let fields: Vec<&str> = connection.split_whitespace().collect();
+        let field = |i: usize| (fields.len() == 4).then(|| fields[i].to_owned());
+        Self {
+            groups: groups_of(user.as_deref()),
+            user,
+            address: field(0),
+            local_address: field(2),
+            local_port: field(3),
+        }
+    }
+}
+
+/// The names of the groups of `user`: its primary group and those that `/etc/group` lists it in.
+fn groups_of(user: Option<&str>) -> Vec<String> {
+    let primary = rustix::process::getgid().as_raw();
+    let Ok(text) = std::fs::read_to_string("/etc/group") else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let (name, _, gid, members) = (
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            );
+            let member = user.is_some_and(|user| members.split(',').any(|m| m == user));
+            (gid.parse() == Ok(primary) || member).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Whether a `Match` block applies to the login.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applies {
+    /// Outside the `Match` blocks.
+    Always,
+    Yes,
+    No,
+    /// A criterion that only sshd can check, such as `Host` (the name of the client).
+    Unknown,
+}
+
+/// Container for the lines of a config of sshd as they apply to a login.
+#[derive(Default)]
+pub struct SshdConfig {
+    /// The lowercase keyword, the rest of the line, and whether it applies.
+    lines: Vec<(String, String, Applies)>,
+    /// A file of the config, or one that it includes, cannot be read.
+    unreadable: bool,
+}
+
+impl SshdConfig {
+    /// Reads `path` and the files of its `Include` lines for `login`.
+    pub fn read(path: &Path, login: &Login) -> Self {
+        let mut config = Self::default();
+        let mut files = 0;
+        config.read_into(path, login, &mut files, Applies::Always);
+        config
+    }
+
+    /// The values of `keyword` in the blocks that only sshd can check.
+    fn unknown_values<'a>(&'a self, keyword: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.lines
+            .iter()
+            .filter(move |(k, _, applies)| k == keyword && *applies == Applies::Unknown)
+            .map(|(_, rest, _)| rest.as_str())
+    }
+
+    fn read_into(&mut self, path: &Path, login: &Login, files: &mut usize, mut applies: Applies) {
+        *files += 1;
+        if *files > MAX_FILES {
+            self.unreadable = true;
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            self.unreadable = true;
+            return;
+        };
+        for line in text.lines() {
+            // a comment may follow a value, after a blank.
+            let line = line.split(" #").next().unwrap_or_default();
+            let line = line.split("\t#").next().unwrap_or_default().trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (keyword, rest) = line
+                .split_once([' ', '\t', '='])
+                .map_or((line, ""), |(keyword, rest)| (keyword, rest.trim()));
+            let rest = rest.trim_start_matches('=').trim();
+            let keyword = keyword.to_ascii_lowercase();
+            match keyword.as_str() {
+                // a block lasts to the next one or the end of the file, as in sshd.
+                "match" => applies = match_line(rest, login),
+                "include" => {
+                    for pattern in rest.split_whitespace() {
+                        for file in expand(pattern) {
+                            self.read_into(&file, login, files, applies);
+                        }
+                    }
+                }
+                _ => self.lines.push((keyword, rest.to_owned(), applies)),
+            }
+        }
+    }
+}
+
+/// Checks a `Match` line (its criteria and patterns) against the login. A criterion that does not
+/// hold decides; one that only sshd can check leaves it open.
+fn match_line(criteria: &str, login: &Login) -> Applies {
+    let mut words = criteria.split_whitespace();
+    let mut result = Applies::Yes;
+    while let Some(criterion) = words.next() {
+        let criterion = criterion.to_ascii_lowercase();
+        if criterion == "all" {
+            continue;
+        }
+        let Some(patterns) = words.next() else {
+            return Applies::Unknown;
+        };
+        let holds = match criterion.as_str() {
+            "user" => login
+                .user
+                .as_deref()
+                .map(|user| list_matches(patterns, user)),
+            "group" => Some(
+                login
+                    .groups
+                    .iter()
+                    .any(|group| list_matches(patterns, group)),
+            ),
+            "address" => login
+                .address
+                .as_deref()
+                .map(|a| address_matches(patterns, a)),
+            "localaddress" => login
+                .local_address
+                .as_deref()
+                .map(|a| address_matches(patterns, a)),
+            "localport" => login
+                .local_port
+                .as_deref()
+                .map(|port| list_matches(patterns, port)),
+            _ => None,
+        };
+        match holds {
+            Some(true) => {}
+            Some(false) => return Applies::No,
+            None => result = Applies::Unknown,
+        }
+    }
+    result
+}
+
+/// Whether `text` matches a list of patterns with commas, as sshd matches one: a negated pattern
+/// (`!`) that matches rules it out, else a pattern that matches lets it in. Names of users and
+/// groups match with their case, as in sshd.
+fn list_matches(patterns: &str, text: &str) -> bool {
+    let mut matched = false;
+    for pattern in patterns.split(',') {
+        match pattern.strip_prefix('!') {
+            Some(negated) if wildcard(negated, text) => return false,
+            Some(_) => {}
+            None => matched |= wildcard(pattern, text),
+        }
+    }
+    matched
+}
+
+/// Whether an address matches a list of patterns, which may be networks (`10.0.0.0/8`).
+fn address_matches(patterns: &str, address: &str) -> bool {
+    let mut matched = false;
+    for pattern in patterns.split(',') {
+        let (negated, pattern) = match pattern.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, pattern),
+        };
+        let hit = in_network(pattern, address).unwrap_or_else(|| wildcard_case(pattern, address));
+        if hit && negated {
+            return false;
+        }
+        matched |= hit && !negated;
+    }
+    matched
+}
+
+/// Whether `address` is in the network `pattern` (`ADDRESS/BITS`), or `None` for a pattern that
+/// is no network.
+fn in_network(pattern: &str, address: &str) -> Option<bool> {
+    let (network, bits) = pattern.split_once('/')?;
+    let bits: u32 = bits.parse().ok()?;
+    let network: std::net::IpAddr = network.parse().ok()?;
+    let Ok(address) = address.parse::<std::net::IpAddr>() else {
+        return Some(false);
+    };
+    let within = |network: u128, address: u128, width: u32| {
+        bits <= width && (bits == 0 || (network ^ address) >> (width - bits) == 0)
+    };
+    Some(match (network, address) {
+        (std::net::IpAddr::V4(n), std::net::IpAddr::V4(a)) => {
+            within(u32::from(n).into(), u32::from(a).into(), 32)
+        }
+        (std::net::IpAddr::V6(n), std::net::IpAddr::V6(a)) => within(n.into(), a.into(), 128),
+        _ => false,
+    })
+}
+
+fn wildcard_case(pattern: &str, text: &str) -> bool {
+    wildcard(&pattern.to_ascii_lowercase(), &text.to_ascii_lowercase())
+}
+
 /// Returns the command line that runs the subsystem `name`, for the shell of the user as sshd
 /// gives it (`$SHELL -c`). `config` is the config of sshd. `None` when sshd would not know the
-/// subsystem either, or no program is there for it.
-pub fn subsystem(name: &str, config: &Path) -> Option<String> {
-    let read = read(config);
-    // a `Match` block may run another program for the subsystem, which only sshd knows.
-    let named = |lines: &[(String, String)]| {
-        lines.iter().any(|(keyword, rest)| {
-            keyword == "subsystem" && rest.split_whitespace().next() == Some(name)
-        })
-    };
-    if named(&read.in_match) {
+/// subsystem either, no program is there for it, or a block that only sshd can check names it.
+pub fn subsystem(name: &str, config: &SshdConfig) -> Option<String> {
+    let named = |rest: &str| rest.split_whitespace().next() == Some(name);
+    if config.unknown_values("subsystem").any(named) {
         return None;
     }
-    // sshd takes the first value of a setting.
-    let found = read.lines.iter().find_map(|(keyword, rest)| {
-        let (subsystem, command) = rest.split_once([' ', '\t'])?;
-        (keyword == "subsystem" && subsystem == name && !command.trim().is_empty())
+    // the first line of the name in a block that applies, else in the main config.
+    let line = |pick: &dyn Fn(Applies) -> bool| {
+        config.lines.iter().find_map(|(keyword, rest, applies)| {
+            let (subsystem, command) = rest.split_once([' ', '\t'])?;
+            (keyword == "subsystem"
+                && subsystem == name
+                && pick(*applies)
+                && !command.trim().is_empty())
             .then(|| command.trim().to_owned())
-    });
+        })
+    };
+    let found = line(&|applies| applies == Applies::Yes)
+        .or_else(|| line(&|applies| applies == Applies::Always));
     let command = match found {
         Some(command) => command,
         // a file that could not be read may have had the line; `sftp` is there on every system
         // that has sshd.
-        None if read.unreadable && name == "sftp" => "internal-sftp".to_owned(),
+        None if config.unreadable && name == "sftp" => "internal-sftp".to_owned(),
         None => return None,
     };
     // `internal-sftp` runs inside sshd, and `sftp-server` is the same code as a program, which
@@ -60,74 +294,21 @@ pub fn subsystem(name: &str, config: &Path) -> Option<String> {
 }
 
 /// Returns the patterns of the variables that sshd takes from a client (`AcceptEnv`, whose lines
-/// add up), or `None` when a file of the config cannot be read.
-pub fn accept_env(config: &Path) -> Option<Vec<String>> {
-    let read = read(config);
-    if read.unreadable {
+/// add up, in the main config and the blocks that apply), or `None` when a file of the config
+/// cannot be read.
+pub fn accept_env(config: &SshdConfig) -> Option<Vec<String>> {
+    if config.unreadable {
         return None;
     }
-    let patterns = read
+    let patterns = config
         .lines
         .iter()
-        .filter(|(keyword, _)| keyword == "acceptenv")
-        .flat_map(|(_, rest)| rest.split_whitespace().map(str::to_owned))
+        .filter(|(keyword, _, applies)| {
+            keyword == "acceptenv" && matches!(applies, Applies::Always | Applies::Yes)
+        })
+        .flat_map(|(_, rest, _)| rest.split_whitespace().map(str::to_owned))
         .collect();
     Some(patterns)
-}
-
-/// Container for the lines of a config, with those of its `Include` files in their place.
-#[derive(Default)]
-struct Read {
-    /// The lowercase keyword and the rest of each line, outside the `Match` blocks.
-    lines: Vec<(String, String)>,
-    /// The lines of the `Match` blocks: only `sshd -T` with root knows which of those apply.
-    in_match: Vec<(String, String)>,
-    /// A file of the config, or one that it includes, cannot be read.
-    unreadable: bool,
-}
-
-fn read(path: &Path) -> Read {
-    let mut read = Read::default();
-    let mut files = 0;
-    read_into(path, &mut read, &mut files, false);
-    read
-}
-
-/// Reads the lines of `path` into `read`. A `Match` block lasts to the end of the file, as in
-/// sshd, and so does a block that a file which a block includes begins.
-fn read_into(path: &Path, read: &mut Read, files: &mut usize, mut in_match: bool) {
-    *files += 1;
-    if *files > MAX_FILES {
-        read.unreadable = true;
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        read.unreadable = true;
-        return;
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (keyword, rest) = line
-            .split_once([' ', '\t', '='])
-            .map_or((line, ""), |(keyword, rest)| (keyword, rest.trim()));
-        let rest = rest.trim_start_matches('=').trim();
-        let keyword = keyword.to_ascii_lowercase();
-        match keyword.as_str() {
-            "match" => in_match = true,
-            "include" => {
-                for pattern in rest.split_whitespace() {
-                    for file in expand(pattern) {
-                        read_into(&file, read, files, in_match);
-                    }
-                }
-            }
-            _ if in_match => read.in_match.push((keyword, rest.to_owned())),
-            _ => read.lines.push((keyword, rest.to_owned())),
-        }
-    }
 }
 
 /// Returns the files of an `Include` pattern, sorted as sshd sorts them. A relative path is in
@@ -196,6 +377,30 @@ pub fn wildcard(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn match_lines_check_lists_networks_and_negations_as_sshd() {
+        assert!(list_matches("alice,b*", "bob") && !list_matches("alice,b*", "carol"));
+        assert!(!list_matches("*,!root", "root") && list_matches("*,!root", "ROOT"));
+        assert_eq!(in_network("10.0.0.0/8", "10.1.2.3"), Some(true));
+        assert_eq!(in_network("10.0.0.0/8", "11.0.0.1"), Some(false));
+        assert_eq!(in_network("2001:db8::/32", "2001:db8:1::5"), Some(true));
+        assert_eq!(in_network("0.0.0.0/0", "192.0.2.1"), Some(true));
+        assert_eq!(in_network("192.0.2.1", "192.0.2.1"), None);
+        // over a `ProxyCommand` sshd knows no address, and nothing matches it.
+        assert!(!address_matches("127.0.0.1,10.0.0.0/8", "UNKNOWN"));
+        let login = Login {
+            user: Some("me".to_owned()),
+            ..Login::default()
+        };
+        assert_eq!(match_line("User me", &login), Applies::Yes);
+        assert_eq!(
+            match_line("User me Address 10.0.0.1", &login),
+            Applies::Unknown
+        );
+        assert_eq!(match_line("User you Host anything", &login), Applies::No);
+        assert_eq!(match_line("all", &login), Applies::Yes);
+    }
 
     #[test]
     fn wildcards_match_as_in_a_shell() {
