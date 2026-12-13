@@ -93,3 +93,22 @@ fn accept_env_adds_up_over_includes_and_skips_match_blocks() {
     // a config that cannot be read says nothing about the variables.
     assert_eq!(accept_env(&dir.join("missing")), None);
 }
+
+// a `Match` block may override the subsystem of the main config for a user, which only sshd
+// knows, so it is not found here and sshd is asked.
+#[test]
+fn a_subsystem_that_a_match_block_names_is_left_to_sshd() {
+    let dir = runtime_dir();
+    let config = write(
+        &dir,
+        "sshd_config",
+        concat!(
+            "Subsystem xxx /bin/sh -c \"exit 23\"\n",
+            "Subsystem other /bin/true\n",
+            "Match user *\n",
+            "    Subsystem xxx /bin/sh -c \"exit 18\"\n",
+        ),
+    );
+    assert_eq!(find("xxx", &config), None);
+    assert_eq!(find("other", &config).as_deref(), Some("/bin/true"));
+}

@@ -479,7 +479,8 @@ transfer survives a lost network as a command does.
 - `ssj-server` runs what sshd would run: the `Subsystem` line of `/etc/ssh/sshd_config` and the
   files that it includes, or `sftp-server` for `internal-sftp` and where the file cannot be read.
   `sshd_config` in `server.toml` names another file.
-- `Match` blocks of `sshd_config` are not evaluated, since only root can ask sshd about them.
+- `Match` blocks of `sshd_config` are not evaluated, since only root can ask sshd about them. A
+  subsystem that one names goes to the real `ssh`, as does one that `ssj-server` does not find.
 - A subsystem that `ssj-server` does not find goes to the real `ssh`, which asks sshd, and so does
   one of a host that allows only SFTP (`ForceCommand internal-sftp`), where `ssj-server` cannot
   run.

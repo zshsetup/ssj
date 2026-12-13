@@ -1583,8 +1583,8 @@ and the server runs what sshd would run (`subsystem::find`), with the shell of t
 
 - The first `Subsystem NAME COMMAND` of `sshd_config` (`/etc/ssh/sshd_config`, or `sshd_config`
   of `server.toml` and `--sshd-config`) and the files of its `Include` lines, in their order,
-  with `*` and `?` in the name of a file sorted as sshd sorts them. The lines of a `Match` block
-  are skipped: only `sshd -T` with root knows which apply.
+  with `*` and `?` in the name of a file sorted as sshd sorts them. Only `sshd -T` with root knows
+  which `Match` blocks apply, so a subsystem that one names is not found here, and sshd is asked.
 - `internal-sftp`, and `sftp` where a file cannot be read (600 on RHEL and Fedora), run
   `sftp-server` with the same arguments from the known places: `/usr/lib/openssh` (Debian,
   Ubuntu), `/usr/libexec/openssh` (RHEL, Fedora), `/usr/libexec` (macOS), and `/usr/lib/ssh`

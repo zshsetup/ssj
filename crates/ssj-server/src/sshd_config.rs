@@ -26,6 +26,15 @@ const MAX_FILES: usize = 64;
 /// subsystem either, or no program is there for it.
 pub fn subsystem(name: &str, config: &Path) -> Option<String> {
     let read = read(config);
+    // a `Match` block may run another program for the subsystem, which only sshd knows.
+    let named = |lines: &[(String, String)]| {
+        lines.iter().any(|(keyword, rest)| {
+            keyword == "subsystem" && rest.split_whitespace().next() == Some(name)
+        })
+    };
+    if named(&read.in_match) {
+        return None;
+    }
     // sshd takes the first value of a setting.
     let found = read.lines.iter().find_map(|(keyword, rest)| {
         let (subsystem, command) = rest.split_once([' ', '\t'])?;
@@ -69,9 +78,10 @@ pub fn accept_env(config: &Path) -> Option<Vec<String>> {
 /// Container for the lines of a config, with those of its `Include` files in their place.
 #[derive(Default)]
 struct Read {
-    /// The lowercase keyword and the rest of each line, outside the `Match` blocks: only
-    /// `sshd -T` with root knows which of those apply.
+    /// The lowercase keyword and the rest of each line, outside the `Match` blocks.
     lines: Vec<(String, String)>,
+    /// The lines of the `Match` blocks: only `sshd -T` with root knows which of those apply.
+    in_match: Vec<(String, String)>,
     /// A file of the config, or one that it includes, cannot be read.
     unreadable: bool,
 }
@@ -79,11 +89,13 @@ struct Read {
 fn read(path: &Path) -> Read {
     let mut read = Read::default();
     let mut files = 0;
-    read_into(path, &mut read, &mut files);
+    read_into(path, &mut read, &mut files, false);
     read
 }
 
-fn read_into(path: &Path, read: &mut Read, files: &mut usize) {
+/// Reads the lines of `path` into `read`. A `Match` block lasts to the end of the file, as in
+/// sshd, and so does a block that a file which a block includes begins.
+fn read_into(path: &Path, read: &mut Read, files: &mut usize, mut in_match: bool) {
     *files += 1;
     if *files > MAX_FILES {
         read.unreadable = true;
@@ -104,14 +116,15 @@ fn read_into(path: &Path, read: &mut Read, files: &mut usize) {
         let rest = rest.trim_start_matches('=').trim();
         let keyword = keyword.to_ascii_lowercase();
         match keyword.as_str() {
-            "match" => break,
+            "match" => in_match = true,
             "include" => {
                 for pattern in rest.split_whitespace() {
                     for file in expand(pattern) {
-                        read_into(&file, read, files);
+                        read_into(&file, read, files, in_match);
                     }
                 }
             }
+            _ if in_match => read.in_match.push((keyword, rest.to_owned())),
             _ => read.lines.push((keyword, rest.to_owned())),
         }
     }
