@@ -94,47 +94,8 @@ impl Client {
     /// Passes bytes between the terminal and the server until the session ends or the link breaks.
     pub(super) async fn pump(&mut self, link: &mut Link) -> Result<Pumped, String> {
         let mut ping = interval(PING_EVERY);
-        let mut pump = Pump {
-            stalled: false,
-            change: None,
-            probe: None,
-            probed_at: None,
-            notices: 0,
-            resizes: Debounce::new(RESIZE_QUIET),
-            // QUIC that the stream outran on the first connection keeps opening, and the session
-            // moves to it after a moment on the stream (see [`MOVE_TO_QUIC_AFTER`]).
-            upgrade: self.outrun.take().and_then(|opening| {
-                (self.current != 0).then(|| {
-                    vlog!(
-                        1,
-                        "QUIC is still opening: the session moves to it after {MOVE_TO_QUIC_AFTER:?}"
-                    );
-                    Box::pin(async move {
-                        sleep(MOVE_TO_QUIC_AFTER).await;
-                        timeout(UPGRADE_TIMEOUT, opening).await
-                    }) as Upgrade
-                })
-            }),
-            spares: JoinSet::new(),
-            spare_not_before: Instant::now(),
-            redraw_at: None,
-            agent: self
-                .params
-                .agent
-                .clone()
-                .map(|socket| Forward::new(socket, link.out.clone())),
-        };
-        // the streams resend what the last link may have lost, and the listeners are requested
-        // again.
-        self.hub.reconnect();
-        for (index, (at, _)) in self.params.remote.forwards.iter().enumerate() {
-            let index = u32::try_from(index).expect("fewer than MAX_LISTENERS");
-            link.send(ClientFrame::Listen {
-                index,
-                at: at.clone(),
-            });
-        }
-        self.listen_again(link);
+        let mut pump = self.new_pump(link);
+        self.resume_streams(link);
         loop {
             while let Some(frame) = self.hub.next_frame() {
                 link.send(ClientFrame::Stream(frame));
@@ -226,6 +187,53 @@ impl Client {
                 return Ok(done);
             }
         }
+    }
+
+    /// Returns the state of a new run of [`Client::pump`] on `link`.
+    fn new_pump(&mut self, link: &Link) -> Pump {
+        Pump {
+            stalled: false,
+            change: None,
+            probe: None,
+            probed_at: None,
+            notices: 0,
+            resizes: Debounce::new(RESIZE_QUIET),
+            // QUIC that the stream outran on the first connection keeps opening, and the session
+            // moves to it after a moment on the stream (see [`MOVE_TO_QUIC_AFTER`]).
+            upgrade: self.outrun.take().and_then(|opening| {
+                (self.current != 0).then(|| {
+                vlog!(
+                    1,
+                    "QUIC is still opening: the session moves to it after {MOVE_TO_QUIC_AFTER:?}"
+                );
+                Box::pin(async move {
+                    sleep(MOVE_TO_QUIC_AFTER).await;
+                    timeout(UPGRADE_TIMEOUT, opening).await
+                }) as Upgrade
+            })
+            }),
+            spares: JoinSet::new(),
+            spare_not_before: Instant::now(),
+            redraw_at: None,
+            agent: self
+                .params
+                .agent
+                .clone()
+                .map(|socket| Forward::new(socket, link.out.clone())),
+        }
+    }
+
+    /// Lets the streams resend what the last link may have lost, and asks for the listeners again.
+    fn resume_streams(&mut self, link: &mut Link) {
+        self.hub.reconnect();
+        for (index, (at, _)) in self.params.remote.forwards.iter().enumerate() {
+            let index = u32::try_from(index).expect("fewer than MAX_LISTENERS");
+            link.send(ClientFrame::Listen {
+                index,
+                at: at.clone(),
+            });
+        }
+        self.listen_again(link);
     }
 
     /// Goes to the background for `-f` once the session runs, and, with `ExitOnForwardFailure`,
