@@ -4,7 +4,7 @@ use ssj_proto::stream::{
     Side, StreamEvent, StreamFrame, StreamId, Streams, Target, Violation, WINDOW,
 };
 
-/// xorshift, so the test needs no dependency and is reproducible.
+/// Xorshift generator, reproducible and without a dependency.
 struct Rng(u64);
 
 impl Rng {
@@ -20,26 +20,26 @@ impl Rng {
     }
 }
 
-/// The bytes that the local socket of stream `id` sends on side `side`, the same on every run.
+/// Returns the deterministic bytes that the socket of stream `id` on `side` sends.
 fn source(side: Side, id: StreamId, len: usize) -> Vec<u8> {
     let mut rng = Rng(0x2545f4914f6cdd1d ^ (u64::from(id) << 1 | (side == Side::Server) as u64));
     (0..len).map(|_| rng.next() as u8).collect()
 }
 
-/// One side with its local sockets: what each sends, and what each has taken.
+/// Container for one side with its simulated sockets.
 struct Peer {
     side: Side,
     streams: Streams,
-    /// What the socket of a stream still has to send.
+    /// Bytes each socket still has to send.
     to_send: BTreeMap<StreamId, VecDeque<u8>>,
-    /// Bytes that arrived and that the socket has not taken yet.
+    /// Bytes that arrived but the socket has not taken yet.
     pending: BTreeMap<StreamId, VecDeque<u8>>,
-    /// What the socket took.
+    /// Bytes each socket took.
     taken: BTreeMap<StreamId, Vec<u8>>,
     ended: Vec<StreamId>,
     closed: Vec<StreamId>,
     refused: Vec<(StreamId, String)>,
-    /// What each stream of the other side sends back, in bytes.
+    /// Bytes each stream of the other side gets back.
     answer_len: usize,
 }
 
@@ -88,7 +88,7 @@ impl Peer {
         Ok(())
     }
 
-    /// Lets the sockets write what fits and take a part of what waits, as slow sockets would.
+    /// Lets the sockets write what fits and take part of what waits, as slow sockets do.
     fn work(&mut self, rng: &mut Rng) {
         for (&id, bytes) in &mut self.to_send {
             if bytes.is_empty() {
@@ -131,7 +131,7 @@ fn send(from: &mut Peer, to: &mut Peer, n: u64) -> u64 {
     sent
 }
 
-/// Moves frames both ways, a few at a time, until neither side has anything to say.
+/// Moves frames both ways, a few at a time, until both sides are idle.
 fn exchange(a: &mut Peer, b: &mut Peer, rng: &mut Rng) {
     let busy = |p: &Peer| {
         p.to_send.values().any(|b| !b.is_empty()) || p.pending.values().any(|b| !b.is_empty())
@@ -175,9 +175,9 @@ fn streams_survive_lost_connections_byte_for_byte() {
         let (mut client, mut server) =
             (Peer::new(Side::Client, 0), Peer::new(Side::Server, 700_000));
         let ids: Vec<StreamId> = (0..4).map(|n| client.open(100_000 * n + 1)).collect();
-        // streams that the server opens too, as for `-R`.
+        // streams of the server, as for `-R`.
         let back: Vec<StreamId> = (0..2).map(|_| server.open(400_000)).collect();
-        // the connection breaks again and again while the streams run, then holds.
+        // the connection breaks repeatedly while the streams run, then holds.
         for _ in 0..rng.below(12) {
             let cut = rng.below(200);
             for _ in 0..rng.below(50) {
@@ -209,8 +209,7 @@ fn streams_survive_lost_connections_byte_for_byte() {
     }
 }
 
-/// Moves frames until `cut` frames went, then breaks the connection: what is on the way is
-/// lost, and both sides reconnect.
+/// Moves `cut` frames, then breaks the connection, losing frames in flight, and reconnects.
 fn exchange_until_cut(a: &mut Peer, b: &mut Peer, rng: &mut Rng, cut: u64) {
     let mut left = cut;
     while left > 0 {
@@ -223,7 +222,7 @@ fn exchange_until_cut(a: &mut Peer, b: &mut Peer, rng: &mut Rng, cut: u64) {
         }
         left = left.saturating_sub(there + back);
     }
-    // frames that one side has made but not sent are lost with the connection.
+    // unsent frames are lost with the connection.
     let _ = (a.streams.next_frame(), b.streams.next_frame());
     a.streams.reconnect();
     b.streams.reconnect();
@@ -247,7 +246,7 @@ fn a_full_window_stops_the_writer_until_the_other_socket_takes_the_bytes() {
         }
     }
     assert_eq!(arrived, WINDOW as usize);
-    // the socket of the server took nothing, so there is nothing to acknowledge.
+    // the server socket took nothing, so nothing is acknowledged.
     assert!(server.next_frame().is_none());
     server.delivered(id, 100_000);
     let mut events = Vec::new();
@@ -269,7 +268,7 @@ fn an_open_that_comes_again_for_a_gone_stream_is_closed() {
         .unwrap();
     server.handle(client.next_frame().unwrap()).unwrap();
     server.refuse(id, "connection refused");
-    // the refusal is lost with the connection, so the client opens again.
+    // the refusal is lost, so the client opens again.
     client.reconnect();
     server.reconnect();
     let mut events = Vec::new();

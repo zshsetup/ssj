@@ -6,8 +6,8 @@ use libfuzzer_sys::fuzz_target;
 use ssj_proto::stream::{Side, StreamEvent, Streams};
 use ssj_proto::{ClientFrame, decode_client};
 
-// feeds the frames of a client to the streams of a server, with the work of its sockets in
-// between: nothing may panic, and a frame either has a meaning or is a violation.
+// feeds client frames to server streams, with socket work in between, and checks that nothing
+// panics.
 fuzz_target!(|data: &[u8]| {
     let mut streams = Streams::new(Side::Server);
     let mut rest = data;

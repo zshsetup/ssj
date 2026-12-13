@@ -268,7 +268,7 @@ mod start_line {
             assert!(line.len() <= MAX_START_LINE, "{}", line.len());
             assert_eq!(parse_start(line.as_bytes()), Ok(wanted));
         }
-        // what cannot be run is not sent: nothing on a terminal, and an empty or long command.
+        // nothing on a terminal, and an empty or too long command.
         for (program, terminal) in [
             (Program::Nothing, true),
             (Program::Command(String::new()), false),
@@ -336,7 +336,7 @@ mod start_line {
             format!("SSJ START {}\n", &hex[..hex.len() - 2]),
             // a frame that is not a start.
             "SSJ START 0000000105\n".to_owned(),
-            // the start without the launch, as servers before it read it, and with a third field.
+            // a start line without the launch, and one with a third field.
             format!("SSJ START {}\n", hex.split(' ').next().unwrap()),
             format!("SSJ START {hex} 00\n"),
             // a launch of nothing on a terminal.

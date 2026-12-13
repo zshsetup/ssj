@@ -143,7 +143,7 @@ fn word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
 }
 
-/// A user name, with the `:style` of BSD authentication after it, as `ssh` passes it on.
+/// Whether `user` is a valid user name, with an optional BSD authentication `:style`.
 fn valid_user(user: &str) -> bool {
     (1..=MAX_USER).contains(&user.len())
         && !user.starts_with(['-', '.', ':'])

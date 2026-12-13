@@ -1,16 +1,8 @@
-//! Byte streams between the client and the server that survive a lost connection, for forwarded
-//! connections (`-L`, `-R`, and `-D`).
+//! Byte streams of forwarded connections that survive a lost connection, without IO.
 //!
-//! [`Streams`] is the state of the streams of one side, without any IO: the caller feeds it what
-//! the local sockets send ([`Streams::write`]) and the frames of the other side
-//! ([`Streams::handle`]), and takes from it the frames to send ([`Streams::next_frame`]) and what
-//! happened to the streams ([`StreamEvent`]).
-//!
-//! Each side keeps the bytes that the other side has not acknowledged, at most [`WINDOW`] per
-//! stream, and sends them again after a reconnect ([`Streams::reconnect`]). A `Data` frame carries
-//! its offset, so the receiver drops what it has already, and a gap is a violation. The receiver
-//! acknowledges bytes once its local socket has taken them, so a slow socket slows the sender down
-//! instead of filling memory.
+//! Each side keeps unacknowledged bytes, at most [`WINDOW`] per stream, and resends them after a
+//! reconnect. `Data` frames carry their offset, so duplicates are dropped and a gap is a violation.
+//! The receiver acknowledges bytes once its socket took them, so a slow socket slows the sender.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -18,23 +10,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::frame::MAX_DATA_LEN;
 
-/// Bytes of a stream that may be on their way without an acknowledgement. It is the flow control
-/// of a stream, and bounds what each side keeps for a resend.
+/// Unacknowledged bytes per stream, which bounds both flow and the resend buffer.
 pub const WINDOW: u64 = 256 * 1024;
-/// Streams of a session at once. More are refused.
+/// Maximum number of open streams per session.
 pub const MAX_STREAMS: usize = 128;
-/// Longest host name of a target.
+/// Maximum length of a target host name.
 pub const MAX_HOST_LEN: usize = 255;
-/// Longest path of a Unix socket, and longest reason of a refusal.
+/// Maximum length of a socket path and of a refusal reason.
 pub const MAX_TEXT_LEN: usize = 1024;
 
-/// Received bytes that are acknowledged before the socket has taken all of them.
+/// Delivered bytes that trigger an acknowledgement before all data is delivered.
 const ACK_EVERY: u64 = WINDOW / 4;
 
-/// Number of a stream. The client numbers its streams even and the server odd, from 0 and 1 up.
+/// Stream number: even for streams of the client, odd for those of the server.
 pub type StreamId = u32;
 
-/// What a stream connects to on the side that did not open it.
+/// Destination of a stream on the side that did not open it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     Tcp {
@@ -42,14 +33,14 @@ pub enum Target {
         port: u16,
     },
     Unix(String),
-    /// The remote forward (`-R`) of this index, whose target only the client knows.
+    /// Remote forward (`-R`) of this index, whose target only the client knows.
     Forward(u32),
 }
 
-/// Where the server listens for a remote forward (`-R`).
+/// Listen address of a remote forward (`-R`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ListenAt {
-    /// A port, and the address that the client asks for (`None` for the default one).
+    /// Port, and the address to bind (`None` for the default).
     Tcp {
         host: Option<String>,
         port: u16,
@@ -58,7 +49,7 @@ pub enum ListenAt {
 }
 
 impl ListenAt {
-    /// Whether the frame that carries it may be sent.
+    /// Whether the host or the path has a valid length.
     pub fn valid(&self) -> bool {
         match self {
             Self::Tcp { host, .. } => host.as_ref().is_none_or(|h| h.len() <= MAX_HOST_LEN),
@@ -67,26 +58,26 @@ impl ListenAt {
     }
 }
 
-/// Remote forwards of a session at once.
+/// Maximum number of remote forwards per session.
 pub const MAX_LISTENERS: u32 = 64;
 
-/// Frame of a stream, which both sides send.
+/// Stream frame that both sides send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamFrame {
     /// Opens stream `id` to `target`. Data may follow at once.
     Open { id: StreamId, target: Target },
-    /// The side that got `Open` reached the target.
+    /// The target is reached.
     Opened(StreamId),
-    /// The side that got `Open` did not reach the target, and the stream ends.
+    /// The target is not reached, and the stream ends.
     Refused { id: StreamId, reason: String },
-    /// The bytes of stream `id` from `offset` on.
+    /// Bytes of stream `id` from `offset` on.
     Data {
         id: StreamId,
         offset: u64,
         #[serde(with = "serde_bytes")]
         data: Vec<u8>,
     },
-    /// The bytes of stream `id` that the local socket took in all, and whether the end came too.
+    /// Total bytes the receiving socket took, and whether it saw the end.
     Ack {
         id: StreamId,
         received: u64,
@@ -94,12 +85,12 @@ pub enum StreamFrame {
     },
     /// The sender of stream `id` is done after `at` bytes (a half-close).
     End { id: StreamId, at: u64 },
-    /// Stream `id` failed, or is unknown to the sender: both sides drop it.
+    /// Stream `id` failed or is unknown, and both sides drop it.
     Close(StreamId),
 }
 
 impl StreamFrame {
-    /// Whether the values are in range: a frame with data carries some, and texts are bounded.
+    /// Whether data is not empty and texts are in range.
     pub fn valid(&self) -> bool {
         match self {
             Self::Open { target, .. } => match target {
@@ -114,7 +105,7 @@ impl StreamFrame {
     }
 }
 
-/// Which side the streams belong to, which decides the numbers of the streams that it opens.
+/// Side of the session, which decides the numbers of the streams it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Client,
@@ -130,57 +121,56 @@ impl Side {
     }
 }
 
-/// What happened to a stream, for the caller to act on.
+/// Change of a stream that the caller acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// The other side opens a stream: connect to `target`, then [`Streams::accept`] or
-    /// [`Streams::refuse`].
+    /// The other side opens a stream. The caller connects to `target` and answers with
+    /// [`Streams::accept`] or [`Streams::refuse`].
     Open { id: StreamId, target: Target },
-    /// A stream that this side opened reached its target.
+    /// A stream of this side reached its target.
     Opened(StreamId),
-    /// A stream that this side opened did not reach its target, and is gone.
+    /// A stream of this side did not reach its target, and is gone.
     Refused { id: StreamId, reason: String },
-    /// Bytes for the local socket. Once it took them, report it with [`Streams::delivered`].
+    /// Bytes for the local socket, to be confirmed with [`Streams::delivered`].
     Data { id: StreamId, data: Vec<u8> },
-    /// The other side is done: shut down the writing half of the local socket.
+    /// The other side is done, so the caller shuts down writing to the socket.
     End(StreamId),
-    /// The stream has room again for [`Streams::write`].
+    /// The stream has room for [`Streams::write`] again.
     Room(StreamId),
-    /// The stream is gone: both sides are done, or it failed. Close the local socket.
+    /// The stream is done or failed, so the caller closes the socket.
     Closed(StreamId),
 }
 
-/// Breach of the rules of the streams by the other side, which ends the connection.
+/// Protocol breach by the other side, which ends the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Violation;
 
 /// Container for the state of one stream.
 #[derive(Debug, Default)]
 struct Stream {
-    /// The target, while this side opened the stream and has no answer yet.
+    /// Target of a stream of this side, until the answer arrives.
     unanswered: Option<Target>,
-    /// This side accepted a stream of the other side, and the answer is to be sent again after a
-    /// reconnect.
+    /// Whether this side accepted the stream, so the answer is resent after a reconnect.
     accepted: bool,
-    /// The first byte that the other side has not acknowledged.
+    /// First byte the other side has not acknowledged.
     acked: u64,
-    /// The bytes from `acked` on, which may still be needed for a resend.
+    /// Bytes from `acked` on, kept for a resend.
     unacked: VecDeque<u8>,
-    /// The first byte not sent on this connection.
+    /// First byte not yet sent on this connection.
     sent: u64,
-    /// The local socket is done writing.
+    /// Whether the local socket is done writing.
     ending: bool,
     end_sent: bool,
     end_acked: bool,
-    /// The bytes received in all, and how many of them the local socket took.
+    /// Total bytes received, and how many of them the local socket took.
     received: u64,
     delivered: u64,
-    /// What the last `Ack` of this side said.
+    /// Content of the last `Ack` sent.
     ack_sent: (u64, bool),
-    /// Where the other side ends, once it said so.
+    /// End offset of the other side, once known.
     end_at: Option<u64>,
     end_reported: bool,
-    /// The window was full when the caller wrote, so it waits for [`StreamEvent::Room`].
+    /// Whether a write found the window full, so the caller waits for [`StreamEvent::Room`].
     waiting: bool,
 }
 
@@ -193,15 +183,15 @@ impl Stream {
         WINDOW.saturating_sub(self.unacked.len() as u64) as usize
     }
 
-    /// Whether everything is said and acknowledged in both directions.
+    /// Whether both directions are ended and acknowledged.
     fn finished(&self) -> bool {
         self.end_acked
             && self.end_at == Some(self.delivered)
             && self.ack_sent == (self.delivered, true)
     }
 
-    /// The `Ack` that is due: all that the socket took when it took everything, or a quarter of
-    /// the window, and the end once it is reached.
+    /// Returns the `Ack` that is due: after all received bytes or a quarter of the window are
+    /// delivered, or at the end.
     fn due_ack(&self) -> Option<(u64, bool)> {
         let end = self.end_at == Some(self.delivered);
         let (acked, end_acked) = self.ack_sent;
@@ -216,14 +206,14 @@ impl Stream {
 #[derive(Debug)]
 pub struct Streams {
     side: Side,
-    /// The number of the next stream that this side opens.
+    /// Number of the next stream this side opens.
     next_id: StreamId,
-    /// The lowest number of the other side that it has not opened yet.
+    /// Lowest number the other side has not opened yet.
     peer_next: StreamId,
     streams: BTreeMap<StreamId, Stream>,
     /// Frames to send before data, in order.
     control: VecDeque<StreamFrame>,
-    /// The stream that sent data last, so that the next one gets a turn.
+    /// Stream that sent data last, so the next one gets a turn.
     turn: StreamId,
 }
 
@@ -243,7 +233,7 @@ impl Streams {
         }
     }
 
-    /// Opens a stream to `target`, or returns `None` when [`MAX_STREAMS`] run.
+    /// Opens a stream to `target`, or returns `None` at [`MAX_STREAMS`].
     pub fn open(&mut self, target: Target) -> Option<StreamId> {
         if self.streams.len() >= MAX_STREAMS {
             return None;
@@ -264,7 +254,7 @@ impl Streams {
         Some(id)
     }
 
-    /// Answers [`StreamEvent::Open`]: the target is reached.
+    /// Answers [`StreamEvent::Open`] after the target is reached.
     pub fn accept(&mut self, id: StreamId) {
         if let Some(stream) = self.streams.get_mut(&id) {
             stream.accepted = true;
@@ -272,7 +262,7 @@ impl Streams {
         }
     }
 
-    /// Answers [`StreamEvent::Open`]: the target is not reached, and the stream is gone.
+    /// Answers [`StreamEvent::Open`] when the target is not reached, and drops the stream.
     pub fn refuse(&mut self, id: StreamId, reason: &str) {
         if self.streams.remove(&id).is_some() {
             let mut reason = reason.to_owned();
@@ -281,13 +271,13 @@ impl Streams {
         }
     }
 
-    /// How many bytes [`Streams::write`] takes now.
+    /// Returns how many bytes [`Streams::write`] takes now.
     pub fn room(&self, id: StreamId) -> usize {
         self.streams.get(&id).map_or(0, Stream::room)
     }
 
-    /// Takes bytes that the local socket sent, as many as there is room for, and returns how
-    /// many. With fewer than offered, [`StreamEvent::Room`] tells when to go on.
+    /// Queues bytes from the local socket as far as there is room, and returns how many.
+    /// [`StreamEvent::Room`] follows when it took fewer than offered.
     pub fn write(&mut self, id: StreamId, data: &[u8]) -> usize {
         let Some(stream) = self.streams.get_mut(&id).filter(|s| !s.ending) else {
             return 0;
@@ -298,7 +288,7 @@ impl Streams {
         taken
     }
 
-    /// The local socket is done writing: the other side gets the end after the bytes before it.
+    /// Ends the stream from this side after the bytes written so far.
     pub fn finish(&mut self, id: StreamId) {
         if let Some(stream) = self.streams.get_mut(&id) {
             stream.ending = true;
@@ -312,19 +302,19 @@ impl Streams {
         }
     }
 
-    /// The local socket took `n` more of the bytes of [`StreamEvent::Data`].
+    /// Records that the local socket took `n` more bytes of [`StreamEvent::Data`].
     pub fn delivered(&mut self, id: StreamId, n: usize) {
         if let Some(stream) = self.streams.get_mut(&id) {
             stream.delivered = (stream.delivered + n as u64).min(stream.received);
         }
     }
 
-    /// Whether a stream with this number runs.
+    /// Whether stream `id` is open.
     pub fn is_open(&self, id: StreamId) -> bool {
         self.streams.contains_key(&id)
     }
 
-    /// How many streams run.
+    /// Returns the number of open streams.
     pub fn len(&self) -> usize {
         self.streams.len()
     }
@@ -333,8 +323,8 @@ impl Streams {
         self.streams.is_empty()
     }
 
-    /// Starts over on a new connection: the opens and answers that may be lost go again, each
-    /// stream says how far it got, and the bytes after the last acknowledgement go again.
+    /// Prepares a new connection: resends opens, answers, and unacknowledged bytes, and the
+    /// progress of each stream.
     pub fn reconnect(&mut self) {
         self.control.clear();
         for (&id, stream) in &mut self.streams {
@@ -359,7 +349,7 @@ impl Streams {
         }
     }
 
-    /// Takes a frame of the other side, and returns what it means for the streams.
+    /// Handles a frame of the other side and returns the resulting events.
     pub fn handle(&mut self, frame: StreamFrame) -> Result<Vec<StreamEvent>, Violation> {
         let mut events = Vec::new();
         match frame {
@@ -368,7 +358,7 @@ impl Streams {
                     return Err(Violation);
                 }
                 if id < self.peer_next {
-                    // a resend of a stream that is open already, or gone.
+                    // a resend of a stream that is open or gone.
                     if !self.streams.contains_key(&id) {
                         self.control.push_back(StreamFrame::Close(id));
                     }
@@ -461,7 +451,7 @@ impl Streams {
         Ok(events)
     }
 
-    /// Whether [`Streams::next_frame`] has a frame.
+    /// Whether [`Streams::next_frame`] has a frame to send.
     pub fn has_frames(&self) -> bool {
         !self.control.is_empty()
             || self.streams.values().any(|s| {
@@ -471,8 +461,8 @@ impl Streams {
             })
     }
 
-    /// The next frame to send: answers and acknowledgements first, then the data of the streams
-    /// in turn, then their ends.
+    /// Returns the next frame: control frames first, then data of each stream in turn, then
+    /// ends.
     pub fn next_frame(&mut self) -> Option<StreamFrame> {
         if let Some(frame) = self.control.pop_front() {
             return Some(frame);
@@ -511,8 +501,7 @@ impl Streams {
         None
     }
 
-    /// Drops the streams that are done in both directions, once their last acknowledgement is
-    /// sent, and returns them for the caller to close.
+    /// Drops the finished streams whose last acknowledgement is sent, and returns them.
     pub fn take_finished(&mut self) -> Vec<StreamId> {
         let done: Vec<StreamId> = self
             .streams
@@ -530,7 +519,7 @@ impl Streams {
         id % 2 == self.side.first_id()
     }
 
-    /// Fails for a number that no side has opened yet.
+    /// Fails for a stream number not opened yet.
     fn known(&self, id: StreamId) -> Result<(), Violation> {
         let next = if self.mine(id) {
             self.next_id
@@ -540,7 +529,7 @@ impl Streams {
         if id < next { Ok(()) } else { Err(Violation) }
     }
 
-    /// Reports the end of the streams whose bytes have all arrived.
+    /// Reports the end of each stream whose bytes have all arrived.
     fn report_ends(&mut self, events: &mut Vec<StreamEvent>) {
         for (&id, stream) in &mut self.streams {
             if !stream.end_reported && stream.end_at == Some(stream.received) {

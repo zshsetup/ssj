@@ -8,7 +8,7 @@ fn stream() -> Vec<u8> {
     out
 }
 
-/// What the parser hands out for `pieces`, with the data of neighbours on the same channel joined.
+/// Parses `pieces`, joining adjacent data of the same channel.
 fn parse(pieces: &[&[u8]]) -> Result<Vec<(Channel, Vec<u8>)>, BadRecord> {
     let mut parser = Parser::new();
     let mut got: Vec<(Channel, Vec<u8>)> = Vec::new();

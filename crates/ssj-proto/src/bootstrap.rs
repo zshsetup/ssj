@@ -16,10 +16,9 @@ pub const PIN_PREFIX: &str = "SSJ PIN ";
 /// Start of the optional second line that the client writes to the stdin of `ssj-server`: what a
 /// fresh session needs to start its shell at once.
 pub const START_PREFIX: &str = "SSJ START ";
-/// Longest command that a start line carries (see [`Program::Command`]).
+/// Maximum length of a command in the start line.
 pub const MAX_COMMAND_LEN: usize = 32 * 1024;
-/// Longest second line the server reads: the hex of the largest frame, the hex of the largest
-/// [`Launch`], and the prefix.
+/// Maximum length of the start line: the hex of the largest frame and [`Launch`], and the prefix.
 pub const MAX_START_LINE: usize = 2 * crate::frame::MAX_FRAME_LEN + 2 * (MAX_COMMAND_LEN + 16) + 64;
 /// First bytes of the stream when the `ssh` channel itself carries the session (`--stdio`). The
 /// client skips everything before it, since shell startup files may print text first.
@@ -48,8 +47,7 @@ pub const HOLD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20)
 /// `SSJ SESSION` lines instead of picking one or starting another, and the client asks the user.
 pub const CHOICE_EXIT_CODE: u8 = 67;
 
-/// Exit code of `ssj-server` when the start line asks for a subsystem that it does not find: the
-/// client then runs the real `ssh -s`, which asks sshd.
+/// Exit code of `ssj-server` for an unknown subsystem, on which the client runs the real `ssh`.
 pub const NO_SUBSYSTEM_EXIT_CODE: u8 = 68;
 
 /// The client stops reading the output of `ssh` after this many bytes.
@@ -355,34 +353,31 @@ pub struct Prestart {
     pub launch: Launch,
 }
 
-/// What a fresh session runs, and how, as the client knows it once `ssh -G` has answered. It
-/// takes the place of the arguments of the server, which the login was started with before.
+/// Container for what a new session runs, decided by the client after `ssh -G`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub program: Program,
-    /// Whether the program gets a terminal. Without one it runs on pipes (see `crate::pipes`).
+    /// Whether the program gets a terminal, or runs on pipes.
     pub terminal: bool,
-    /// Whether the server compresses its output while the link is the limit (`Compression` of
-    /// `ssh`).
+    /// Whether the server compresses its output (`Compression` of `ssh`).
     pub compress: bool,
 }
 
 /// The program of a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Program {
-    /// The shell of the user, with the arguments of the server (`-l` by default).
+    /// Shell of the user, with the shell arguments of the server (`-l` by default).
     Shell,
-    /// A command that the shell runs (`$SHELL -c COMMAND`), as `ssh host COMMAND` does.
+    /// Command that the shell runs as `$SHELL -c COMMAND`.
     Command(String),
-    /// Nothing: the session only carries the forwards (`-N` and `-W` of `ssh`).
+    /// Nothing, for a session that only carries forwards (`-N` and `-W`).
     Nothing,
-    /// The subsystem of this name (`-s` of `ssh`), which the server runs as sshd would. A server
-    /// that has none of the name ends with [`NO_SUBSYSTEM_EXIT_CODE`].
+    /// Subsystem of this name (`-s`), run as sshd would run it.
     Subsystem(String),
 }
 
 impl Launch {
-    /// Whether the line may carry it.
+    /// Whether the start line may carry it.
     pub fn valid(&self) -> bool {
         match &self.program {
             Program::Command(command) | Program::Subsystem(command) => {
@@ -394,8 +389,9 @@ impl Launch {
     }
 }
 
-/// Formats the line `SSJ START <hex of a Start hello frame> <hex of the Launch>`, including the
-/// newline. `None` if the frame cannot be encoded, or the [`Launch`] is not valid.
+/// Formats the line `SSJ START <hex hello> <hex launch>` with its newline.
+///
+/// Returns `None` if the frame cannot be encoded or the [`Launch`] is not valid.
 pub fn format_start(start: &Prestart) -> Option<String> {
     let mut frame = Vec::new();
     ClientFrame::Hello(Hello::Start {

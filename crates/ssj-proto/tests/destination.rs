@@ -24,7 +24,7 @@ fn the_usual_forms_are_understood() {
         ("my_alias-1", dest(None, "my_alias-1", None)),
         ("first.last@host", dest(Some("first.last"), "host", None)),
         ("a+b@host", dest(Some("a+b"), "host", None)),
-        // the style of BSD authentication belongs to the user, and the port to the host.
+        // a BSD authentication style belongs to the user.
         ("tim:skey@host", dest(Some("tim:skey"), "host", None)),
         ("tim:skey@host:22", dest(Some("tim:skey"), "host", Some(22))),
         // URI

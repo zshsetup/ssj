@@ -48,7 +48,7 @@ pub enum ErrorCode {
     Internal,
     /// The client sent a frame at a wrong time or with a wrong value.
     Violation,
-    /// `Attach` was sent to a session without a terminal, which only its own client can resume.
+    /// `Attach` reached a session without a terminal, which only its own client resumes.
     NoTerminal,
 }
 
@@ -114,26 +114,21 @@ pub enum ClientFrame {
     Agent(u32, #[serde(with = "serde_bytes")] Vec<u8>),
     /// The agent closed channel `id`, or the client refused it.
     AgentClose(u32),
-    /// The input of a session without a terminal ends after this many bytes: the server closes
-    /// the input of the program once it has written them. It is sent again on every connection.
+    /// Input of a session without a terminal ends after this many bytes. Sent on every connection.
     InputEnd(u64),
-    /// A frame of a forwarded connection (see [`crate::stream`]).
+    /// Frame of a forwarded connection.
     Stream(StreamFrame),
-    /// Asks the server to listen for the remote forward (`-R`) of this index, below
-    /// [`crate::stream::MAX_LISTENERS`]. It is sent again on every connection, and the server
-    /// answers each time.
+    /// Asks the server to listen for remote forward `index` (`-R`). Sent again on every
+    /// connection.
     Listen {
         index: u32,
         at: ListenAt,
     },
-    /// Asks the server to stop listening for the remote forward of this index (`-O cancel -R`
-    /// through a master). It closes the listener, and the index is not used again.
+    /// Asks the server to close the listener of remote forward `index` (`-O cancel`).
     Unlisten {
         index: u32,
     },
-    /// Asks the server for another session beside this one, without a login, for a client of a
-    /// master (`ssh -S PATH host cmd`): it starts what the start line of a login would start, and
-    /// answers with [`ServerFrame::Spawned`] or [`ServerFrame::SpawnFailed`] for `request`.
+    /// Asks the server to start a sibling session for a client of the master (`ssh -S`).
     Spawn {
         request: u32,
         size: WindowSize,
@@ -158,8 +153,7 @@ pub enum ServerFrame {
     /// them (see `slow_client`). The stream goes on after them, and the client adds the number
     /// to its output offset.
     Gap(u64),
-    /// Someone detached this client from the host (`ssjs detach`): the client leaves and the
-    /// session keeps running, as after the detach key.
+    /// `ssjs detach` detached this client. The session keeps running.
     Detached,
     /// Output that is compressed (see [`crate::compress`]). It holds the same as an `Output`
     /// frame and counts for the output offset by its uncompressed length.
@@ -170,24 +164,24 @@ pub enum ServerFrame {
     Agent(u32, #[serde(with = "serde_bytes")] Vec<u8>),
     /// The program closed channel `id`.
     AgentClose(u32),
-    /// A frame of a forwarded connection (see [`crate::stream`]).
+    /// Frame of a forwarded connection.
     Stream(StreamFrame),
-    /// The server listens for the remote forward of this index, on this port (0 for a socket).
+    /// The server listens for remote forward `index` on `port` (0 for a socket).
     Listening {
         index: u32,
         port: u16,
     },
-    /// The server cannot listen for the remote forward of this index.
+    /// The server cannot listen for remote forward `index`.
     ListenFailed {
         index: u32,
         reason: String,
     },
-    /// The session of [`ClientFrame::Spawn`] runs: its `SSJ CONNECT` line, as a login prints it.
+    /// The sibling session of `request` runs, and `connect` is its `SSJ CONNECT` line.
     Spawned {
         request: u32,
         connect: String,
     },
-    /// The session of [`ClientFrame::Spawn`] did not start.
+    /// The sibling session of `request` did not start.
     SpawnFailed {
         request: u32,
         reason: String,

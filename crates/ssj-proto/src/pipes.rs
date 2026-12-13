@@ -1,13 +1,11 @@
-//! The output of a session without a terminal: the standard output and the standard error of the
-//! program, as records in the one output stream of the session.
+//! Records of stdout and stderr in the output stream of a session without a terminal.
 //!
-//! A record is `channel:u8 | length:u32 | data`, with the length big endian. The output stream
-//! resumes at byte offsets like the one of a terminal, so a connection may end in the middle of a
-//! record. The [`Parser`] keeps its place across connections.
+//! A record is `channel:u8 | length:u32 (big endian) | data`. The stream resumes at byte offsets,
+//! so a record may span connections.
 
-/// Bytes in front of the data of a record.
+/// Length of the record header.
 pub const HEADER_LEN: usize = 5;
-/// Largest data of one record.
+/// Maximum data length of one record.
 pub const MAX_RECORD_DATA: usize = 1 << 20;
 
 /// Output channel of a program without a terminal.
@@ -34,12 +32,15 @@ impl Channel {
     }
 }
 
-/// Failure to read the records: a channel or a length that no server writes.
+/// Record with an unknown channel or an invalid length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BadRecord;
 
-/// Appends a record of `data` on `channel` to `out`. Empty data and data above
-/// [`MAX_RECORD_DATA`] are refused, and `out` is left unchanged.
+/// Appends a record of `data` on `channel` to `out`.
+///
+/// # Errors
+///
+/// Returns `Err` for empty data and data above [`MAX_RECORD_DATA`], and leaves `out` unchanged.
 pub fn encode(channel: Channel, data: &[u8], out: &mut Vec<u8>) -> Result<(), BadRecord> {
     if data.is_empty() || data.len() > MAX_RECORD_DATA {
         return Err(BadRecord);
@@ -50,14 +51,14 @@ pub fn encode(channel: Channel, data: &[u8], out: &mut Vec<u8>) -> Result<(), Ba
     Ok(())
 }
 
-/// Reader of records from pieces of the output stream, which may cut records anywhere.
+/// Parser of records from chunks that may split a record anywhere.
 #[derive(Clone, Debug)]
 pub struct Parser {
     header: [u8; HEADER_LEN],
-    /// Bytes of the header read so far.
+    /// Header bytes read so far.
     have: usize,
     channel: Channel,
-    /// Data bytes of the current record still to come.
+    /// Data bytes left in the current record.
     left: usize,
 }
 
@@ -77,8 +78,8 @@ impl Parser {
         }
     }
 
-    /// Hands the data in `bytes` to `sink`, in order and with its channel. A record that `bytes`
-    /// cuts continues with the next call.
+    /// Passes the data in `bytes` to `sink` with its channel. A split record continues with the
+    /// next call.
     pub fn feed<'a>(
         &mut self,
         mut bytes: &'a [u8],
@@ -111,7 +112,7 @@ impl Parser {
         Ok(())
     }
 
-    /// Whether the stream stands between two records.
+    /// Whether the parser is between two records.
     pub fn at_boundary(&self) -> bool {
         self.left == 0 && self.have == 0
     }

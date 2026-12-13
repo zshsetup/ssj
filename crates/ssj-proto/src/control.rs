@@ -79,7 +79,7 @@ pub struct SessionInfo {
     pub state: SessionState,
     pub age_secs: u64,
     pub protocol: u16,
-    /// The session has no terminal: only its own client can resume it, and nobody can attach.
+    /// Whether the session has no terminal, so only its own client can resume it.
     pub raw: bool,
 }
 
@@ -135,8 +135,8 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
 pub fn format_reply(reply: &Reply) -> String {
     match reply {
         Reply::Connect(connect) => format_connect(connect),
-        // the mark for no terminal comes last and only when it is set, so that the line of a
-        // session with a terminal is the one of protocol 3.
+        // the mark comes last and only when set, so a terminal session keeps the line of
+        // protocol 3.
         Reply::Info(info) => format!(
             "SSJ SESSION {} {} {} {} {}{}\n",
             info.id.as_str(),
