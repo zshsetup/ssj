@@ -53,12 +53,9 @@ pub struct Config {
     /// "auto", "bbr", or "cubic".
     #[config(default = "auto")]
     pub congestion: Congestion,
-    /// Absolute path of the shell, such as "/bin/zsh". Default: $SHELL.
-    #[config(deserialize_with = shell)]
-    pub shell: Option<PathBuf>,
     /// Absolute path of the config of sshd, where the subsystems of -s and AcceptEnv are found.
     /// Default: "/etc/ssh/sshd_config". Only the file sets it.
-    #[config(deserialize_with = shell)]
+    #[config(deserialize_with = absolute_path)]
     pub sshd_config: Option<PathBuf>,
     /// Whether the client may forward connections through the server (-L, -D, and -R), as
     /// AllowTcpForwarding of sshd. Only the file sets it.
@@ -70,7 +67,7 @@ parsed!(port_range, String => RangeInclusive<u16>, |s| parse_port_range(&s));
 parsed!(replay_capacity, usize => usize, check_replay_capacity);
 parsed!(away_after, u64 => Duration, |n| parse_away_after(&n.to_string()));
 parsed!(live_backlog, usize => usize, check_live_backlog);
-parsed!(shell, String => PathBuf, |s| {
+parsed!(absolute_path, String => PathBuf, |s| {
     if s.starts_with('/') { Ok(PathBuf::from(s)) } else { Err("must be an absolute path".to_owned()) }
 });
 /// The variables of the client that a session takes where the config of sshd cannot be read.
@@ -169,7 +166,6 @@ impl Config {
         self.live_backlog = flags.live_backlog.unwrap_or(self.live_backlog);
         self.compress = flags.compress.unwrap_or(self.compress);
         self.congestion = flags.congestion.unwrap_or(self.congestion);
-        self.shell = flags.shell.or(self.shell);
         self
     }
 }

@@ -492,7 +492,9 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         eprintln!("ssj-server: cannot release stdio: {err}");
     }
 
-    let shell = settings
+    // the login shell, which sshd puts into `$SHELL` for the login that started the server.
+    let shell = args
+        .settings
         .shell
         .clone()
         .or_else(|| std::env::var_os("SHELL").map(Into::into))

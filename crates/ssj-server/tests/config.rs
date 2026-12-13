@@ -57,8 +57,7 @@ fn every_key_is_read() {
          slow_client = \"wait\"\n\
          compress = \"off\"\n\
          congestion = \"cubic\"\n\
-         live_backlog = 300000\n\
-         shell = \"/bin/zsh\"\n",
+         live_backlog = 300000\n",
     )
     .unwrap();
     let a = config.clone().with(&flags(&[]));
@@ -70,7 +69,6 @@ fn every_key_is_read() {
     assert_eq!(a.live_backlog, 300_000);
     assert_eq!(a.compress, ssj_net::Compress::Off);
     assert_eq!(a.congestion, ssj_net::Congestion::Cubic);
-    assert_eq!(a.shell.as_deref(), Some(std::path::Path::new("/bin/zsh")));
 }
 
 #[test]
@@ -83,9 +81,12 @@ fn none_and_zero_turn_a_timeout_off() {
 
 #[test]
 fn flags_win_over_the_file() {
-    let config = Config::from_text(
-        "port_range = \"50000:50010\"\ndetached_timeout = 3600\nmax_detached = 100\naway_after = 30\nshell = \"/bin/zsh\"\n",
-    )
+    let config = Config::from_text(concat!(
+        "port_range = \"50000:50010\"\n",
+        "detached_timeout = 3600\n",
+        "max_detached = 100\n",
+        "away_after = 30\n",
+    ))
     .unwrap();
     let a = config.with(&flags(&[
         "--port-range",
@@ -96,13 +97,10 @@ fn flags_win_over_the_file() {
         "none",
         "--away-after",
         "5",
-        "--shell",
-        "/bin/sh",
     ]));
     assert_eq!(a.port_range, 55000..=55001);
     assert_eq!((a.detached_timeout, a.max_detached), (None, None));
     assert_eq!(a.away_after, Duration::from_secs(5));
-    assert_eq!(a.shell.as_deref(), Some(std::path::Path::new("/bin/sh")));
 }
 
 #[test]
@@ -138,7 +136,9 @@ fn mistakes_are_errors_that_name_the_problem() {
             "congestion = \"reno\"",
             "congestion: unknown variant `reno`",
         ),
-        ("shell = \"zsh\"", "absolute path"),
+        ("sshd_config = \"etc/ssh\"", "absolute path"),
+        // the shell is the login shell, as with sshd.
+        ("shell = \"/bin/zsh\"", "unknown field `shell`"),
         ("accept_env = [\"TERM\"]", "unknown field `accept_env`"),
     ] {
         let error = Config::from_text(text).unwrap_err();

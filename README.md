@@ -604,7 +604,6 @@ compress = "off"                      # "off" or "auto": compress output when th
 congestion = "auto"                   # "auto", "bbr", or "cubic"
 live_backlog = 1048576                # bytes that may wait for a connected client (drop)
 away_after = 10                       # seconds a silent client may block the output (wait)
-shell = "/bin/zsh"                    # default: $SHELL
 sshd_config = "/etc/ssh/sshd_config"  # where AcceptEnv and the subsystems of -s are found
 forwarding = true                     # whether clients may forward connections through the host
 ```

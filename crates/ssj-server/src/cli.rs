@@ -112,8 +112,8 @@ pub struct Settings {
     /// How fast to send
     #[arg(long, value_name = "WAY")]
     pub congestion: Option<Congestion>,
-    /// Absolute path of the shell
-    #[arg(long, value_name = "PATH")]
+    /// Absolute path of the shell in place of the login shell ($SHELL), for tests
+    #[arg(long, value_name = "PATH", hide = true)]
     pub shell: Option<PathBuf>,
 }
 
