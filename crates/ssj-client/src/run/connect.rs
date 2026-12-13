@@ -281,13 +281,20 @@ pub(super) async fn run_choosing(
 /// Looks up the address that UDP will use, while the `ssh` of the bootstrap is still busy, so that
 /// the start does not wait for it afterwards.
 async fn udp_address(args: &Args, config: Option<&SshConfig>) -> Option<IpAddr> {
-    if !matches!(args.transport, Transport::Auto | Transport::Udp) {
+    if !udp_tried(args.transport, config) {
         return None;
     }
     let host = udp_host(args, config);
     let address = resolve(&host, 0).await.ok().map(|addr| addr.ip());
     vlog!(2, "the address of {host} for UDP: {address:?}");
     address
+}
+
+/// Whether UDP to the server is among the tiers, as far as `ssh -G` tells before the start: not
+/// behind a jump host or a `ProxyCommand` (unless asked for), whose host may have no address here.
+fn udp_tried(choice: Transport, config: Option<&SshConfig>) -> bool {
+    let jump = config.is_some_and(|c| c.jump);
+    crate::tunnel::tier_order(choice, jump, true).contains(&Kind::Udp)
 }
 
 /// The address of the server: the one given, else the `HostName` of the `ssh` configuration (the
@@ -1225,6 +1232,21 @@ mod tests {
         assert_eq!(parse(Some("allow")), Ok(ProxyPolicy::Allow));
         assert!(parse(Some("ssh")).is_err());
         assert!(parse(Some("Allow")).is_err());
+    }
+
+    #[test]
+    fn no_address_is_looked_up_for_udp_behind_a_proxy_unless_udp_is_asked_for() {
+        let direct = SshConfig::default();
+        let proxied = SshConfig {
+            jump: true,
+            proxy_command: true,
+            ..SshConfig::default()
+        };
+        assert!(udp_tried(Transport::Auto, Some(&direct)));
+        assert!(udp_tried(Transport::Auto, None));
+        assert!(!udp_tried(Transport::Auto, Some(&proxied)));
+        assert!(udp_tried(Transport::Udp, Some(&proxied)));
+        assert!(!udp_tried(Transport::Stdio, Some(&direct)));
     }
 
     fn socket(path: &str) -> Option<OsString> {
