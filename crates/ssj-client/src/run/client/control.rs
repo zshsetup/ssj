@@ -84,28 +84,7 @@ impl Client {
                 target,
                 reply,
             } => {
-                let known = self
-                    .params
-                    .remote
-                    .forwards
-                    .iter()
-                    .chain(self.added.forwards.iter().flatten());
-                // an existing forward is fine, as with `ssh`.
-                if known.into_iter().any(|(a, t)| *a == at && *t == target) {
-                    let _ = reply.send(Reply::Ok { id });
-                    return None;
-                }
-                let index = self.first_added() + self.added.forwards.len();
-                let Some(index) = u32::try_from(index).ok().filter(|i| *i < MAX_LISTENERS) else {
-                    let reason = "too many remote forwards".to_owned();
-                    let _ = reply.send(Reply::Failure { id, reason });
-                    return None;
-                };
-                let any_port = matches!(at, ListenAt::Tcp { port: 0, .. });
-                vlog!(1, "master: remote forward {index} at {at:?} to {target:?}");
-                self.added.forwards.push(Some((at.clone(), target)));
-                self.added.waiting.insert(index, (id, any_port, reply));
-                link.send(ClientFrame::Listen { index, at });
+                self.open_remote(id, at, target, reply, link);
             }
             Command::Spawn {
                 size,
@@ -125,19 +104,7 @@ impl Client {
                 });
             }
             Command::Describe { reply } => {
-                let tier = &self.params.tiers[self.current];
-                let peer = match tier {
-                    crate::run::Tier::Udp { addr, .. } => Some(*addr),
-                    crate::run::Tier::Relay { addr, .. } => Some(*addr),
-                    crate::run::Tier::Stream { .. } => None,
-                };
-                let description = crate::master::Description {
-                    session: self.params.connect.id.as_str().to_owned(),
-                    transport: Some(tier.name().to_owned()),
-                    peer,
-                    streams: self.hub.len(),
-                };
-                let _ = reply.send(description);
+                let _ = reply.send(self.describe());
             }
             Command::OpenStream {
                 target,
@@ -153,27 +120,80 @@ impl Client {
                 target,
                 reply,
             } => {
-                let found = self
-                    .added
-                    .forwards
-                    .iter()
-                    .position(|f| f.as_ref().is_some_and(|(a, t)| *a == at && *t == target));
-                let answer = match found {
-                    Some(added) => {
-                        self.added.forwards[added] = None;
-                        let index = u32::try_from(self.first_added() + added).expect("below");
-                        link.send(ClientFrame::Unlisten { index });
-                        Reply::Ok { id }
-                    }
-                    None => Reply::Failure {
-                        id,
-                        reason: "port forwarding not found".to_owned(),
-                    },
-                };
-                let _ = reply.send(answer);
+                let _ = reply.send(self.close_remote(id, &at, &target, link));
             }
         }
         None
+    }
+
+    /// Asks the server to listen for a remote forward of `-O forward`, unless it exists.
+    fn open_remote(
+        &mut self,
+        id: u32,
+        at: ListenAt,
+        target: Target,
+        reply: oneshot::Sender<Reply>,
+        link: &Link,
+    ) {
+        let known = self
+            .params
+            .remote
+            .forwards
+            .iter()
+            .chain(self.added.forwards.iter().flatten());
+        // an existing forward is fine, as with `ssh`.
+        if known.into_iter().any(|(a, t)| *a == at && *t == target) {
+            let _ = reply.send(Reply::Ok { id });
+            return;
+        }
+        let index = self.first_added() + self.added.forwards.len();
+        let Some(index) = u32::try_from(index).ok().filter(|i| *i < MAX_LISTENERS) else {
+            let reason = "too many remote forwards".to_owned();
+            let _ = reply.send(Reply::Failure { id, reason });
+            return;
+        };
+        let any_port = matches!(at, ListenAt::Tcp { port: 0, .. });
+        vlog!(1, "master: remote forward {index} at {at:?} to {target:?}");
+        self.added.forwards.push(Some((at.clone(), target)));
+        self.added.waiting.insert(index, (id, any_port, reply));
+        link.send(ClientFrame::Listen { index, at });
+    }
+
+    /// Returns the description of the session for `-O conninfo`.
+    fn describe(&self) -> crate::master::Description {
+        let tier = &self.params.tiers[self.current];
+        let peer = match tier {
+            crate::run::Tier::Udp { addr, .. } => Some(*addr),
+            crate::run::Tier::Relay { addr, .. } => Some(*addr),
+            crate::run::Tier::Stream { .. } => None,
+        };
+        crate::master::Description {
+            session: self.params.connect.id.as_str().to_owned(),
+            transport: Some(tier.name().to_owned()),
+            peer,
+            streams: self.hub.len(),
+        }
+    }
+
+    /// Stops a remote forward of `-O cancel`, and returns the answer for the client.
+    fn close_remote(&mut self, id: u32, at: &ListenAt, target: &Target, link: &Link) -> Reply {
+        let found = self
+            .added
+            .forwards
+            .iter()
+            .position(|f| f.as_ref().is_some_and(|(a, t)| a == at && t == target));
+        match found {
+            Some(added) => {
+                self.added.forwards[added] = None;
+                let index = u32::try_from(self.first_added() + added).expect("below");
+                link.send(ClientFrame::Unlisten { index });
+                Reply::Ok { id }
+            }
+            None => Reply::Failure {
+                id,
+                reason: "port forwarding not found".to_owned(),
+            },
+        }
     }
 
     /// Passes the answer for a sibling session to the client.
