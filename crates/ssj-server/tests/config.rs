@@ -30,14 +30,14 @@ fn the_variables_of_the_client_follow_accept_env_of_sshd() {
     let sshd = sshd_config.to_str().unwrap();
     let config = Config::from_text(&format!("sshd_config = \"{sshd}\"")).unwrap();
     let accepted = config.accept_env();
-    // the lines add up, as in sshd, and TERM comes with the terminal in `ssh`.
+    // the lines add up, and TERM comes with the terminal.
     for name in ["LANG", "LC_ALL", "_XXX_TEST", "TERM"] {
         assert!(accepted.matches(name), "{name}");
     }
     assert!(!accepted.matches("EDITOR"));
-    // the file of ssj has no key for them.
+    // server.toml has no key for them.
     assert!(Config::from_text("accept_env = [\"EDITOR\"]").is_err());
-    // where the config of sshd cannot be read, the usual ones.
+    // the fallback for an unreadable sshd config.
     let missing = dir.join("missing");
     let missing = missing.to_str().unwrap();
     let config = Config::from_text(&format!("sshd_config = \"{missing}\"")).unwrap();
@@ -128,14 +128,14 @@ fn mistakes_are_errors_that_name_the_problem() {
             "slow_client: unknown variant `block`, expected `drop` or `wait`",
         ),
         ("live_backlog = 10", "live_backlog: must be between"),
-        // compression follows `Compression` of the `ssh` of the client.
+        // compression comes from the client.
         ("compress = \"auto\"", "unknown field `compress`"),
         (
             "congestion = \"reno\"",
             "congestion: unknown variant `reno`",
         ),
         ("sshd_config = \"etc/ssh\"", "absolute path"),
-        // the shell is the login shell, as with sshd.
+        // the shell is the login shell.
         ("shell = \"/bin/zsh\"", "unknown field `shell`"),
         ("accept_env = [\"TERM\"]", "unknown field `accept_env`"),
     ] {

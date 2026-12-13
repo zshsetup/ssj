@@ -215,8 +215,7 @@ pub fn run(args: &Args) -> ExitCode {
                 Ok(pin) => pin,
                 Err(message) => return fail(&message),
             };
-            // a session without a terminal belongs to its own client, which resumes it with the
-            // pin of its start and never attaches.
+            // only its own client resumes a session without a terminal.
             let sessions = match selector {
                 Some(_) => sessions,
                 None => sessions.into_iter().filter(|f| !f.info.raw).collect(),

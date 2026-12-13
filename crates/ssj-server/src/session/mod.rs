@@ -77,8 +77,8 @@ pub enum SlowClient {
 pub struct SessionConfig {
     pub id: SessionId,
     pub template: SpawnTemplate,
-    /// The program runs without a terminal, on pipes. Its output is never dropped: the program
-    /// waits while nobody takes it, and only the own client can resume the session.
+    /// Whether the program runs on pipes. Its output is never dropped, and only its own client
+    /// resumes it.
     pub raw: bool,
     /// Variables of the client that reach the shell.
     pub accept_env: EnvFilter,
@@ -117,19 +117,15 @@ pub struct SessionConfig {
     /// status was on its way. The client confirms the status with a close, and without it the
     /// session cannot know that the status arrived.
     pub exit_grace: Duration,
-    /// How long a connection to the socket of the agent waits for a client that serves the agent:
-    /// a program that asks for the agent while the client starts, or reconnects, gets it when the
-    /// client is back, and a closed socket after this time.
+    /// How long an agent connection waits for a client, such as during a reconnect.
     pub agent_wait: Duration,
-    /// What the client may forward through the server, as sshd would allow it.
+    /// Forwards that sshd allows the client.
     pub forwarding: crate::sshd_config::Forwarding,
-    /// Starts a session beside this one for a client of a master, and returns its `SSJ CONNECT`
-    /// line (see [`ClientFrame::Spawn`](ssj_proto::ClientFrame::Spawn)). `None` refuses them.
+    /// Starter of sibling sessions for the clients of a master. `None` refuses them.
     pub siblings: Option<Siblings>,
 }
 
-/// Container for what starts a session beside another one: from what the start line of a login
-/// would carry to the connect line of the new session, or why it did not start.
+/// Wrapper around the function that starts a sibling session and returns its connect line.
 #[derive(Clone)]
 pub struct Siblings(pub std::sync::Arc<dyn Fn(Prestart) -> Result<String, String> + Send + Sync>);
 
@@ -266,7 +262,7 @@ struct Running<S: Shell> {
     status: Option<ExitStatus>,
     reader_eof: bool,
     exit_queued: bool,
-    /// The process group that a hangup reaches (see `Parts::group`).
+    /// Process group that a hangup reaches.
     group: Option<i32>,
 }
 
@@ -332,8 +328,7 @@ async fn hang_up<S: Shell>(shell: Option<Running<S>>, client: Option<&Active>) {
         ..
     }) = shell
     {
-        // closing the terminal makes the kernel send SIGHUP to the shell. Pipes have no such
-        // signal, so the group of the program gets it.
+        // a closed terminal sends SIGHUP by itself; pipes need the signal sent to the group.
         drop(reader);
         drop(writer);
         if let Some(group) = group.and_then(rustix::process::Pid::from_raw) {
@@ -356,7 +351,7 @@ async fn spawn_shell<B: Backend>(
     agent_socket: Option<&Path>,
 ) -> io::Result<(Running<B::Shell>, Vec<String>)> {
     let (accepted, mut dropped) = config.accept_env.apply(client_env);
-    // a variable that came with the login, which sshd took by its `AcceptEnv`, is there already.
+    // a dropped variable that the login passed with the same value is not reported.
     let inherited = |name: &str| {
         let sent = client_env.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
         config
@@ -420,7 +415,7 @@ fn dropped_notice(dropped: &[String], raw: bool) -> Vec<u8> {
     if !raw {
         return format!("{line}\r\n").into_bytes();
     }
-    // without a terminal the line goes to the standard error, which ends lines without a return.
+    // without a terminal the line goes to stderr, without a carriage return.
     let mut record = Vec::new();
     ssj_proto::pipes::encode(
         ssj_proto::pipes::Channel::Stderr,

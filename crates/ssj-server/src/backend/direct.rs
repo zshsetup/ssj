@@ -1,5 +1,4 @@
-//! Backend that runs the program on a pseudo terminal of its own, or on pipes for a session without
-//! a terminal.
+//! Backend that runs the program on its own pseudo terminal, or on pipes.
 
 use std::io;
 use std::pin::Pin;
@@ -13,7 +12,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 
 use super::{Backend, Parts, SessionId, Shell, ShellWriter, SpawnSpec, WindowSize};
 
-/// Bytes read from one pipe for one record.
+/// Maximum bytes per pipe read.
 const PIPE_CHUNK: usize = 64 * 1024;
 
 /// Backend that runs the shell as a child of the server, which ends with the server.
@@ -26,13 +25,13 @@ pub enum DirectShell {
     Pipes(Child),
 }
 
-/// Output side of a [`DirectShell`]: the terminal, or the records of the pipes.
+/// Output side of a [`DirectShell`].
 pub enum DirectReader {
     Pty(pty_process::OwnedReadPty),
     Pipes(Box<PipeReader>),
 }
 
-/// Input side of a [`DirectShell`]. A pipe is `None` once its end was sent.
+/// Input side of a [`DirectShell`]. A closed pipe is `None`.
 pub enum DirectWriter {
     Pty(pty_process::OwnedWritePty),
     Pipe(Option<ChildStdin>),
@@ -62,7 +61,7 @@ impl Backend for Direct {
             .env_clear()
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .kill_on_drop(true);
-        // the terminal of the session, as sshd names the one of a login.
+        // as sshd sets it for a login.
         if let Ok(name) = rustix::termios::ttyname(&pts, Vec::new()) {
             use std::os::unix::ffi::OsStrExt;
             command = command.env("SSH_TTY", std::ffi::OsStr::from_bytes(name.as_bytes()));
@@ -79,8 +78,7 @@ impl Backend for Direct {
     }
 }
 
-/// Starts the program with pipes for its input and output, in a process group of its own, which
-/// the hangup of the session reaches.
+/// Starts the program on pipes, in its own process group for the hangup.
 fn spawn_on_pipes(spec: &SpawnSpec) -> io::Result<Child> {
     let mut command = tokio::process::Command::new(&spec.program);
     command
@@ -134,22 +132,21 @@ impl Shell for DirectShell {
     }
 }
 
-/// Stream of records from the standard output and error of a program. It ends when both pipes
-/// have ended.
+/// Reader of records from stdout and stderr, which ends when both pipes end.
 pub struct PipeReader {
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
-    /// An encoded record, of which `pos` bytes were handed out.
+    /// Encoded record, of which `pos` bytes were read.
     pending: Vec<u8>,
     pos: usize,
     scratch: Vec<u8>,
-    /// Which pipe is asked first, alternating, so that neither starves the other.
+    /// Whether stderr is polled first. It alternates so neither pipe starves.
     stderr_first: bool,
 }
 
 impl PipeReader {
-    /// Reads one pipe into a record. `Ready(true)` means a record is pending, `Ready(false)` that
-    /// the pipe ended or is absent.
+    /// Reads one pipe into a record. Returns `Ready(true)` when a record is pending, and
+    /// `Ready(false)` when the pipe ended or is absent.
     fn poll_pipe(&mut self, cx: &mut Context<'_>, channel: Channel) -> Poll<bool> {
         let mut buf = ReadBuf::new(&mut self.scratch);
         let polled = match channel {
@@ -168,7 +165,7 @@ impl PipeReader {
                 encode(channel, buf.filled(), &mut self.pending).expect("a chunk fits a record");
                 Poll::Ready(true)
             }
-            // the end of the pipe, or an error, which ends it as well.
+            // the end of the pipe, or an error.
             Poll::Ready(_) => {
                 match channel {
                     Channel::Stdout => self.stdout = None,
@@ -208,7 +205,7 @@ impl AsyncRead for PipeReader {
                 }
             }
             if !got {
-                // both ended: the end of the stream; otherwise a waker is registered.
+                // the stream ends when both pipes ended; otherwise a waker is registered.
                 return if waiting {
                     Poll::Pending
                 } else {

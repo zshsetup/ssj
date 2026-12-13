@@ -71,8 +71,7 @@ async fn the_daemon_starts_the_shell_from_the_start_line_before_a_client_connect
     .await;
 }
 
-// the start line, which the client writes once `ssh -G` has answered, takes the place of the
-// arguments that the login was started with: here the `RemoteCommand` of a config.
+// the start line overrides the arguments of the login, here with a `RemoteCommand`.
 #[tokio::test]
 async fn the_command_of_the_start_line_runs_in_place_of_the_arguments_of_the_server() {
     let command = "echo early-marker; read x; echo got:$x; exit 3";
@@ -283,7 +282,7 @@ fn config_file_is_validated_and_the_server_refuses_a_bad_one() {
     assert_eq!(broken.status.code(), Some(2));
     assert!(broken.stdout.is_empty());
     assert!(String::from_utf8_lossy(&broken.stderr).contains("port_range: invalid type"));
-    // the variables follow AcceptEnv of sshd, and the file has no key for them.
+    // the variables follow AcceptEnv of sshd only.
     std::fs::write(&file, "accept_env = [\"TERM\"]\n").unwrap();
     let gone = start(&[]);
     assert_eq!(gone.status.code(), Some(2));
@@ -365,18 +364,17 @@ async fn accept_env_of_sshd_decides_which_client_variables_reach_the_shell() {
     let (shown, _) = read_until(&mut rx, |_| false).await;
 
     assert!(shown.contains("ONLY_THIS=yes"), "{shown}");
-    // TERM comes with the terminal in `ssh`, and so here too.
+    // TERM comes with the terminal.
     assert!(shown.contains("TERM=xterm-x"), "{shown}");
 }
 
-// a client of a master asks for a session through it: the session of the master asks the server
-// for another one beside it, which starts as one of a login would, without a login.
+// the session of a master starts a sibling session for a client, without a login.
 #[tokio::test]
 async fn a_session_asks_the_server_for_another_beside_it() {
     use ssj_proto::bootstrap::{Launch, parse_connect};
     let runtime = runtime_dir();
     let client = Identity::generate();
-    // two ports: the session beside the first takes the next one of the same range.
+    // the sibling takes the next port of the range.
     let (port, next) = (free_port(), free_port());
     let range = (port.min(next), port.max(next));
     let launched = launch(&runtime, &client, range, "read x; exit 0");
@@ -402,14 +400,14 @@ async fn a_session_asks_the_server_for_another_beside_it() {
     let line = spawned(&mut rx, 7)
         .await
         .expect("the server started no session");
-    // the frame has the line without its newline.
+    // the frame omits the newline.
     let line = format!("{line}\n");
     let connect = parse_connect(line.as_bytes())
         .unwrap()
         .expect("a connect line");
     assert!(connect.new);
     assert_ne!(connect.id, launched.connect.id);
-    // the client of the first session is the one that may connect.
+    // the client of the first session connects.
     let (mut tx, mut rx, _conn) = open(&client, &connect).await.unwrap();
     send(&mut tx, ClientFrame::Hello(start)).await;
     let (output, exit) = read_until(&mut rx, |_| false).await;
@@ -417,7 +415,7 @@ async fn a_session_asks_the_server_for_another_beside_it() {
     assert_eq!(exit, Some(ExitStatus::Code(5)));
 }
 
-/// Reads frames until the answer for the session of `request`: its connect line, or `None`.
+/// Reads frames until the answer for `request`, and returns its connect line.
 async fn spawned(rx: &mut quinn::RecvStream, request: u32) -> Option<String> {
     use ssj_proto::{ServerFrame, decode_server};
     let mut buf = Vec::new();

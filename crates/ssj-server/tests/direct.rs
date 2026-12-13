@@ -103,7 +103,7 @@ async fn shell_gets_only_the_environment_of_the_spec() {
 
 #[tokio::test]
 async fn ssh_tty_names_the_terminal_of_the_shell_and_only_with_a_terminal() {
-    // `tty` prints the terminal of its stdin, which the variable must name, as sshd does.
+    // `SSH_TTY` names the terminal of the session, as with sshd.
     let script = r#"test "$SSH_TTY" = "$(tty)" && echo same; echo "[$SSH_TTY]""#;
     let shell = Direct
         .spawn(
@@ -111,7 +111,7 @@ async fn ssh_tty_names_the_terminal_of_the_shell_and_only_with_a_terminal() {
             SpawnSpec {
                 env: vec![
                     ("PATH".into(), "/usr/bin:/bin".into()),
-                    // the terminal of the login that started the server is not the one here.
+                    // the terminal of the login.
                     ("SSH_TTY".into(), "/dev/pts/999".into()),
                 ],
                 ..spec(script, size(24, 80))

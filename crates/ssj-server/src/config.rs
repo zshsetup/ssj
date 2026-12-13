@@ -1,8 +1,7 @@
-//! The config file `server.toml`.
+//! The config file `server.toml`, whose keys the flags override.
 //!
-//! Flags on the command line override the file ([`Config::with`]), except `sshd_config`, which only
-//! the file sets: the command line is built by the client, and the client must not choose the
-//! `AcceptEnv` that filters its variables.
+//! Only the file sets `sshd_config`, since the client builds the command line and must not choose
+//! the `AcceptEnv` that filters its variables.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -50,8 +49,8 @@ pub struct Config {
     /// "auto", "bbr", or "cubic".
     #[config(default = "auto")]
     pub congestion: Congestion,
-    /// Absolute path of the config of sshd, where the subsystems of -s and AcceptEnv are found.
-    /// Default: "/etc/ssh/sshd_config". Only the file sets it.
+    /// Path of the sshd config, for AcceptEnv, Subsystem, and forwarding rules. Default:
+    /// "/etc/ssh/sshd_config".
     #[config(deserialize_with = absolute_path)]
     pub sshd_config: Option<PathBuf>,
 }
@@ -63,7 +62,7 @@ parsed!(live_backlog, usize => usize, check_live_backlog);
 parsed!(absolute_path, String => PathBuf, |s| {
     if s.starts_with('/') { Ok(PathBuf::from(s)) } else { Err("must be an absolute path".to_owned()) }
 });
-/// The variables of the client that a session takes where the config of sshd cannot be read.
+/// Client variables that a session takes when the sshd config is unreadable.
 const DEFAULT_ACCEPT_ENV: [&str; 3] = ["TERM", "LANG", "LC_*"];
 
 /// Reads a number of seconds, where `0` and `"none"` mean no limit.
@@ -109,9 +108,8 @@ impl Config {
         ssj_config::parse(text)
     }
 
-    /// Returns the variables of the client that a session takes: what sshd takes (`AcceptEnv`)
-    /// and `TERM`, which `ssh` passes with the terminal and not as a variable. Where the config of
-    /// sshd cannot be read, `TERM`, `LANG`, and `LC_*`.
+    /// Returns the client variables that a session takes: `AcceptEnv` of sshd and `TERM`, which
+    /// `ssh` sends with the terminal request.
     pub fn accept_env(&self) -> EnvFilter {
         let patterns = match crate::sshd_config::accept_env(&self.sshd()) {
             Some(mut patterns) => {
@@ -125,13 +123,13 @@ impl Config {
         })
     }
 
-    /// Reads the config of sshd as it applies to the login that started this server.
+    /// Reads the sshd config as it applies to the login of this server.
     pub fn sshd(&self) -> crate::sshd_config::SshdConfig {
         let login = crate::sshd_config::Login::current();
         crate::sshd_config::SshdConfig::read(self.sshd_config(), &login)
     }
 
-    /// Returns the path of the config of sshd.
+    /// Returns the path of the sshd config.
     pub fn sshd_config(&self) -> &std::path::Path {
         self.sshd_config
             .as_deref()

@@ -52,7 +52,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const LOST_AFTER: Duration = Duration::from_secs(60);
 /// How long a finished session waits for the confirmation of its exit status.
 const EXIT_GRACE: Duration = Duration::from_secs(60);
-/// How long a program waits for the agent without a client, see `SessionConfig::agent_wait`.
+/// How long an agent connection waits for a client.
 const AGENT_WAIT: Duration = Duration::from_secs(30);
 
 /// Reads one line of at most [`MAX_LINE`] bytes in a thread, so that the wait has a limit.
@@ -136,10 +136,9 @@ pub(crate) fn read_bootstrap_input(
     })
 }
 
-/// Returns the program of a new session, its arguments, and whether it runs without a terminal.
-/// The client decides them once `ssh -G` has answered, and sends them in the start line: that
-/// takes the place of the arguments of the server, which were set before. The arguments of the
-/// shell (`--shell-arg`) stay for the shell of the user.
+/// Returns the program of a new session, its arguments, and whether it runs on pipes.
+///
+/// The start line takes precedence over the arguments of the server.
 fn program_of(
     args: &Args,
     launch: Option<&Launch>,
@@ -154,21 +153,19 @@ fn program_of(
     let (program, raw) = match launch {
         Some(launch) => (launch.program.clone(), !launch.terminal),
         None if args.no_command => (Program::Nothing, true),
-        // the arguments of the server hold the command, if there is one.
+        // the shell arguments hold the command, if any.
         None => (Program::Shell, args.raw),
     };
     match program {
         Program::Shell => (shell, shell_args, raw),
-        // as `ssh host command` runs `$SHELL -c command`, without `-l`.
+        // as `ssh host command`, without `-l`.
         Program::Command(command) => (shell, vec!["-c".into(), command.into()], raw),
-        // as sshd runs a subsystem. The process that `ssh` started has found it already.
+        // the login process checked already that the subsystem exists.
         Program::Subsystem(name) => match subsystem(&name) {
             Some(command) => (shell, vec!["-c".into(), command.into()], raw),
             None => ("/bin/sh".into(), vec!["-c".into(), "exit 127".into()], raw),
         },
-        // without a command the session waits for its end with a program that does nothing, so
-        // that it ends as any other: when the client hangs up, or the session is killed. No shell
-        // of the user runs, as with `ssh -N`, so nothing of its startup files reaches the client.
+        // a program that does nothing keeps the session alive without running startup files.
         Program::Nothing => {
             let idle = ["-c", "exec sleep 2147483647"];
             ("/bin/sh".into(), idle.map(OsString::from).to_vec(), raw)
@@ -217,7 +214,7 @@ fn existing_session(args: &Args) -> Result<Existing, String> {
     let mut free: Vec<_> = sessions
         .into_iter()
         .filter(|f| {
-            // a session without a terminal belongs to its own client.
+            // only its own client resumes a session without a terminal.
             f.info.protocol == ssj_proto::PROTOCOL
                 && f.info.state != SessionState::Connected
                 && !f.info.raw
@@ -262,8 +259,7 @@ pub fn run_parent(args: &Args) -> ExitCode {
         }
         Ok(Existing::None) => {}
     }
-    // a subsystem that is not there ends here, before a session, and without a word: the client
-    // asks sshd, whose answer is the one to show.
+    // an unknown subsystem ends silently, and the client asks sshd.
     if let Some(Program::Subsystem(name)) = input.start.as_ref().map(|s| &s.launch.program)
         && crate::sshd_config::subsystem(name, &settings.sshd()).is_none()
     {
@@ -331,16 +327,15 @@ pub fn run_parent(args: &Args) -> ExitCode {
     }
 }
 
-/// Starts a session beside this one for a client of the master that the client of this one is
-/// (`ClientFrame::Spawn`), as the process that `ssh` starts does for a login: a daemon with the
-/// arguments of this one, a new id, and no name, which gets the pin of the client and a start
-/// line. Returns its `SSJ CONNECT` line.
+/// Starts a sibling session daemon with the arguments of this one and a new id.
+///
+/// Returns its `SSJ CONNECT` line.
 fn spawn_sibling(
     prestart: &Prestart,
     pin: &[u8; 32],
     sshd_config: &Path,
 ) -> Result<String, String> {
-    // a subsystem that is not there fails here, as for a login, and the client asks sshd.
+    // an unknown subsystem fails here, and the client asks sshd.
     if let Program::Subsystem(name) = &prestart.launch.program
         && crate::sshd_config::subsystem(name, &SshdConfig::read(sshd_config, &Login::current()))
             .is_none()
@@ -372,14 +367,14 @@ fn spawn_sibling(
         let _ = child.wait();
         return Err("the server process did not start".to_owned());
     };
-    // the daemon runs on, detached; its exit is not waited for.
+    // a thread reaps the daemon when it ends.
     std::thread::spawn(move || child.wait());
     connect.new = true;
     Ok(format_connect(&connect).trim_end().to_owned())
 }
 
-/// The arguments of a daemon for a session beside the one of `own`: the same, with another id,
-/// and without the name and the choice of a session to join, which are the business of the first.
+/// Returns the daemon arguments for a sibling: those of `own` with `id`, and without the name and
+/// the session choice.
 fn sibling_args(own: impl Iterator<Item = OsString>, id: &str) -> Vec<OsString> {
     let mut args = Vec::new();
     let mut own = own.peekable();
@@ -408,15 +403,13 @@ fn report_child_failure(child: &mut std::process::Child) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// The variables of the login that started the session which the shell keeps. They name the
-/// client and the server of that login, as they do for a shell of `ssh`, which keeps them as well
-/// when the client moves.
+/// Variables of the login that the shell keeps, as a shell of `ssh` does.
 const KEPT_FROM_LOGIN: [&str; 2] = ["SSH_CONNECTION", "SSH_CLIENT"];
 
-/// Environment of the shell before the variables of the client: the own one without leftovers
-/// of the bootstrap session. The other `SSH_*` variables name what ends with the login: its agent
-/// socket, its terminal, its command, and the file of `ExposeAuthInfo`. `SSH_TTY` is set again by
-/// the backend, to the terminal of the session.
+/// Returns the environment of the shell before the client variables.
+///
+/// It drops the `SSH_*` variables that end with the login, such as its agent socket and terminal.
+/// The backend sets `SSH_TTY` again.
 fn base_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| {
@@ -494,7 +487,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         eprintln!("ssj-server: cannot release stdio: {err}");
     }
 
-    // the login shell, which sshd puts into `$SHELL` for the login that started the server.
+    // the login shell, which sshd sets in `$SHELL`.
     let shell = args
         .settings
         .shell
@@ -522,7 +515,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         live_backlog: settings.live_backlog,
         // the directory exists: the control socket was made in it.
         agent_socket: control_dir().ok().map(|dir| agent_path(&dir, id.as_str())),
-        // as `Compression` of the `ssh` of the client says, which the start line carries.
+        // from `Compression` of the client, carried by the start line.
         compress: launch.is_some_and(|launch| launch.compress),
         prestart: input.start,
         first_client_timeout: FIRST_CLIENT_TIMEOUT,
@@ -532,9 +525,9 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         lost_after: LOST_AFTER,
         exit_grace: EXIT_GRACE,
         agent_wait: AGENT_WAIT,
-        // as sshd allows forwards to the login: `AllowTcpForwarding`, `PermitOpen`, and others.
+        // the forwarding rules of sshd for this login.
         forwarding: crate::sshd_config::forwarding(&sshd),
-        // the client of the session is the master of its clients, and so the one to connect.
+        // the client of this session is the master that connects its siblings.
         siblings: Some(Siblings(Arc::new(move |prestart| {
             spawn_sibling(&prestart, &pin, &sshd_config)
         }))),
@@ -568,8 +561,8 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         }
     });
 
-    // closing like a terminal: the same as `ssjs kill`. SIGHUP is ignored, since the end of the
-    // `ssh` channel of the bootstrap can send it.
+    // SIGTERM and SIGINT end the session like `ssjs kill`. SIGHUP is ignored, since the end of
+    // the bootstrap `ssh` can send it.
     for kind in [SignalKind::terminate(), SignalKind::interrupt()] {
         if let Ok(mut signal) = signal(kind) {
             let commands = commands.clone();

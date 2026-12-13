@@ -5,7 +5,7 @@ use std::path::Path;
 use common::runtime_dir;
 use ssj_server::sshd_config::{Login, SshdConfig, subsystem};
 
-/// The login that the tests check `Match` lines against.
+/// Returns the login for the `Match` tests.
 fn login() -> Login {
     Login {
         user: Some("me".to_owned()),
@@ -51,7 +51,7 @@ fn the_first_subsystem_line_of_a_name_is_what_sshd_runs() {
     );
     let found = find("backup", &config);
     assert_eq!(found.as_deref(), Some("/usr/local/bin/backup --serve"));
-    // a config that is read and has no such subsystem: sshd would refuse it.
+    // sshd would refuse an unknown subsystem.
     assert_eq!(find("nosuch", &config), None);
 }
 
@@ -88,7 +88,7 @@ fn a_config_that_cannot_be_read_still_has_sftp_where_the_system_has_it() {
     ];
     let installed = known.iter().find(|path| Path::new(path).exists());
     assert_eq!(find("sftp", &missing).as_deref(), installed.copied());
-    // `internal-sftp` is the same code as `sftp-server`, with the same arguments.
+    // `internal-sftp` runs as `sftp-server` with the same arguments.
     let config = write(&dir, "sshd_config", "Subsystem sftp internal-sftp -u 022\n");
     let wanted = installed.map(|path| format!("{path} -u 022"));
     assert_eq!(find("sftp", &config), wanted);
@@ -113,14 +113,13 @@ fn accept_env_adds_up_over_includes_and_the_match_blocks_that_apply() {
         ),
     );
     let patterns = accept_env(&read(&config)).unwrap();
-    // a block for another user does not count, nor one that only sshd can check (`Host`).
+    // neither a block for another user nor a `Host` block counts.
     assert_eq!(patterns, ["LANG", "LC_*", "EDITOR", "MINE"]);
-    // a config that cannot be read says nothing about the variables.
+    // an unreadable config gives no patterns.
     assert_eq!(accept_env(&read(&dir.join("missing"))), None);
 }
 
-// a `Match` block that applies overrides the subsystem of the main config, and one that only sshd
-// can check leaves it to sshd.
+// an applying `Match` block overrides the main config, and an unknown one leaves it to sshd.
 #[test]
 fn a_match_block_overrides_the_subsystem_when_it_applies() {
     let dir = runtime_dir();
@@ -187,13 +186,12 @@ fn the_forwards_follow_allow_tcp_forwarding_permit_open_and_permit_listen() {
     assert!(permit.may_listen(&at(None, 8080)).is_ok());
     assert!(permit.may_listen(&at(Some("localhost"), 9000)).is_ok());
     assert!(permit.may_listen(&at(Some("127.0.0.1"), 9000)).is_err());
-    // a port that the server picks only with `*`.
+    // port 0 needs `*`.
     assert!(permit.may_listen(&at(None, 0)).is_err());
     assert!(rules("PermitListen *\n").may_listen(&at(None, 0)).is_ok());
     assert!(rules("PermitOpen none\n").may_open(&tcp("db", 1)).is_err());
 
-    // a block that applies overrides the main config, and one that only sshd can check counts
-    // with what it allows least.
+    // an applying block overrides the main config, and an unknown one counts as its strictest.
     let matched = rules("PermitOpen db:1\nMatch User me\n    PermitOpen db:2\n");
     assert!(matched.may_open(&tcp("db", 2)).is_ok() && matched.may_open(&tcp("db", 1)).is_err());
     let other = rules("PermitOpen db:1\nMatch User you\n    PermitOpen db:2\n");

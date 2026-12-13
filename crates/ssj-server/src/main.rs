@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use ssj_server::cli::{self, Mode};
 use ssj_server::{control_cli, launch, relay};
 
-/// `ssjs edit` asks the server to judge a new `server.toml` before it replaces the old one.
+/// Checks a `server.toml` on stdin for `ssjs edit`.
 fn check_config() -> ExitCode {
     use std::io::Read;
     let mut text = String::new();

@@ -28,8 +28,7 @@ pub struct SpawnSpec {
     pub env: Vec<(OsString, OsString)>,
     pub cwd: Option<PathBuf>,
     pub size: WindowSize,
-    /// Run the program on pipes instead of a terminal, with its output as records (see
-    /// `ssj_proto::pipes`).
+    /// Whether the program runs on pipes, with its output as records.
     pub raw: bool,
 }
 
@@ -41,8 +40,7 @@ pub trait ShellWriter: AsyncWrite + Send + Unpin + 'static {
     /// Changes the terminal size seen by the shell.
     fn resize(&self, size: WindowSize) -> io::Result<()>;
 
-    /// Closes the input of a program without a terminal, which then reads its end. A terminal has
-    /// no end of input, and keeps it open.
+    /// Closes the input of a program on pipes. A terminal stays open.
     fn close_input(&mut self) {}
 }
 
@@ -53,8 +51,7 @@ pub struct Parts<R, W> {
     pub reader: R,
     pub writer: W,
     pub exit: ExitFuture,
-    /// The process group that gets `SIGHUP` when the session is hung up. A terminal does that by
-    /// itself when it closes, and needs none.
+    /// Process group of a program on pipes, which gets `SIGHUP` on hangup.
     pub group: Option<i32>,
 }
 

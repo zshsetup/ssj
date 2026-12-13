@@ -164,7 +164,7 @@ fn congestion_control_takes_a_known_way() {
     assert!(args(&["--congestion"]).is_err());
 }
 
-// compression follows `Compression` of the `ssh` of the client, which the start line carries.
+// compression comes from the start line.
 #[test]
 fn compression_has_no_flag() {
     assert!(args(&["--compress", "auto"]).is_err());

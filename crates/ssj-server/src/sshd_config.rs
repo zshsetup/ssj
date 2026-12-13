@@ -1,16 +1,14 @@
-//! What the config of sshd says that `ssj-server` follows: the subsystems of `-s` (`sftp` for
-//! `sftp`, `scp`, and sshfs), and the variables of the client that a session takes
-//! (`AcceptEnv`), so that a session that survives a lost connection gets what one of sshd would.
+//! Settings of the sshd config that `ssj-server` follows: subsystems, `AcceptEnv`, and forwards.
 //!
-//! Whoever runs `ssj-server` has a shell and could start a subsystem by hand, so running it for
-//! them passes no rule of sshd by. A user whom sshd allows only SFTP cannot start `ssj-server`.
+//! Running a subsystem bypasses no rule of sshd, since the user has a shell anyway. A user whom
+//! sshd allows only SFTP cannot start `ssj-server`.
 
 use std::path::{Path, PathBuf};
 
-/// Where sshd reads its config.
+/// Default path of the sshd config.
 pub const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 
-/// Where `sftp-server` is, by system: Debian and Ubuntu, RHEL and Fedora, macOS, and Arch.
+/// Paths of `sftp-server` on Debian, RHEL, macOS, and Arch.
 const SFTP_SERVERS: [&str; 4] = [
     "/usr/lib/openssh/sftp-server",
     "/usr/libexec/openssh/sftp-server",
@@ -18,25 +16,22 @@ const SFTP_SERVERS: [&str; 4] = [
     "/usr/lib/ssh/sftp-server",
 ];
 
-/// Files of `Include` that are followed, against a loop of them.
+/// Maximum number of included files, which stops `Include` loops.
 const MAX_FILES: usize = 64;
 
-/// Container for what sshd checks a `Match` line against, as far as `ssj-server` knows it: the
-/// user and its groups, and the addresses of the login from `SSH_CONNECTION`.
+/// Container for the login properties that `Match` lines test.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Login {
     pub user: Option<String>,
     pub groups: Vec<String>,
-    /// The address of the client and the local address and port, as sshd writes them, which is
-    /// `UNKNOWN` for a login over a `ProxyCommand`.
+    /// Client address from `SSH_CONNECTION`, `UNKNOWN` over a `ProxyCommand`.
     pub address: Option<String>,
     pub local_address: Option<String>,
     pub local_port: Option<String>,
 }
 
 impl Login {
-    /// The login that started this server: `USER` and `SSH_CONNECTION`, which sshd sets, and the
-    /// groups of the user from `/etc/group`.
+    /// Returns the login of this server from `USER`, `SSH_CONNECTION`, and `/etc/group`.
     pub fn current() -> Self {
         let user = std::env::var("USER")
             .or_else(|_| std::env::var("LOGNAME"))
@@ -54,7 +49,7 @@ impl Login {
     }
 }
 
-/// The names of the groups of `user`: its primary group and those that `/etc/group` lists it in.
+/// Returns the primary group and the `/etc/group` groups of `user`.
 fn groups_of(user: Option<&str>) -> Vec<String> {
     let primary = rustix::process::getgid().as_raw();
     let Ok(text) = std::fs::read_to_string("/etc/group") else {
@@ -75,28 +70,28 @@ fn groups_of(user: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Whether a `Match` block applies to the login.
+/// Applicability of a `Match` block to the login.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Applies {
-    /// Outside the `Match` blocks.
+    /// Outside of `Match` blocks.
     Always,
     Yes,
     No,
-    /// A criterion that only sshd can check, such as `Host` (the name of the client).
+    /// A criterion that only sshd can check, such as `Host`.
     Unknown,
 }
 
-/// Container for the lines of a config of sshd as they apply to a login.
+/// Container for the lines of an sshd config as they apply to a login.
 #[derive(Default)]
 pub struct SshdConfig {
-    /// The lowercase keyword, the rest of the line, and whether it applies.
+    /// Lowercase keyword, value, and whether the line applies.
     lines: Vec<(String, String, Applies)>,
-    /// A file of the config, or one that it includes, cannot be read.
+    /// Whether the config or an included file is unreadable.
     unreadable: bool,
 }
 
 impl SshdConfig {
-    /// Reads `path` and the files of its `Include` lines for `login`.
+    /// Reads `path` and its included files for `login`.
     pub fn read(path: &Path, login: &Login) -> Self {
         let mut config = Self::default();
         let mut files = 0;
@@ -104,9 +99,8 @@ impl SshdConfig {
         config
     }
 
-    /// Returns the value of `keyword` as sshd takes it: the first in a block that applies, which
-    /// overrides the main config, else the first of the main config. `unknown` says whether a
-    /// block that only sshd can check counts.
+    /// Returns the value of `keyword` as sshd takes it: the first in an applying block, else the
+    /// first in the main config. With `unknown`, blocks that only sshd can check count too.
     fn value(&self, keyword: &str, unknown: bool) -> Option<&str> {
         let counts =
             |applies: Applies| applies == Applies::Yes || (unknown && applies == Applies::Unknown);
@@ -119,7 +113,7 @@ impl SshdConfig {
         first(&counts).or_else(|| first(&|applies| applies == Applies::Always))
     }
 
-    /// The values of `keyword` in the blocks that only sshd can check.
+    /// Returns the values of `keyword` in blocks that only sshd can check.
     fn unknown_values<'a>(&'a self, keyword: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.lines
             .iter()
@@ -138,7 +132,7 @@ impl SshdConfig {
             return;
         };
         for line in text.lines() {
-            // a comment may follow a value, after a blank.
+            // a trailing comment.
             let line = line.split(" #").next().unwrap_or_default();
             let line = line.split("\t#").next().unwrap_or_default().trim();
             if line.is_empty() || line.starts_with('#') {
@@ -150,7 +144,7 @@ impl SshdConfig {
             let rest = rest.trim_start_matches('=').trim();
             let keyword = keyword.to_ascii_lowercase();
             match keyword.as_str() {
-                // a block lasts to the next one or the end of the file, as in sshd.
+                // a block lasts to the next one or the end of the file.
                 "match" => applies = match_line(rest, login),
                 "include" => {
                     for pattern in rest.split_whitespace() {
@@ -165,8 +159,7 @@ impl SshdConfig {
     }
 }
 
-/// Checks a `Match` line (its criteria and patterns) against the login. A criterion that does not
-/// hold decides; one that only sshd can check leaves it open.
+/// Checks the criteria of a `Match` line against the login.
 fn match_line(criteria: &str, login: &Login) -> Applies {
     let mut words = criteria.split_whitespace();
     let mut result = Applies::Yes;
@@ -212,9 +205,8 @@ fn match_line(criteria: &str, login: &Login) -> Applies {
     result
 }
 
-/// Whether `text` matches a list of patterns with commas, as sshd matches one: a negated pattern
-/// (`!`) that matches rules it out, else a pattern that matches lets it in. Names of users and
-/// groups match with their case, as in sshd.
+/// Whether `text` matches a comma list of patterns, where a matching `!` pattern excludes it.
+/// Matching is case sensitive, as for user and group names in sshd.
 fn list_matches(patterns: &str, text: &str) -> bool {
     let mut matched = false;
     for pattern in patterns.split(',') {
@@ -227,7 +219,7 @@ fn list_matches(patterns: &str, text: &str) -> bool {
     matched
 }
 
-/// Whether an address matches a list of patterns, which may be networks (`10.0.0.0/8`).
+/// Whether `address` matches a list of patterns or networks (`10.0.0.0/8`).
 fn address_matches(patterns: &str, address: &str) -> bool {
     let mut matched = false;
     for pattern in patterns.split(',') {
@@ -244,8 +236,7 @@ fn address_matches(patterns: &str, address: &str) -> bool {
     matched
 }
 
-/// Whether `address` is in the network `pattern` (`ADDRESS/BITS`), or `None` for a pattern that
-/// is no network.
+/// Returns whether `address` is in the network `pattern`, or `None` if it is no network.
 fn in_network(pattern: &str, address: &str) -> Option<bool> {
     let (network, bits) = pattern.split_once('/')?;
     let bits: u32 = bits.parse().ok()?;
@@ -269,15 +260,16 @@ fn wildcard_case(pattern: &str, text: &str) -> bool {
     wildcard(&pattern.to_ascii_lowercase(), &text.to_ascii_lowercase())
 }
 
-/// Returns the command line that runs the subsystem `name`, for the shell of the user as sshd
-/// gives it (`$SHELL -c`). `config` is the config of sshd. `None` when sshd would not know the
-/// subsystem either, no program is there for it, or a block that only sshd can check names it.
+/// Returns the command that runs subsystem `name` through `$SHELL -c`.
+///
+/// Returns `None` when sshd does not know the subsystem, no program exists for it, or a block that
+/// only sshd can check names it.
 pub fn subsystem(name: &str, config: &SshdConfig) -> Option<String> {
     let named = |rest: &str| rest.split_whitespace().next() == Some(name);
     if config.unknown_values("subsystem").any(named) {
         return None;
     }
-    // the first line of the name in a block that applies, else in the main config.
+    // the first line in an applying block, else in the main config.
     let line = |pick: &dyn Fn(Applies) -> bool| {
         config.lines.iter().find_map(|(keyword, rest, applies)| {
             let (subsystem, command) = rest.split_once([' ', '\t'])?;
@@ -292,13 +284,11 @@ pub fn subsystem(name: &str, config: &SshdConfig) -> Option<String> {
         .or_else(|| line(&|applies| applies == Applies::Always));
     let command = match found {
         Some(command) => command,
-        // a file that could not be read may have had the line; `sftp` is there on every system
-        // that has sshd.
+        // an unreadable file may hold the line, and every sshd system has `sftp`.
         None if config.unreadable && name == "sftp" => "internal-sftp".to_owned(),
         None => return None,
     };
-    // `internal-sftp` runs inside sshd, and `sftp-server` is the same code as a program, which
-    // takes the same arguments.
+    // `sftp-server` is the program form of `internal-sftp`, with the same arguments.
     match command.strip_prefix("internal-sftp") {
         Some(rest) if rest.is_empty() || rest.starts_with([' ', '\t']) => {
             let server = SFTP_SERVERS.iter().find(|path| Path::new(path).exists())?;
@@ -308,9 +298,7 @@ pub fn subsystem(name: &str, config: &SshdConfig) -> Option<String> {
     }
 }
 
-/// Which direction of forwards sshd allows (`AllowTcpForwarding`, `AllowStreamLocalForwarding`):
-/// `local` are those that the client opens (`-L`, `-D`, `-W`), `remote` those that the server
-/// listens for (`-R`).
+/// Forward directions that sshd allows: `local` for `-L`, `-D`, and `-W`, and `remote` for `-R`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Allow {
     All,
@@ -338,7 +326,7 @@ impl Allow {
         matches!(self, Self::All | Self::Remote)
     }
 
-    /// What both allow.
+    /// Returns what both allow.
     fn and(self, other: Self) -> Self {
         match (
             self.local() && other.local(),
@@ -352,17 +340,18 @@ impl Allow {
     }
 }
 
-/// What `PermitOpen` or `PermitListen` lets through.
+/// Value of `PermitOpen` or `PermitListen`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Permit {
     Any,
-    /// Hosts and ports, where `None` is `*` (any). A host is left out in `PermitListen PORT`.
+    /// Hosts and ports, where `None` is `*`. `PermitListen PORT` has no host.
     List(Vec<(Option<String>, Option<u16>)>),
 }
 
 impl Permit {
-    /// Reads `any`, `none`, or a list of `HOST:PORT` (also `[HOST]:PORT`) and, for `PermitListen`,
-    /// `PORT`. `None` for a list that sshd would refuse.
+    /// Parses `any`, `none`, or a list of `HOST:PORT`, `[HOST]:PORT`, or `PORT`.
+    ///
+    /// Returns `None` for a list that sshd would refuse.
     fn parse(value: &str) -> Option<Self> {
         let mut entries = Vec::new();
         for word in value.split_whitespace() {
@@ -387,8 +376,7 @@ impl Permit {
         Some(Self::List(entries))
     }
 
-    /// Whether `host` and `port` are let through. Port 0 (any port, chosen by the server) only by
-    /// an entry for any port, as in sshd.
+    /// Whether `host` and `port` are permitted. Port 0 needs an entry for any port, as in sshd.
     fn lets(&self, host: &str, port: u16) -> bool {
         let Self::List(entries) = self else {
             return true;
@@ -404,7 +392,7 @@ impl Permit {
     }
 }
 
-/// Container for the rules of sshd for the forwards of a session.
+/// Container for the forwarding rules of sshd for a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forwarding {
     pub tcp: Allow,
@@ -413,11 +401,11 @@ pub struct Forwarding {
     pub listen: Permit,
 }
 
-/// The reason that sshd gives for a forward that it does not allow.
+/// Reason that sshd gives for a refused forward.
 const PROHIBITED: &str = "administratively prohibited";
 
 impl Forwarding {
-    /// What sshd allows by default: all.
+    /// Returns the default of sshd, which allows all.
     pub fn all() -> Self {
         Self {
             tcp: Allow::All,
@@ -427,7 +415,7 @@ impl Forwarding {
         }
     }
 
-    /// No forward at all.
+    /// Returns rules that allow no forward.
     pub fn none() -> Self {
         Self {
             tcp: Allow::No,
@@ -438,6 +426,10 @@ impl Forwarding {
     }
 
     /// Checks a stream that the client opens to `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason of sshd when it is not allowed.
     pub fn may_open(&self, target: &ssj_proto::stream::Target) -> Result<(), &'static str> {
         use ssj_proto::stream::Target;
         let allowed = match target {
@@ -449,7 +441,11 @@ impl Forwarding {
         allowed.then_some(()).ok_or(PROHIBITED)
     }
 
-    /// Checks a listener for a remote forward at `at`, where no host means the loopback one.
+    /// Checks a remote forward listener at `at`, where no host means `localhost`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason of sshd when it is not allowed.
     pub fn may_listen(&self, at: &ssj_proto::stream::ListenAt) -> Result<(), &'static str> {
         use ssj_proto::stream::ListenAt;
         let allowed = match at {
@@ -463,10 +459,10 @@ impl Forwarding {
     }
 }
 
-/// Returns what sshd allows of the forwards for the login, from `DisableForwarding`,
-/// `AllowTcpForwarding`, `AllowStreamLocalForwarding`, `PermitOpen`, and `PermitListen`. A block
-/// that only sshd can check counts with what it allows least; a config that cannot be read allows
-/// what sshd allows by default.
+/// Returns the forwarding rules of sshd for the login.
+///
+/// A block that only sshd can check counts with what it allows least. An unreadable config allows
+/// everything, as sshd does by default.
 pub fn forwarding(config: &SshdConfig) -> Forwarding {
     if config.unreadable {
         return Forwarding::all();
@@ -497,7 +493,7 @@ pub fn forwarding(config: &SshdConfig) -> Forwarding {
             return Permit::List(Vec::new());
         }
         let value = config.value(keyword, false);
-        // a list that sshd would refuse lets nothing through here.
+        // a list that sshd would refuse permits nothing.
         value.map_or(Permit::Any, |v| {
             Permit::parse(v).unwrap_or(Permit::List(Vec::new()))
         })
@@ -510,9 +506,9 @@ pub fn forwarding(config: &SshdConfig) -> Forwarding {
     }
 }
 
-/// Returns the patterns of the variables that sshd takes from a client (`AcceptEnv`, whose lines
-/// add up, in the main config and the blocks that apply), or `None` when a file of the config
-/// cannot be read.
+/// Returns the `AcceptEnv` patterns of the main config and applying blocks.
+///
+/// Returns `None` when a config file is unreadable.
 pub fn accept_env(config: &SshdConfig) -> Option<Vec<String>> {
     if config.unreadable {
         return None;
@@ -528,8 +524,8 @@ pub fn accept_env(config: &SshdConfig) -> Option<Vec<String>> {
     Some(patterns)
 }
 
-/// Returns the files of an `Include` pattern, sorted as sshd sorts them. A relative path is in
-/// `/etc/ssh`, and `*` and `?` stand in the name of the file only.
+/// Returns the sorted files of an `Include` pattern, relative to `/etc/ssh`, with wildcards in the
+/// file name only.
 fn expand(pattern: &str) -> Vec<PathBuf> {
     let path = if pattern.starts_with('/') {
         PathBuf::from(pattern)
@@ -558,8 +554,8 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Whether `text` matches `pattern`, in which `*` stands for any run of characters and `?` for
-/// one. A name that starts with a dot matches only a pattern that does, as in a shell.
+/// Whether `text` matches the shell `pattern` with `*` and `?`, where a leading dot must match
+/// literally.
 pub fn wildcard(pattern: &str, text: &str) -> bool {
     if text.starts_with('.') && !pattern.starts_with('.') {
         return false;
@@ -604,7 +600,7 @@ mod tests {
         assert_eq!(in_network("2001:db8::/32", "2001:db8:1::5"), Some(true));
         assert_eq!(in_network("0.0.0.0/0", "192.0.2.1"), Some(true));
         assert_eq!(in_network("192.0.2.1", "192.0.2.1"), None);
-        // over a `ProxyCommand` sshd knows no address, and nothing matches it.
+        // sshd knows no address over a `ProxyCommand`.
         assert!(!address_matches("127.0.0.1,10.0.0.0/8", "UNKNOWN"));
         let login = Login {
             user: Some("me".to_owned()),

@@ -83,7 +83,7 @@ struct Seen {
     detached: bool,
     /// Frames of the agent channels, in the order they came.
     agent: Vec<ServerFrame>,
-    /// Frames of the streams and the listeners of the forwards, in the order they came.
+    /// Stream and listener frames in arrival order.
     forwards: Vec<ServerFrame>,
 }
 
@@ -501,8 +501,7 @@ async fn only_accepted_client_variables_reach_the_shell() {
     assert!(text.starts_with(notice), "{text}");
 }
 
-// a variable that sshd took with the login is in the environment of the server already, and the
-// user is not told that it was left out.
+// a variable that sshd passed with the login is not reported as dropped.
 #[tokio::test]
 async fn a_variable_that_came_with_the_login_is_not_reported_as_left_out() {
     let mut cfg = config("echo FOO=$FOO");
@@ -1612,8 +1611,7 @@ async fn a_client_can_close_a_channel() {
     assert_eq!(program.read(&mut [0u8; 8]).await.unwrap(), 0);
 }
 
-/// Starts the session with the agent and without the offer of the client, and returns the first
-/// connection of a program to the socket of the agent.
+/// Starts the session with an agent but no client offer, and returns the first agent connection.
 async fn connect_before_the_offer(client: &mut Client, path: &std::path::Path) -> UnixStream {
     client
         .send(ClientFrame::Hello(Hello::Start {
@@ -1843,14 +1841,14 @@ async fn a_hangup_ends_the_session_and_hangs_up_the_shell() {
 fn raw_config(script: &str) -> SessionConfig {
     let mut cfg = config(script);
     cfg.raw = true;
-    // output that nobody takes is never dropped, whatever the setting says.
+    // output on pipes is never dropped, whatever the setting.
     cfg.slow_client = ssj_server::session::SlowClient::Drop;
     cfg.live_backlog = 1024;
     cfg
 }
 
-/// Reads output until the exit, acknowledging every frame as a client does, and returns the
-/// stream with the exit status. `stop_after` ends the reading early once that much has arrived.
+/// Reads and acknowledges output until the exit, or until `stop_after` bytes, and returns it with
+/// the exit status.
 async fn read_acking(
     client: &mut Client,
     offset: &mut u64,
@@ -1912,7 +1910,7 @@ async fn the_end_of_the_input_waits_for_the_input_before_it() {
     let harness = start(raw_config("wc -c"));
     let mut client = harness.connect().await;
     client.start().await;
-    // the end comes first and names the offset after the input that follows.
+    // the end may come before the input.
     client.send(ClientFrame::InputEnd(4)).await;
     client.send(ClientFrame::Input(b"abcd".to_vec())).await;
     let (mut offset, mut stream) = (0, Vec::new());
@@ -1931,7 +1929,7 @@ async fn output_without_a_terminal_waits_for_a_client_that_is_away_and_loses_not
     let (mut offset, mut stream) = (0, Vec::new());
     read_acking(&mut client, &mut offset, &mut stream, Some(20_000)).await;
     drop(client);
-    // the program fills the buffer meanwhile and waits.
+    // the program fills the buffer and waits.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut client = harness.connect().await;
     client
@@ -2032,7 +2030,7 @@ async fn a_remote_forward_keeps_its_port_and_opens_a_stream_for_each_connection(
         panic!("{:?}", seen.forwards);
     };
     assert_ne!(port, 0);
-    // the client asks again on every connection, and the listener stays the same.
+    // the client asks again on every connection, and keeps the listener.
     let mut client = harness.connect().await;
     client
         .send(ClientFrame::Hello(Hello::Attach { size: size() }))

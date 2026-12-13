@@ -25,7 +25,7 @@ pub struct Context {
     pub state: std::sync::Mutex<SessionState>,
     pub frontend: Mutex<Frontend>,
     pub commands: mpsc::UnboundedSender<SessionCommand>,
-    /// The session has no terminal.
+    /// Whether the session has no terminal.
     pub raw: bool,
 }
 

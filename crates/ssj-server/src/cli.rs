@@ -63,9 +63,9 @@ pub struct Args {
     pub choose: bool,
     /// Arguments of the shell. The default is `-l`.
     pub shell_args: Vec<OsString>,
-    /// A new session runs its program without a terminal, on pipes (see `ssj_proto::pipes`).
+    /// Whether a new session runs without a terminal, on pipes.
     pub raw: bool,
-    /// A new session runs no command and only carries the forwards (`-N` of `ssh`).
+    /// Whether a new session runs no command (`-N`).
     pub no_command: bool,
     /// Whether UDP (QUIC) is offered.
     pub udp: bool,
@@ -109,7 +109,7 @@ pub struct Settings {
     /// How fast to send
     #[arg(long, value_name = "WAY")]
     pub congestion: Option<Congestion>,
-    /// Absolute path of the shell in place of the login shell ($SHELL), for tests
+    /// Shell in place of the login shell, for tests
     #[arg(long, value_name = "PATH", hide = true)]
     pub shell: Option<PathBuf>,
 }
@@ -174,10 +174,10 @@ struct Options {
     /// Argument of the shell (repeatable)
     #[arg(long, value_name = "ARG", allow_hyphen_values = true)]
     shell_arg: Vec<OsString>,
-    /// Run a new session without a terminal: stdin, stdout, and stderr are pipes
+    /// Run a new session on pipes, without a terminal
     #[arg(long, conflicts_with_all = ["name", "reuse"])]
     raw: bool,
-    /// Run no command in a new session, which only carries the forwards of the client
+    /// Run no command in a new session, only forwards
     #[arg(long, requires = "raw", conflicts_with = "shell_arg")]
     no_command: bool,
     #[arg(long, hide = true)]
