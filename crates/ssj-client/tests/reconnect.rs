@@ -189,6 +189,8 @@ struct TcpProxy {
     held: Arc<AtomicUsize>,
     /// How many of the oldest connections swallow what the client sends (and carry the rest).
     blind_up: Arc<AtomicUsize>,
+    /// How many of the oldest connections swallow what the server sends (and carry the rest).
+    blind_down: Arc<AtomicUsize>,
 }
 
 impl TcpProxy {
@@ -228,6 +230,8 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
     let held = Arc::new(AtomicUsize::new(0));
     let blind_up = Arc::new(AtomicUsize::new(0));
     let blind_up_by_proxy = blind_up.clone();
+    let blind_down = Arc::new(AtomicUsize::new(0));
+    let blind_down_by_proxy = blind_down.clone();
     let (made_by_proxy, blind_by_proxy, held_by_proxy) =
         (made.clone(), blind.clone(), held.clone());
     tokio::spawn(async move {
@@ -236,6 +240,7 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
             let blind = blind_by_proxy.clone();
             let held = held_by_proxy.clone();
             let blind_up_here = blind_up_by_proxy.clone();
+            let blind_down_here = blind_down_by_proxy.clone();
             let mut killed = killed.clone();
             // only a kill from now on ends this connection.
             killed.borrow_and_update();
@@ -276,7 +281,8 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
                             sleep(Duration::from_millis(20)).await;
                         }
                         let swallowed = swallowing.load(Ordering::Relaxed)
-                            || number < blind.load(Ordering::Relaxed);
+                            || number < blind.load(Ordering::Relaxed)
+                            || number < blind_down_here.load(Ordering::Relaxed);
                         if !swallowed && cw.write_all(&buf[..n]).await.is_err() {
                             break;
                         }
@@ -298,6 +304,7 @@ async fn start_tcp_proxy(server: SocketAddr) -> TcpProxy {
         blind,
         held,
         blind_up,
+        blind_down,
     }
 }
 
@@ -1741,6 +1748,25 @@ async fn send_through(
     let (_, read) = tokio::join!(send, reader.read_to_end(&mut back));
     read.unwrap();
     back
+}
+
+// the welcome of the first start is lost with its link, so the next start finds the session
+// running, and the client resumes it.
+#[tokio::test]
+async fn a_start_whose_welcome_was_lost_is_resumed() {
+    let client_id = Identity::generate();
+    let mut server = start_server(ECHO_LINES, client_id.fingerprint());
+    let proxy = start_tcp_proxy(server.tcp_addr).await;
+    proxy.blind_down.store(1, Ordering::Relaxed);
+    let mut terminal = start_client_tcp(&server, client_id, proxy.addr, Duration::from_secs(60));
+    let event = timeout(Duration::from_secs(10), server.events.recv())
+        .await
+        .unwrap();
+    assert_eq!(event, Some(SessionEvent::Connected));
+    proxy.kill.send_modify(|generation| *generation += 1);
+    terminal.type_line("after").await;
+    terminal.wait_for("got:after").await;
+    assert!(proxy.made.load(Ordering::Relaxed) >= 2);
 }
 
 #[tokio::test]

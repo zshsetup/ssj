@@ -200,8 +200,10 @@ struct Client {
     records: Parser,
     chunk: Vec<u8>,
     size: WindowSize,
-    /// Whether a `Start` may have reached the server already.
+    /// Whether the session runs: a welcome came, so the next hello is a resume.
     started: bool,
+    /// Whether a `Start` went out, whose welcome may have been lost with its link.
+    start_sent: bool,
     net: Option<mpsc::UnboundedReceiver<Cause>>,
     tracker: Tracker,
     /// The message that should be on the screen, and the one that is.
@@ -280,6 +282,7 @@ pub async fn run_session(params: Params, io: Io) -> Result<Finished, String> {
         chunk: vec![0u8; 16 * 1024],
         size,
         started: false,
+        start_sent: false,
         hub,
         answered,
         held_exit: None,

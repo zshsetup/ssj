@@ -174,7 +174,8 @@ was lost for good). Then:
    If the session is gone, or the server claims the client has seen bytes that never existed
    (`ReplayGap`), the client stops with a clear message.
 1. If the first `Start` may not have arrived, the client tries `Resume` first and falls back to
-   `Start` when the server answers `NotStarted`.
+   `Start` when the server answers `NotStarted`. If a `Start` arrived and its welcome was lost, the
+   next `Start` gets `AlreadyStarted`, and the client resumes the session.
 1. While there is no connection, the detach key still works, so the user is never stuck. The server is not
    told, and the session keeps running with its timeout.
 
