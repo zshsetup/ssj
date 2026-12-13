@@ -22,7 +22,7 @@ def main() -> int:
         print(f"{test} failed, and it is not a known failure")
     # a known failure that passes now is good news, and the list should lose it.
     for test in sorted(failures - failed):
-        print(f"{test} is a known failure, and it did not fail: remove it from {sys.argv[2]}")
+        print(f"{test} passed: remove it from {sys.argv[2]}")
     return 1 if failed - failures else 0
 
 
