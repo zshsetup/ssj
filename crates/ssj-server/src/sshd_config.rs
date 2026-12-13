@@ -340,7 +340,10 @@ impl Allow {
 
     /// What both allow.
     fn and(self, other: Self) -> Self {
-        match (self.local() && other.local(), self.remote() && other.remote()) {
+        match (
+            self.local() && other.local(),
+            self.remote() && other.remote(),
+        ) {
             (true, true) => Self::All,
             (true, false) => Self::Local,
             (false, true) => Self::Remote,
@@ -469,14 +472,21 @@ pub fn forwarding(config: &SshdConfig) -> Forwarding {
         return Forwarding::all();
     }
     let off = |keyword: &str| {
-        config.value(keyword, false).is_some_and(|v| v.eq_ignore_ascii_case("yes"))
-            || config.unknown_values(keyword).any(|v| v.eq_ignore_ascii_case("yes"))
+        config
+            .value(keyword, false)
+            .is_some_and(|v| v.eq_ignore_ascii_case("yes"))
+            || config
+                .unknown_values(keyword)
+                .any(|v| v.eq_ignore_ascii_case("yes"))
     };
     if off("disableforwarding") {
         return Forwarding::none();
     }
     let allow = |keyword: &str| {
-        let known = config.value(keyword, false).and_then(Allow::parse).unwrap_or(Allow::All);
+        let known = config
+            .value(keyword, false)
+            .and_then(Allow::parse)
+            .unwrap_or(Allow::All);
         config
             .unknown_values(keyword)
             .filter_map(Allow::parse)
@@ -488,7 +498,9 @@ pub fn forwarding(config: &SshdConfig) -> Forwarding {
         }
         let value = config.value(keyword, false);
         // a list that sshd would refuse lets nothing through here.
-        value.map_or(Permit::Any, |v| Permit::parse(v).unwrap_or(Permit::List(Vec::new())))
+        value.map_or(Permit::Any, |v| {
+            Permit::parse(v).unwrap_or(Permit::List(Vec::new()))
+        })
     };
     Forwarding {
         tcp: allow("allowtcpforwarding"),

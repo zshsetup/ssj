@@ -169,8 +169,15 @@ fn the_forwards_follow_allow_tcp_forwarding_permit_open_and_permit_listen() {
 
     let local = rules("AllowTcpForwarding local\n");
     assert!(local.may_open(&tcp("db", 5432)).is_ok());
-    assert_eq!(local.may_listen(&at(None, 8080)), Err("administratively prohibited"));
-    assert!(rules("DisableForwarding yes\n").may_open(&Target::Unix("/s".to_owned())).is_err());
+    assert_eq!(
+        local.may_listen(&at(None, 8080)),
+        Err("administratively prohibited")
+    );
+    assert!(
+        rules("DisableForwarding yes\n")
+            .may_open(&Target::Unix("/s".to_owned()))
+            .is_err()
+    );
 
     let permit = rules("PermitOpen db:5432 [::1]:22 *:80\nPermitListen 8080 localhost:9000\n");
     assert!(permit.may_open(&tcp("db", 5432)).is_ok());
