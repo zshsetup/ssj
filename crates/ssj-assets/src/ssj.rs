@@ -75,7 +75,7 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
         (Shell::Fish, "ssj.fish"),
     ] {
         let mut text = Vec::new();
-        clap_complete::generate(shell, &mut command.clone(), "ssj", &mut text);
+        clap_complete::generate(shell, &mut visible(&command), "ssj", &mut text);
         let text = String::from_utf8(text).expect("the completions are text");
         let text = match shell {
             Shell::Bash => bash(&text, &value_options, &free),
@@ -86,6 +86,20 @@ pub(crate) fn write(out: &Path) -> io::Result<()> {
         fs::write(out.join(file), text)?;
     }
     Ok(())
+}
+
+/// The command line without its hidden options (such as `--foreground-pid` of `-f`), which the
+/// generators of `clap_complete` would offer too.
+fn visible(command: &clap::Command) -> clap::Command {
+    let mut copy =
+        clap::Command::new(command.get_name().to_owned()).version(env!("CARGO_PKG_VERSION"));
+    if let Some(about) = command.get_about() {
+        copy = copy.about(about.clone());
+    }
+    for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+        copy = copy.arg(arg.clone());
+    }
+    copy
 }
 
 /// The functions that the zsh file adds to what `clap` writes.

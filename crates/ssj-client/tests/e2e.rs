@@ -1753,13 +1753,7 @@ fn verbose_output_goes_to_the_log_file_and_names_the_steps() {
         &ssh,
         &ASK,
         "xyz\n",
-        &[
-            "-vvv",
-            "--transport",
-            "udp",
-            "-E",
-            log.to_str().unwrap(),
-        ],
+        &["-vvv", "--transport", "udp", "-E", log.to_str().unwrap()],
     );
     assert_session(&output);
     // nothing of the log is on the terminal.

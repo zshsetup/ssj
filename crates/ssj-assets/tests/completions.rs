@@ -178,6 +178,8 @@ fn bash_offers_the_sessions_of_the_host_after_attach_and_kill() {
     // options may stand after the destination, as with ssh, up to the command.
     assert_eq!(hosts("ssj me@box -l", 2), "-l");
     assert!(hosts("ssj me@box --lo", 2).contains("--local-echo"));
+    // a hidden option, such as the one of the `ssj` that `-f` starts, is never offered.
+    assert!(!hosts("ssj --f", 1).contains("--foreground-pid"));
     assert!(hosts("ssjs list me@box -", 3).contains("--json"));
     assert_eq!(hosts("ssjs attach --transport udp ''", 4), "boxa boxb");
     assert_eq!(hosts("ssjs list -v ''", 3), "boxa boxb");
