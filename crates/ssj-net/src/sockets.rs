@@ -1,5 +1,4 @@
-//! The local sockets of forwards: listening on the addresses that a forward names, and connecting
-//! to the target of a stream.
+//! Local sockets of forwards: listeners and connections to stream targets.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -14,11 +13,14 @@ use tokio::time::timeout;
 
 use crate::streams::Socket;
 
-/// Time a stream gets to reach its target.
+/// Time limit for reaching the target of a stream.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Connects to the target of a stream that the other side opened, or says why not. A
-/// [`Target::Forward`] is for the client to resolve first.
+/// Connects to the target of a stream that the other side opened.
+///
+/// # Errors
+///
+/// Returns the reason when the target is unreachable or a [`Target::Forward`].
 pub async fn connect(target: &Target) -> Result<Box<dyn Socket>, String> {
     let connecting = async {
         match target {
@@ -41,9 +43,10 @@ pub async fn connect(target: &Target) -> Result<Box<dyn Socket>, String> {
         .unwrap_or_else(|_| Err("no answer".to_owned()))
 }
 
-/// Binds a TCP port on the addresses of `host`: the loopback ones without a host, and all of them
-/// for `*`, an empty host, or no host with `all` (`GatewayPorts`). With port 0 the system picks
-/// one, the same on all the addresses.
+/// Binds a TCP port on the addresses of `host`.
+///
+/// No host means loopback, or all addresses with `all` (`GatewayPorts`), and so do `*` and an
+/// empty host. Port 0 picks one port for all addresses.
 pub fn listen_tcp(host: Option<&str>, port: u16, all: bool) -> io::Result<Vec<TcpListener>> {
     let addresses: Vec<IpAddr> = match host {
         None if !all => vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
@@ -71,8 +74,7 @@ pub fn listen_tcp(host: Option<&str>, port: u16, all: bool) -> io::Result<Vec<Tc
     }
 }
 
-/// Binds one address. A listener on an IPv6 address takes no IPv4 connections, so that it does
-/// not collide with the one on the IPv4 address.
+/// Binds one address, IPv6 only for an IPv6 address so it does not collide with IPv4.
 fn bind_tcp(address: SocketAddr) -> io::Result<TcpListener> {
     let socket = Socket2::new(Domain::for_address(address), Type::STREAM, None)?;
     if address.is_ipv6() {
@@ -85,8 +87,7 @@ fn bind_tcp(address: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::from_std(socket.into())
 }
 
-/// Binds a socket file, and gives it the mode that `mask` leaves. With `unlink` a file in the way
-/// is removed first.
+/// Binds a socket file with the mode that `mask` leaves, removing an old file with `unlink`.
 pub fn listen_unix(path: &Path, unlink: bool, mask: u32) -> io::Result<UnixListener> {
     if unlink {
         match std::fs::remove_file(path) {

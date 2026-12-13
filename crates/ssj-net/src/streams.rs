@@ -1,10 +1,7 @@
-//! The local sockets of the streams of one side (see `ssj_proto::stream`): a task reads each socket
-//! and another writes it, and [`Hub`] passes their bytes to the state of the streams and back.
+//! Local sockets of the streams of one side, each with a reader and a writer task.
 //!
-//! The owner (the session on the server, the client) calls [`Hub::event`] in its loop and
-//! [`Hub::apply`] with what it returns, gives [`Hub::handle`] the frames of the other side, and
-//! sends what [`Hub::next_frame`] returns. A socket stops being read while its stream has no room,
-//! so a slow connection slows the program at the other end of the socket, and no queue grows.
+//! A socket is not read while its stream has no room, so a slow connection slows the program at
+//! the other end instead of growing a queue.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,22 +12,22 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
-/// Bytes read from a socket at once.
+/// Maximum bytes per socket read.
 const CHUNK: usize = 32 * 1024;
-/// Events of the sockets that may wait for the owner. A full queue holds the tasks back.
+/// Capacity of the socket event queue, which holds the tasks back when full.
 const EVENTS: usize = 64;
 
-/// A local socket of a stream: a TCP connection, or a Unix socket.
+/// Interface for the local socket of a stream.
 pub trait Socket: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Socket for T {}
 
-/// What the task of a socket reports.
+/// Event of a socket task.
 #[derive(Debug)]
 pub enum SocketEvent {
-    /// Bytes that the socket sent.
+    /// Bytes read from the socket.
     Read(Vec<u8>),
-    /// The socket is done sending.
+    /// The socket closed its sending half.
     ReadEnd,
     /// The socket took this many more bytes.
     Wrote(usize),
@@ -38,7 +35,7 @@ pub enum SocketEvent {
     Failed,
 }
 
-/// What a writer task gets.
+/// Command for a writer task.
 enum Write {
     Data(Vec<u8>),
     End,
@@ -47,19 +44,19 @@ enum Write {
 /// Container for the tasks of one socket.
 struct Task {
     to_socket: mpsc::UnboundedSender<Write>,
-    /// Set while the stream has no room, which stops the reader.
+    /// Flag that stops the reader while the stream has no room.
     paused: Arc<(AtomicBool, Notify)>,
-    /// Bytes that were read when the stream had no room for them.
+    /// Bytes read while the stream had no room.
     held: Vec<u8>,
-    /// The socket ended its sending, which the stream hears after `held`.
+    /// Whether the socket ended, which the stream learns after `held`.
     ended: bool,
     reader: JoinHandle<()>,
-    /// The writer, which is stopped with the task unless it was let go by [`Task::finish`].
+    /// Writer, aborted with the task unless [`Task::finish`] released it.
     writer: Option<JoinHandle<()>>,
 }
 
 impl Task {
-    /// Lets the writer shut the socket down after what it was given, and stops the reader.
+    /// Stops the reader, and lets the writer shut the socket down after the queued bytes.
     fn finish(mut self) {
         self.writer = None;
     }
@@ -74,12 +71,12 @@ impl Drop for Task {
     }
 }
 
-/// What [`Hub::handle`] found in a frame.
+/// Container for the results of [`Hub::handle`].
 #[derive(Debug, Default)]
 pub struct Handled {
     /// Streams that the other side opens, with their targets.
     pub opens: Vec<(StreamId, Target)>,
-    /// Streams of this side that the other side could not connect, with the reasons.
+    /// Streams of this side that the other side refused, with the reasons.
     pub refused: Vec<(StreamId, String)>,
 }
 
@@ -87,7 +84,7 @@ pub struct Handled {
 pub struct Hub {
     streams: Streams,
     tasks: HashMap<StreamId, Task>,
-    /// What arrived for a stream of the other side before its socket was connected.
+    /// Writes for streams of the other side whose socket is not connected yet.
     early: HashMap<StreamId, Vec<Write>>,
     events: mpsc::Sender<(StreamId, SocketEvent)>,
     events_rx: mpsc::Receiver<(StreamId, SocketEvent)>,
@@ -105,15 +102,15 @@ impl Hub {
         }
     }
 
-    /// Opens a stream to `target` for a socket that this side accepted. `None` when too many
-    /// streams run, and the socket is closed.
+    /// Opens a stream to `target` for an accepted socket, or returns `None` and drops the socket
+    /// when too many streams run.
     pub fn open(&mut self, target: Target, socket: impl Socket) -> Option<StreamId> {
         let id = self.streams.open(target)?;
         self.start(id, socket);
         Some(id)
     }
 
-    /// Answers a request of [`Hub::handle`] to open a stream with the socket to its target.
+    /// Answers an open from [`Hub::handle`] with the connected socket.
     pub fn connected(&mut self, id: StreamId, socket: impl Socket) {
         if !self.streams.is_open(id) {
             return;
@@ -127,15 +124,16 @@ impl Hub {
         }
     }
 
-    /// Answers a request of [`Hub::handle`] to open a stream with the reason it failed.
+    /// Answers an open from [`Hub::handle`] with the reason it failed.
     pub fn refuse(&mut self, id: StreamId, reason: &str) {
         self.early.remove(&id);
         self.streams.refuse(id, reason);
     }
 
-    /// Takes a frame of the other side. Returns the streams that the other side opens, for the
-    /// owner to connect and answer with [`Hub::connected`] or [`Hub::refuse`], and those of this
-    /// side that the other side refused.
+    /// Handles a frame of the other side.
+    ///
+    /// The owner connects the returned opens and answers with [`Hub::connected`] or
+    /// [`Hub::refuse`].
     pub fn handle(&mut self, frame: StreamFrame) -> Result<Handled, Violation> {
         let mut handled = Handled::default();
         for event in self.streams.handle(frame)? {
@@ -155,17 +153,17 @@ impl Hub {
         Ok(handled)
     }
 
-    /// Whether the stream of `id` still runs.
+    /// Whether stream `id` is open.
     pub fn is_open(&self, id: StreamId) -> bool {
         self.streams.is_open(id)
     }
 
-    /// Waits for the next event of a socket. It is safe to cancel.
+    /// Waits for the next socket event. Cancel safe.
     pub async fn event(&mut self) -> (StreamId, SocketEvent) {
         self.events_rx.recv().await.expect("the hub holds a sender")
     }
 
-    /// Acts on an event of [`Hub::event`].
+    /// Applies an event of [`Hub::event`].
     pub fn apply(&mut self, id: StreamId, event: SocketEvent) {
         let Some(task) = self.tasks.get_mut(&id) else {
             return;
@@ -187,16 +185,16 @@ impl Hub {
         }
     }
 
-    /// Whether [`Hub::next_frame`] has a frame.
+    /// Whether [`Hub::next_frame`] has a frame to send.
     pub fn has_frames(&self) -> bool {
         self.streams.has_frames()
     }
 
-    /// Returns the next frame for the other side, and drops the streams that are done.
+    /// Returns the next frame for the other side, and drops finished streams.
     pub fn next_frame(&mut self) -> Option<StreamFrame> {
         let frame = self.streams.next_frame();
         for id in self.streams.take_finished() {
-            // the socket took all the data, and its writer ends it on its own.
+            // the writer ends the socket after the last data.
             if let Some(task) = self.tasks.remove(&id) {
                 task.finish();
             }
@@ -205,12 +203,12 @@ impl Hub {
         frame
     }
 
-    /// Starts over on a new connection (see `Streams::reconnect`).
+    /// Prepares a new connection (see `Streams::reconnect`).
     pub fn reconnect(&mut self) {
         self.streams.reconnect();
     }
 
-    /// Returns how many streams run.
+    /// Returns the number of open streams.
     pub fn len(&self) -> usize {
         self.streams.len()
     }
@@ -244,12 +242,12 @@ impl Hub {
             Some(task) => {
                 let _ = task.to_socket.send(write);
             }
-            // the socket of a stream of the other side is still being connected.
+            // the socket is still connecting.
             None => self.early.entry(id).or_default().push(write),
         }
     }
 
-    /// Gives the stream what the socket read, and reads on while there is room.
+    /// Passes held bytes to the stream, and resumes the reader while there is room.
     fn resume(&mut self, id: StreamId) {
         let Some(task) = self.tasks.get_mut(&id) else {
             return;
@@ -292,8 +290,7 @@ async fn read(
             Err(_) => SocketEvent::Failed,
         };
         let last = !matches!(event, SocketEvent::Read(_));
-        // the owner decides whether there is room for more before the next read, and it may do so
-        // as soon as the event is sent.
+        // pause before sending, since the owner may resume as soon as it gets the event.
         is_paused.store(true, Ordering::Release);
         if events.send((id, event)).await.is_err() || last {
             return;
@@ -301,7 +298,7 @@ async fn read(
     }
 }
 
-/// Writes what the owner sends to a socket, and reports how much it took.
+/// Writes the commands of the owner to a socket, and reports the bytes written.
 async fn write(
     id: StreamId,
     mut socket: impl AsyncWrite + Unpin,

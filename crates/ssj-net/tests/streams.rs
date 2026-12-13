@@ -5,12 +5,12 @@ use ssj_proto::stream::{Side, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::task::JoinHandle;
 
-/// The bytes that the program sends, the same on every run.
+/// Returns deterministic test bytes.
 fn bytes(len: usize) -> Vec<u8> {
     (0..len).map(|n| (n * 7 + n / 251) as u8).collect()
 }
 
-/// Sends `data` into the socket, closes its sending half, and returns all that comes back.
+/// Sends `data`, closes the sending half, and returns everything that comes back.
 fn program(mut socket: DuplexStream, data: Vec<u8>) -> JoinHandle<Vec<u8>> {
     tokio::spawn(async move {
         let (mut reader, mut writer) = tokio::io::split(&mut socket);
@@ -26,7 +26,7 @@ fn program(mut socket: DuplexStream, data: Vec<u8>) -> JoinHandle<Vec<u8>> {
     })
 }
 
-/// Sends back what comes in, then closes, as a target that echoes.
+/// Echoes everything back, then closes.
 fn echo(socket: DuplexStream) {
     tokio::spawn(async move {
         let (mut reader, mut writer) = tokio::io::split(socket);
@@ -35,8 +35,8 @@ fn echo(socket: DuplexStream) {
     });
 }
 
-/// Moves the frames of one hub to the other, and connects what the other opens to an echo.
-/// Returns how many went.
+/// Moves frames from one hub to the other, connects new streams to an echo, and returns the
+/// count.
 fn carry(from: &mut Hub, to: &mut Hub) -> usize {
     let mut moved = 0;
     while let Some(frame) = from.next_frame() {
@@ -82,7 +82,7 @@ async fn sockets_on_both_sides_exchange_their_bytes_across_lost_connections() {
             () = tokio::time::sleep(Duration::from_millis(1)) => {}
         }
         moved += carry(&mut client, &mut server);
-        // the connection breaks after every 150 frames, four times: what is on the way is lost.
+        // the connection breaks every 150 frames, four times, losing frames in flight.
         if breaks < 4 && moved > 150 * (breaks + 1) {
             breaks += 1;
             while client.next_frame().is_some() || server.next_frame().is_some() {}
