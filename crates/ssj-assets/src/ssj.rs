@@ -276,7 +276,7 @@ function __ssj_wants_host
     not __ssj_value_pending; and test (count (__ssj_words)) -eq 0
 end
 complete -c ssj -n '__ssj_wants_host' -f -a '(__fish_print_hostnames)'
-# no files before the command, but for the values of options
-complete -c ssj -n 'test (count (__ssj_words)) -le 1; and not __ssj_value_pending' -f
+# no files for the destination, but for the values of options
+complete -c ssj -n 'test (count (__ssj_words)) -eq 0; and not __ssj_value_pending' -f
 complete -c ssj -n '__ssj_before_command' -l name -x -a '(ssjs --complete 2>/dev/null)'
 "#;
