@@ -61,8 +61,9 @@ fn keys(meta: &Meta) -> String {
 /// Returns the man page entries of the `SSJ_*` variables.
 fn variables() -> String {
     let mut out = String::new();
-    for (name, values, doc) in ssj_client::config::VARIABLES {
-        let doc = doc.replace('\\', "\\\\");
+    for variable in &ssj_client::config::VARIABLES {
+        let doc = variable.description.replace('\\', "\\\\");
+        let (name, values) = (variable.name, variable.values);
         out.push_str(&format!(".TP\n\\fB{name}\\fR ({values})\n{doc}\n"));
     }
     out

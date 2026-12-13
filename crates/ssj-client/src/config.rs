@@ -21,48 +21,68 @@ pub enum AutoInstall {
 /// A byte typed at the terminal, or `None` for none.
 type Key = Option<u8>;
 
-/// Variables with their values and descriptions, for the man page.
-pub const VARIABLES: [(&str, &str, &str); 8] = [
-    (
-        "SSJ_AUTO_INSTALL",
-        "ask, always, or never",
-        "what to do when the host has no server (default: ask)",
-    ),
-    (
-        "SSJ_DETACH_KEY",
-        "KEY",
-        "a key such as ctrl-] that detaches anywhere, or none (default: ctrl-\\)",
-    ),
-    (
-        "SSJ_SSH_COMMAND",
-        "COMMAND",
-        "replaces ssh, such as \"ssh -J jump\" (default: ssh)",
-    ),
-    (
-        "SSJ_TRANSPORT",
-        "auto, udp, or stdio",
-        "how to reach the server (default: auto)",
-    ),
-    (
-        "SSJ_RELAY",
-        "none, auto, or first",
-        "whether UDP goes to the first jump host, which passes it on over ssh (default: auto)",
-    ),
-    (
-        "SSJ_AUTO_ATTACH",
-        "yes or no",
-        "whether ssj host joins the only session without a client (default: no)",
-    ),
-    (
-        "SSJ_LOCAL_ECHO",
-        "off or auto",
-        "whether typed characters show before the server echoes them (default: off)",
-    ),
-    (
-        "SSJ_CONGESTION",
-        "auto, bbr, or cubic",
-        "how fast to send (default: the server decides)",
-    ),
+/// Description of an `SSJ_*` variable, with the parser that applies it.
+pub struct Variable {
+    pub name: &'static str,
+    /// Accepted values, for the man page.
+    pub values: &'static str,
+    pub description: &'static str,
+    set: fn(&mut Config, &str) -> Result<(), String>,
+}
+
+/// Variables that `ssj` reads, in the order of the man page.
+pub const VARIABLES: [Variable; 8] = [
+    Variable {
+        name: "SSJ_AUTO_INSTALL",
+        values: "ask, always, or never",
+        description: "what to do when the host has no server (default: ask)",
+        set: |config, text| choice(text).map(|v| config.auto_install = v),
+    },
+    Variable {
+        name: "SSJ_DETACH_KEY",
+        values: "KEY",
+        description: "a key such as ctrl-] that detaches anywhere, or none (default: ctrl-\\)",
+        set: |config, text| parse_detach_key(text).map(|v| config.detach_key = v),
+    },
+    Variable {
+        name: "SSJ_SSH_COMMAND",
+        values: "COMMAND",
+        description: "replaces ssh, such as \"ssh -J jump\" (default: ssh)",
+        set: |config, text| {
+            config.ssh_command = parse_ssh_command(text)?;
+            Ok(())
+        },
+    },
+    Variable {
+        name: "SSJ_TRANSPORT",
+        values: "auto, udp, or stdio",
+        description: "how to reach the server (default: auto)",
+        set: |config, text| choice(text).map(|v| config.transport = v),
+    },
+    Variable {
+        name: "SSJ_RELAY",
+        values: "none, auto, or first",
+        description: "whether UDP goes through the first jump host (default: auto)",
+        set: |config, text| choice(text).map(|v| config.relay = v),
+    },
+    Variable {
+        name: "SSJ_AUTO_ATTACH",
+        values: "yes or no",
+        description: "whether ssj host joins the only session without a client (default: no)",
+        set: |config, text| yes_no(text).map(|v| config.auto_attach = v),
+    },
+    Variable {
+        name: "SSJ_LOCAL_ECHO",
+        values: "off or auto",
+        description: "whether typed characters show before the server echoes them (default: off)",
+        set: |config, text| choice(text).map(|v| config.local_echo = v),
+    },
+    Variable {
+        name: "SSJ_CONGESTION",
+        values: "auto, bbr, or cubic",
+        description: "how fast to send (default: the server decides)",
+        set: |config, text| choice(text).map(|v| config.congestion = Some(v)),
+    },
 ];
 
 /// Settings of ssj, read at every start. Flags on the command line override them.
@@ -126,25 +146,12 @@ impl Config {
     /// Reads the settings from `var`, which returns the value of a variable.
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let mut config = Self::default();
-        for (name, _, _) in VARIABLES {
-            let Some(text) = var(name) else {
-                continue;
-            };
-            let text = text.trim();
-            let set = match name {
-                "SSJ_AUTO_INSTALL" => choice(text).map(|v| config.auto_install = v),
-                "SSJ_DETACH_KEY" => parse_detach_key(text).map(|v| config.detach_key = v),
-                "SSJ_SSH_COMMAND" => parse_ssh_command(text)
-                    .map(|v| config.ssh_command = v)
-                    .map_err(str::to_owned),
-                "SSJ_TRANSPORT" => choice(text).map(|v| config.transport = v),
-                "SSJ_RELAY" => choice(text).map(|v| config.relay = v),
-                "SSJ_AUTO_ATTACH" => yes_no(text).map(|v| config.auto_attach = v),
-                "SSJ_LOCAL_ECHO" => choice(text).map(|v| config.local_echo = v),
-                "SSJ_CONGESTION" => choice(text).map(|v| config.congestion = Some(v)),
-                _ => unreachable!("every variable is read"),
-            };
-            set.map_err(|message| format!("{name}={text:?}: {message}"))?;
+        for variable in &VARIABLES {
+            if let Some(text) = var(variable.name) {
+                let text = text.trim();
+                (variable.set)(&mut config, text)
+                    .map_err(|message| format!("{}={text:?}: {message}", variable.name))?;
+            }
         }
         Ok(config)
     }

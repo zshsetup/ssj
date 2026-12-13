@@ -82,8 +82,8 @@ fn program(exe: &Path, word: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(exe);
     // the settings of the developer do not reach the tests.
-    for (name, _, _) in ssj_client::config::VARIABLES {
-        command.env_remove(name);
+    for variable in &ssj_client::config::VARIABLES {
+        command.env_remove(variable.name);
     }
     if word != "ssj" {
         command.arg0("ssjs").arg(word);
