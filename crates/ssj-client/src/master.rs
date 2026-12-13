@@ -11,7 +11,7 @@ use std::io::IoSliceMut;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
@@ -185,6 +185,17 @@ struct Shared {
     hangups: Arc<Mutex<Vec<mpsc::UnboundedSender<()>>>>,
     /// The listeners of the forwards of the command line.
     listeners: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// The remote forwards that clients added and did not cancel.
+    remote_forwards: Arc<AtomicUsize>,
+}
+
+/// What a master does once `-O stop` has closed its socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idle {
+    /// It ends with its last client: its own session runs nothing and carries no forward.
+    Ends,
+    /// It runs on with its session.
+    Stays,
 }
 
 /// Answers the clients of the master until `-O stop`, `-O exit`, or the end of the session,
@@ -199,6 +210,7 @@ pub async fn serve(
     session: mpsc::Sender<Command>,
     sessions_of: Option<SessionsOf>,
     listeners: Vec<JoinHandle<()>>,
+    idle: Idle,
 ) {
     let shared = Shared {
         accepted,
@@ -211,8 +223,10 @@ pub async fn serve(
         terminated: Arc::new(AtomicBool::new(false)),
         hangups: Arc::default(),
         listeners: Arc::new(Mutex::new(listeners)),
+        remote_forwards: Arc::new(AtomicUsize::new(0)),
     };
     let mut clients = JoinSet::new();
+    let mut stopped = false;
     loop {
         tokio::select! {
             accepted = socket.listener.accept() => match accepted {
@@ -224,12 +238,25 @@ pub async fn serve(
             Some(_) = clients.join_next(), if !clients.is_empty() => {}
             () = shared.stop.notified() => {
                 vlog!(1, "master: no more clients (-O stop)");
+                stopped = true;
                 break;
             }
             () = session.closed() => break,
         }
     }
     drop(socket);
+    // with nothing else to carry, the master ends with its last client, as an `ssh -N` master
+    // ends once its socket and its clients are gone.
+    let carries = !shared.opened.lock().expect("not poisoned").is_empty()
+        || shared.remote_forwards.load(Ordering::Relaxed) > 0;
+    if stopped && idle == Idle::Ends && !carries {
+        while clients.join_next().await.is_some() {}
+        vlog!(
+            1,
+            "master: no clients and nothing to carry: ending the session"
+        );
+        let _ = shared.session.send(Command::Terminate).await;
+    }
     // the forwards of the master end with the session, and not with `-O stop`.
     session.closed().await;
     for (_, tasks) in shared.opened.lock().expect("not poisoned").drain(..) {
@@ -665,9 +692,13 @@ async fn open(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
         if shared.session.send(command).await.is_err() {
             return failure(id, "the session has ended");
         }
-        return answer
+        let answer = answer
             .await
             .unwrap_or_else(|_| failure(id, "the session has ended"));
+        if matches!(answer, Reply::Ok { .. } | Reply::RemotePort { .. }) {
+            shared.remote_forwards.fetch_add(1, Ordering::Relaxed);
+        }
+        return answer;
     }
     if shared
         .opened
@@ -708,9 +739,15 @@ async fn close(id: u32, forward: mux::Forward, shared: &Shared) -> Reply {
         if shared.session.send(command).await.is_err() {
             return failure(id, "the session has ended");
         }
-        return answer
+        let answer = answer
             .await
             .unwrap_or_else(|_| failure(id, "the session has ended"));
+        if matches!(answer, Reply::Ok { .. }) && shared.remote_forwards.load(Ordering::Relaxed) > 0
+        {
+            // only a forward that a client added is cancelled by one.
+            shared.remote_forwards.fetch_sub(1, Ordering::Relaxed);
+        }
+        return answer;
     }
     let found = {
         let mut opened = shared.opened.lock().expect("not poisoned");

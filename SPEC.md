@@ -1388,6 +1388,9 @@ master in `ssj-server` does not follow, as with `cfgmatch`.
 - `-O exit` closes the listeners of the forwards at once, before it answers, as `ssh` frees the
   ports before the session has ended, and hangs up the sessions of the clients. After another end
   of its own session the master waits for theirs, as an `ssh` master does.
+- After `-O stop` a master whose session runs nothing (`-N`) and carries no forward ends with its
+  last client (`master::Idle::Ends`), as an `ssh -N` master ends once its socket and its clients
+  are gone. Another one runs on with its session.
 
 ### Surviving a server process restart (optional, later)
 

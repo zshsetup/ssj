@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use ssj_client::master::{BindError, Command, bind, serve};
+use ssj_client::master::{BindError, Command, Idle, bind, serve};
 use ssj_client::mux::Reply;
 use ssj_proto::stream::{ListenAt, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -53,6 +53,7 @@ async fn the_real_ssh_asks_an_ssj_master_with_o() {
         session,
         None,
         Vec::new(),
+        Idle::Stays,
     ));
 
     let checked = ask(&path, &["-O", "check"]).await;
@@ -188,6 +189,7 @@ async fn a_session_through_the_master_is_refused_and_ssh_connects_on_its_own() {
         session,
         None,
         Vec::new(),
+        Idle::Stays,
     ));
     let output = tokio::process::Command::new("ssh")
         .args(["-F", "/dev/null", "-o", "ConnectTimeout=2", "-S"])
@@ -218,6 +220,7 @@ async fn a_forward_of_stdio_through_the_master_is_a_stream_of_its_session() {
         session,
         None,
         Vec::new(),
+        Idle::Stays,
     ));
     let mut ssh = tokio::process::Command::new("ssh")
         .args(["-F", "/dev/null", "-S"])
@@ -282,6 +285,7 @@ async fn the_channels_of_the_master_count_its_streams_and_clients() {
         session,
         None,
         none,
+        Idle::Stays,
     ));
     let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
     let mut packet = encode_request(&Request::Hello { version: 4 });
@@ -317,4 +321,33 @@ async fn the_channels_of_the_master_count_its_streams_and_clients() {
         "{said}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_master_with_nothing_to_carry_ends_after_stop_and_one_with_more_stays() {
+    for (idle, ends) in [(Idle::Ends, true), (Idle::Stays, false)] {
+        let dir = short_dir();
+        let path = dir.join("ctl");
+        let socket = bind(&path).unwrap();
+        let (accepted, _connections) = mpsc::channel(8);
+        let (session, mut commands) = mpsc::channel(8);
+        let serve = serve(
+            socket,
+            accepted,
+            Default::default(),
+            session,
+            None,
+            Vec::new(),
+            idle,
+        );
+        tokio::spawn(serve);
+        let stopped = ask(&path, &["-O", "stop"]).await;
+        assert!(stopped.status.success(), "{stopped:?}");
+        let command = timeout(Duration::from_millis(500), commands.recv()).await;
+        match (command, ends) {
+            (Ok(Some(Command::Terminate)), true) | (Err(_), false) => {}
+            (other, _) => panic!("{idle:?}: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1100,6 +1100,15 @@ pub(super) async fn connect_session(
             identity: Arc::new(identity.duplicate()),
             host,
         });
+        // a master of `-N` without forwards ends with its last client after `-O stop`.
+        let carries = !forwards.listeners.is_empty()
+            || !forwards.remote.forwards.is_empty()
+            || args.stdio_forward.is_some();
+        let idle = if args.no_command && !carries {
+            crate::master::Idle::Ends
+        } else {
+            crate::master::Idle::Stays
+        };
         let serve = crate::master::serve(
             socket,
             forwards.sender.clone(),
@@ -1107,6 +1116,7 @@ pub(super) async fn connect_session(
             session,
             sessions_of,
             std::mem::take(&mut forwards.listeners),
+            idle,
         );
         Some(tokio::spawn(serve))
     });
