@@ -200,9 +200,10 @@ fn bad_pin_line_is_refused_without_output() {
 fn single_port_range_is_used_and_a_busy_range_is_reported() {
     let runtime = runtime_dir();
     let client = Identity::generate();
-    let range = free_range();
+    let port = free_port();
+    let range = (port, port);
     let launched = launch(&runtime, &client, range, "cat");
-    assert_eq!(launched.connect.udp, Some(range.0));
+    assert_eq!(launched.connect.udp, Some(port));
 
     // the port is taken by the daemon now, so a second server finds nothing.
     let pin = format_pin(&client.fingerprint());
