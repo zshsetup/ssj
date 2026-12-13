@@ -48,7 +48,7 @@ fn start(script: &str, client_pin: ssj_net::Fingerprint) -> Server {
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
-        forwarding: true,
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
         siblings: None,
         slow_client: ssj_server::session::SlowClient::Wait,
         live_backlog: 1 << 20,

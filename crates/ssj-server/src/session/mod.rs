@@ -121,8 +121,8 @@ pub struct SessionConfig {
     /// a program that asks for the agent while the client starts, or reconnects, gets it when the
     /// client is back, and a closed socket after this time.
     pub agent_wait: Duration,
-    /// Whether the client may open streams to targets of the server (`forwarding` in the file).
-    pub forwarding: bool,
+    /// What the client may forward through the server, as sshd would allow it.
+    pub forwarding: crate::sshd_config::Forwarding,
     /// Starts a session beside this one for a client of a master, and returns its `SSJ CONNECT`
     /// line (see [`ClientFrame::Spawn`](ssj_proto::ClientFrame::Spawn)). `None` refuses them.
     pub siblings: Option<Siblings>,

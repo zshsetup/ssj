@@ -1283,8 +1283,8 @@ end the socket after the last byte, and a stream that failed stops both tasks.
   server cannot reach closes the connection after. Other commands and methods get the refusal of
   their version.
 - Each connection opens a stream to the target. The server connects with a timeout of 10 seconds
-  and refuses with the reason when it fails, or when its `forwarding` setting (in the file only,
-  default `true`) is off; the client then closes the connection.
+  and refuses with the reason when it fails, or when sshd would not allow it (see below); the
+  client then closes the connection.
 - Connections that come while the client reconnects wait, at most 64, and their streams open on
   the next connection. The forwards end with the client: open connections are cut when the session
   ends, and `ssj` does not wait for them as `ssh` does.
@@ -1321,10 +1321,17 @@ end the socket after the last byte, and a stream that failed stops both tasks.
   done in both directions and stdout took the rest, the client hangs up the session and exits
   with 0. A refused stream ends it with 255 and `stdio forwarding failed: REASON`, as with `ssh`.
   A bad target is `Bad stdio forwarding specification`, and a second `-W` an error.
-- The forwards are made by `ssj-server`, which runs as the user, and not by sshd, so the
-  `AllowTcpForwarding`, `PermitOpen`, and `PermitListen` of sshd do not limit them: the user could
-  make the same connections with any program on the host. `forwarding = false` in `server.toml`
-  turns them off, and the regress tests `cfgmatch` and `cfgmatchlisten`, which check them, fail.
+- The forwards are made by `ssj-server`, which runs as the user, and follow what sshd allows the
+  login (`sshd_config::Forwarding`): `DisableForwarding`, `AllowTcpForwarding` and
+  `AllowStreamLocalForwarding` (`local` for the streams that the client opens, `remote` for the
+  listeners), `PermitOpen` for the targets of the streams, and `PermitListen` for the listeners,
+  with `any`, `none`, and `HOST:PORT` (`*` for any host or port; a port that the server picks only
+  with `*`). The `Match` blocks count as for the subsystems; one that only sshd can check counts
+  with what it allows least, and `PermitOpen` or `PermitListen` in one allows nothing. A refusal
+  says `administratively prohibited`, as sshd does. A config that cannot be read allows what sshd
+  allows by default, which is all. `permitopen=` and `permitlisten=` of `authorized_keys` are not
+  read: the server does not know the key of the login. The user could make the same connections
+  with any program on the host, so this is the rule of the admin and not a wall.
 
 ### Shared connections (`-M` and `-O`)
 

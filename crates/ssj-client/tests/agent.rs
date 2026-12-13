@@ -104,7 +104,7 @@ async fn a_program_in_the_session_reaches_the_agent_of_the_client_but_only_for_s
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
-        forwarding: true,
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
         siblings: None,
         slow_client: SlowClient::Wait,
         live_backlog: 1 << 20,

@@ -532,7 +532,8 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         lost_after: LOST_AFTER,
         exit_grace: EXIT_GRACE,
         agent_wait: AGENT_WAIT,
-        forwarding: settings.forwarding,
+        // as sshd allows forwards to the login: `AllowTcpForwarding`, `PermitOpen`, and others.
+        forwarding: crate::sshd_config::forwarding(&sshd),
         // the client of the session is the master of its clients, and so the one to connect.
         siblings: Some(Siblings(Arc::new(move |prestart| {
             spawn_sibling(&prestart, &pin, &sshd_config)

@@ -465,9 +465,10 @@ network and a change of it, as the shell does: it waits, and no byte is lost or 
 - The connections through the forwards end with `ssj`: when the session ends, or the client
   detaches, they are cut. `ssh` waits for them instead. The listeners of `-R` stay with the
   session on the host.
-- `ssj-server` makes the connections on the host as you, and not sshd, so `AllowTcpForwarding`,
-  `PermitOpen`, and `PermitListen` of sshd do not apply. `forwarding = false` in the
-  `server.toml` of the host refuses every forward.
+- `ssj-server` makes the connections on the host as you, and follows what sshd allows you:
+  `DisableForwarding`, `AllowTcpForwarding`, `AllowStreamLocalForwarding`, `PermitOpen`, and
+  `PermitListen` of `sshd_config`, also in the `Match` blocks for your user, groups, and
+  addresses. `permitopen=` and `permitlisten=` of `authorized_keys` do not apply.
 - `-R PORT` without a target (SOCKS on the host) still runs the real `ssh`.
 
 ### Subsystems
@@ -605,10 +606,9 @@ congestion = "auto"                   # "auto", "bbr", or "cubic"
 live_backlog = 1048576                # bytes that may wait for a connected client (drop)
 away_after = 10                       # seconds a silent client may block the output (wait)
 sshd_config = "/etc/ssh/sshd_config"  # where AcceptEnv and the subsystems of -s are found
-forwarding = true                     # whether clients may forward connections through the host
 ```
 
-`sshd_config` and `forwarding` can only be set in the file, never on the command line, because the
+`sshd_config` can only be set in the file, never on the command line, because the
 command line of the server is built by the client.
 
 ### Editing the config files

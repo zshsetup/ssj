@@ -40,7 +40,7 @@ fn config(script: &str) -> SessionConfig {
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
-        forwarding: true,
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
         siblings: None,
         slow_client: ssj_server::session::SlowClient::Wait,
         live_backlog: 1 << 20,
@@ -1985,7 +1985,7 @@ async fn a_hangup_reaches_a_program_without_a_terminal() {
 #[tokio::test]
 async fn a_server_without_forwarding_refuses_streams_and_listeners() {
     let mut config = config("sleep 30");
-    config.forwarding = false;
+    config.forwarding = ssj_server::sshd_config::Forwarding::none();
     let harness = start(config);
     let mut client = harness.connect().await;
     client.start().await;
@@ -2002,7 +2002,7 @@ async fn a_server_without_forwarding_refuses_streams_and_listeners() {
     };
     client.send(ClientFrame::Listen { index: 0, at }).await;
     let seen = client.read_until(|s| s.forwards.len() >= 2).await;
-    let reason = "the server does not forward connections".to_owned();
+    let reason = "administratively prohibited".to_owned();
     let refused = ServerFrame::Stream(StreamFrame::Refused {
         id: 0,
         reason: reason.clone(),

@@ -72,7 +72,7 @@ async fn a_stream_that_is_slow_to_open_is_not_given_up_after_the_short_first_tim
         lost_after: Duration::from_secs(60),
         exit_grace: Duration::from_secs(60),
         agent_wait: Duration::from_secs(30),
-        forwarding: true,
+        forwarding: ssj_server::sshd_config::Forwarding::all(),
         siblings: None,
         slow_client: SlowClient::Wait,
         live_backlog: 1 << 20,

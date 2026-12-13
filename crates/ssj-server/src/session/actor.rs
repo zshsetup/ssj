@@ -899,9 +899,9 @@ impl<B: Backend> Actor<B> {
             Err(_) => return self.violation(ErrorCode::Violation),
         };
         for (id, target) in opens {
-            if !self.config.forwarding {
-                self.hub
-                    .refuse(id, "the server does not forward connections");
+            // what sshd would allow (`AllowTcpForwarding`, `PermitOpen`, and the others).
+            if let Err(reason) = self.config.forwarding.may_open(&target) {
+                self.hub.refuse(id, reason);
                 continue;
             }
             let connects = self.connects.clone();
@@ -935,8 +935,8 @@ impl<B: Backend> Actor<B> {
     /// client asks for, as sshd does with its default `GatewayPorts no`.
     fn listen(&mut self, index: u32, at: &ListenAt) -> ServerFrame {
         let failed = |reason: String| ServerFrame::ListenFailed { index, reason };
-        if !self.config.forwarding {
-            return failed("the server does not forward connections".to_owned());
+        if let Err(reason) = self.config.forwarding.may_listen(at) {
+            return failed(reason.to_owned());
         }
         if let Some(listener) = self.listeners.get(&index) {
             return ServerFrame::Listening {

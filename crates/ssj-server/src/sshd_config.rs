@@ -104,6 +104,21 @@ impl SshdConfig {
         config
     }
 
+    /// Returns the value of `keyword` as sshd takes it: the first in a block that applies, which
+    /// overrides the main config, else the first of the main config. `unknown` says whether a
+    /// block that only sshd can check counts.
+    fn value(&self, keyword: &str, unknown: bool) -> Option<&str> {
+        let counts =
+            |applies: Applies| applies == Applies::Yes || (unknown && applies == Applies::Unknown);
+        let first = |pick: &dyn Fn(Applies) -> bool| {
+            self.lines
+                .iter()
+                .find(|(k, _, applies)| k == keyword && pick(*applies))
+                .map(|(_, rest, _)| rest.as_str())
+        };
+        first(&counts).or_else(|| first(&|applies| applies == Applies::Always))
+    }
+
     /// The values of `keyword` in the blocks that only sshd can check.
     fn unknown_values<'a>(&'a self, keyword: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.lines
@@ -290,6 +305,196 @@ pub fn subsystem(name: &str, config: &SshdConfig) -> Option<String> {
             Some(format!("{server}{rest}"))
         }
         _ => Some(command),
+    }
+}
+
+/// Which direction of forwards sshd allows (`AllowTcpForwarding`, `AllowStreamLocalForwarding`):
+/// `local` are those that the client opens (`-L`, `-D`, `-W`), `remote` those that the server
+/// listens for (`-R`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    All,
+    Local,
+    Remote,
+    No,
+}
+
+impl Allow {
+    fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "yes" | "all" => Some(Self::All),
+            "local" => Some(Self::Local),
+            "remote" => Some(Self::Remote),
+            "no" => Some(Self::No),
+            _ => None,
+        }
+    }
+
+    fn local(self) -> bool {
+        matches!(self, Self::All | Self::Local)
+    }
+
+    fn remote(self) -> bool {
+        matches!(self, Self::All | Self::Remote)
+    }
+
+    /// What both allow.
+    fn and(self, other: Self) -> Self {
+        match (self.local() && other.local(), self.remote() && other.remote()) {
+            (true, true) => Self::All,
+            (true, false) => Self::Local,
+            (false, true) => Self::Remote,
+            (false, false) => Self::No,
+        }
+    }
+}
+
+/// What `PermitOpen` or `PermitListen` lets through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Permit {
+    Any,
+    /// Hosts and ports, where `None` is `*` (any). A host is left out in `PermitListen PORT`.
+    List(Vec<(Option<String>, Option<u16>)>),
+}
+
+impl Permit {
+    /// Reads `any`, `none`, or a list of `HOST:PORT` (also `[HOST]:PORT`) and, for `PermitListen`,
+    /// `PORT`. `None` for a list that sshd would refuse.
+    fn parse(value: &str) -> Option<Self> {
+        let mut entries = Vec::new();
+        for word in value.split_whitespace() {
+            match word.to_ascii_lowercase().as_str() {
+                "any" => return Some(Self::Any),
+                "none" => return Some(Self::List(Vec::new())),
+                _ => {}
+            }
+            let (host, port) = match word.rsplit_once(':') {
+                Some((host, port)) => {
+                    let host = host.trim_start_matches('[').trim_end_matches(']');
+                    (Some(host.to_owned()), port)
+                }
+                None => (None, word),
+            };
+            let port = match port {
+                "*" => None,
+                port => Some(port.parse().ok()?),
+            };
+            entries.push((host.filter(|h| h != "*"), port));
+        }
+        Some(Self::List(entries))
+    }
+
+    /// Whether `host` and `port` are let through. Port 0 (any port, chosen by the server) only by
+    /// an entry for any port, as in sshd.
+    fn lets(&self, host: &str, port: u16) -> bool {
+        let Self::List(entries) = self else {
+            return true;
+        };
+        entries.iter().any(|(h, p)| {
+            let host_ok = h.as_deref().is_none_or(|h| wildcard_case(h, host));
+            let port_ok = match p {
+                None => true,
+                Some(p) => port != 0 && *p == port,
+            };
+            host_ok && port_ok
+        })
+    }
+}
+
+/// Container for the rules of sshd for the forwards of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forwarding {
+    pub tcp: Allow,
+    pub unix: Allow,
+    pub open: Permit,
+    pub listen: Permit,
+}
+
+/// The reason that sshd gives for a forward that it does not allow.
+const PROHIBITED: &str = "administratively prohibited";
+
+impl Forwarding {
+    /// What sshd allows by default: all.
+    pub fn all() -> Self {
+        Self {
+            tcp: Allow::All,
+            unix: Allow::All,
+            open: Permit::Any,
+            listen: Permit::Any,
+        }
+    }
+
+    /// No forward at all.
+    pub fn none() -> Self {
+        Self {
+            tcp: Allow::No,
+            unix: Allow::No,
+            open: Permit::List(Vec::new()),
+            listen: Permit::List(Vec::new()),
+        }
+    }
+
+    /// Checks a stream that the client opens to `target`.
+    pub fn may_open(&self, target: &ssj_proto::stream::Target) -> Result<(), &'static str> {
+        use ssj_proto::stream::Target;
+        let allowed = match target {
+            Target::Tcp { host, port } => self.tcp.local() && self.open.lets(host, *port),
+            Target::Unix(_) => self.unix.local(),
+            // only the server opens these.
+            Target::Forward(_) => false,
+        };
+        allowed.then_some(()).ok_or(PROHIBITED)
+    }
+
+    /// Checks a listener for a remote forward at `at`, where no host means the loopback one.
+    pub fn may_listen(&self, at: &ssj_proto::stream::ListenAt) -> Result<(), &'static str> {
+        use ssj_proto::stream::ListenAt;
+        let allowed = match at {
+            ListenAt::Tcp { host, port } => {
+                let host = host.as_deref().unwrap_or("localhost");
+                self.tcp.remote() && self.listen.lets(host, *port)
+            }
+            ListenAt::Unix(_) => self.unix.remote(),
+        };
+        allowed.then_some(()).ok_or(PROHIBITED)
+    }
+}
+
+/// Returns what sshd allows of the forwards for the login, from `DisableForwarding`,
+/// `AllowTcpForwarding`, `AllowStreamLocalForwarding`, `PermitOpen`, and `PermitListen`. A block
+/// that only sshd can check counts with what it allows least; a config that cannot be read allows
+/// what sshd allows by default.
+pub fn forwarding(config: &SshdConfig) -> Forwarding {
+    if config.unreadable {
+        return Forwarding::all();
+    }
+    let off = |keyword: &str| {
+        config.value(keyword, false).is_some_and(|v| v.eq_ignore_ascii_case("yes"))
+            || config.unknown_values(keyword).any(|v| v.eq_ignore_ascii_case("yes"))
+    };
+    if off("disableforwarding") {
+        return Forwarding::none();
+    }
+    let allow = |keyword: &str| {
+        let known = config.value(keyword, false).and_then(Allow::parse).unwrap_or(Allow::All);
+        config
+            .unknown_values(keyword)
+            .filter_map(Allow::parse)
+            .fold(known, Allow::and)
+    };
+    let permit = |keyword: &str| {
+        if config.unknown_values(keyword).next().is_some() {
+            return Permit::List(Vec::new());
+        }
+        let value = config.value(keyword, false);
+        // a list that sshd would refuse lets nothing through here.
+        value.map_or(Permit::Any, |v| Permit::parse(v).unwrap_or(Permit::List(Vec::new())))
+    };
+    Forwarding {
+        tcp: allow("allowtcpforwarding"),
+        unix: allow("allowstreamlocalforwarding"),
+        open: permit("permitopen"),
+        listen: permit("permitlisten"),
     }
 }
 

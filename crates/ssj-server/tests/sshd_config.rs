@@ -145,3 +145,53 @@ fn a_match_block_overrides_the_subsystem_when_it_applies() {
     assert_eq!(find("other", &config).as_deref(), Some("/bin/true"));
     assert_eq!(find("third", &config), None);
 }
+
+#[test]
+fn the_forwards_follow_allow_tcp_forwarding_permit_open_and_permit_listen() {
+    use ssj_proto::stream::{ListenAt, Target};
+    use ssj_server::sshd_config::forwarding;
+    let tcp = |host: &str, port| Target::Tcp {
+        host: host.to_owned(),
+        port,
+    };
+    let at = |host: Option<&str>, port| ListenAt::Tcp {
+        host: host.map(str::to_owned),
+        port,
+    };
+    let rules = |text: &str| {
+        let dir = runtime_dir();
+        forwarding(&read(&write(&dir, "sshd_config", text)))
+    };
+
+    // without a line, sshd allows all.
+    let all = rules("Port 22\n");
+    assert!(all.may_open(&tcp("db", 5432)).is_ok() && all.may_listen(&at(None, 0)).is_ok());
+
+    let local = rules("AllowTcpForwarding local\n");
+    assert!(local.may_open(&tcp("db", 5432)).is_ok());
+    assert_eq!(local.may_listen(&at(None, 8080)), Err("administratively prohibited"));
+    assert!(rules("DisableForwarding yes\n").may_open(&Target::Unix("/s".to_owned())).is_err());
+
+    let permit = rules("PermitOpen db:5432 [::1]:22 *:80\nPermitListen 8080 localhost:9000\n");
+    assert!(permit.may_open(&tcp("db", 5432)).is_ok());
+    assert!(permit.may_open(&tcp("::1", 22)).is_ok());
+    assert!(permit.may_open(&tcp("anyhost", 80)).is_ok());
+    assert!(permit.may_open(&tcp("db", 5433)).is_err());
+    assert!(permit.may_listen(&at(None, 8080)).is_ok());
+    assert!(permit.may_listen(&at(Some("localhost"), 9000)).is_ok());
+    assert!(permit.may_listen(&at(Some("127.0.0.1"), 9000)).is_err());
+    // a port that the server picks only with `*`.
+    assert!(permit.may_listen(&at(None, 0)).is_err());
+    assert!(rules("PermitListen *\n").may_listen(&at(None, 0)).is_ok());
+    assert!(rules("PermitOpen none\n").may_open(&tcp("db", 1)).is_err());
+
+    // a block that applies overrides the main config, and one that only sshd can check counts
+    // with what it allows least.
+    let matched = rules("PermitOpen db:1\nMatch User me\n    PermitOpen db:2\n");
+    assert!(matched.may_open(&tcp("db", 2)).is_ok() && matched.may_open(&tcp("db", 1)).is_err());
+    let other = rules("PermitOpen db:1\nMatch User you\n    PermitOpen db:2\n");
+    assert!(other.may_open(&tcp("db", 1)).is_ok() && other.may_open(&tcp("db", 2)).is_err());
+    let unsure = rules("Match Host gateway\n    AllowTcpForwarding remote\n    PermitOpen db:2\n");
+    assert!(unsure.may_open(&tcp("db", 2)).is_err());
+    assert!(unsure.may_listen(&at(None, 8080)).is_ok());
+}

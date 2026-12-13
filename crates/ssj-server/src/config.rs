@@ -54,10 +54,6 @@ pub struct Config {
     /// Default: "/etc/ssh/sshd_config". Only the file sets it.
     #[config(deserialize_with = absolute_path)]
     pub sshd_config: Option<PathBuf>,
-    /// Whether the client may forward connections through the server (-L, -D, and -R), as
-    /// AllowTcpForwarding of sshd. Only the file sets it.
-    #[config(default = true)]
-    pub forwarding: bool,
 }
 
 parsed!(port_range, String => RangeInclusive<u16>, |s| parse_port_range(&s));
