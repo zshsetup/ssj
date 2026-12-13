@@ -797,10 +797,10 @@ fn the_man_pages_and_the_completions_are_built() {
     let page = std::fs::read_to_string(generated("ssj.1")).unwrap();
     for word in [
         "transport",
-        "client.toml",
+        "SSJ_TRANSPORT",
         "server.toml",
         "port_range",
-        "auto_attach",
+        "SSJ_AUTO_ATTACH",
         "congestion",
         // the options of ssh that ssj refuses, from the list of the parser
         "X11 forwarding",

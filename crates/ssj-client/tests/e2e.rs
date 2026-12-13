@@ -82,6 +82,10 @@ fn no_config() -> &'static Path {
 fn program(exe: &Path, word: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(exe);
+    // the settings of the one who runs the tests do not reach them.
+    for (name, _, _) in ssj_client::config::VARIABLES {
+        command.env_remove(name);
+    }
     if word != "ssj" {
         command.arg0("ssjs").arg(word);
     }
@@ -1105,8 +1109,21 @@ impl Host {
 
     /// Like [`Host::ssj`] with another build of the client.
     fn ssj_with(&self, exe: &Path, ssh: &Path, words: &[&str], input: &str) -> Output {
+        self.ssj_in(exe, &[], ssh, words, input)
+    }
+
+    /// Like [`Host::ssj_with`] with these variables in the environment.
+    fn ssj_in(
+        &self,
+        exe: &Path,
+        vars: &[(&str, &str)],
+        ssh: &Path,
+        words: &[&str],
+        input: &str,
+    ) -> Output {
         let (word, rest) = words.split_first().expect("a command word");
         let mut child = program(exe, word)
+            .envs(vars.iter().copied())
             .env("XDG_DATA_HOME", &self.data)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_RUNTIME_DIR", &self.runtime)
@@ -1359,22 +1376,17 @@ fn a_missing_server_is_a_reason_to_install_for_auto_attach_and_name_but_not_for_
 }
 
 #[test]
-fn the_config_file_and_the_flags_decide_in_this_order() {
+fn the_variables_and_the_flags_decide_in_this_order() {
     let host = host();
     let ssh = fake_ssh(FAKE_SSH);
     let dir = server_binary();
-    std::fs::create_dir_all(host.config.join("ssj")).unwrap();
-    let config = host.config.join("ssj/client.toml");
-    let write = |text: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&config, text).unwrap();
-        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
-    };
+    let exe = Path::new(env!("CARGO_BIN_EXE_ssj"));
+    let never = [("SSJ_AUTO_INSTALL", "never")];
+    let always = [("SSJ_AUTO_INSTALL", "always")];
 
-    // "never" in the config stops an installation that would otherwise happen.
-    write("auto_install = \"never\"\n");
+    // "never" stops an installation that would otherwise happen.
     let session = host.session_words(&["--server-binary", dir.to_str().unwrap()]);
-    let output = host.ssj(&ssh, &words(&session), "go\n");
+    let output = host.ssj_in(exe, &never, &ssh, &words(&session), "go\n");
     assert_eq!(output.status.code(), Some(1));
     assert!(
         text(&output.stderr).contains("ssjs install"),
@@ -1383,39 +1395,32 @@ fn the_config_file_and_the_flags_decide_in_this_order() {
     );
     assert!(!host.installed().exists());
 
-    // the flag wins over the config.
+    // the flag wins over the variable.
     let session = host.session_words(&["--install", "--server-binary", dir.to_str().unwrap()]);
-    assert_eq!(
-        host.ssj(&ssh, &words(&session), "go\n").status.code(),
-        Some(3)
-    );
+    let output = host.ssj_in(exe, &never, &ssh, &words(&session), "go\n");
+    assert_eq!(output.status.code(), Some(3));
     assert!(host.installed().exists());
     std::fs::remove_file(host.installed()).unwrap();
 
-    // "always" in the config installs without a flag.
-    write("auto_install = \"always\"\n");
+    // "always" installs without a flag.
     let session = host.session_words(&["--server-binary", dir.to_str().unwrap()]);
-    assert_eq!(
-        host.ssj(&ssh, &words(&session), "go\n").status.code(),
-        Some(3)
-    );
+    let output = host.ssj_in(exe, &always, &ssh, &words(&session), "go\n");
+    assert_eq!(output.status.code(), Some(3));
     assert!(host.installed().exists());
     std::fs::remove_file(host.installed()).unwrap();
 
     // and --no-install wins over "always".
     let session = host.session_words(&["--no-install", "--server-binary", dir.to_str().unwrap()]);
-    assert_eq!(
-        host.ssj(&ssh, &words(&session), "go\n").status.code(),
-        Some(1)
-    );
+    let output = host.ssj_in(exe, &always, &ssh, &words(&session), "go\n");
+    assert_eq!(output.status.code(), Some(1));
     assert!(!host.installed().exists());
 
-    // a broken config is an error, not a silent default.
-    write("auto_instal = \"always\"\n");
-    let output = host.ssj(&ssh, &["list", "user@localhost"], "");
+    // a bad value is an error, not a silent default.
+    let bad = [("SSJ_AUTO_INSTALL", "allways")];
+    let output = host.ssj_in(exe, &bad, &ssh, &["list", "user@localhost"], "");
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        text(&output.stderr).contains("unknown field"),
+        text(&output.stderr).contains("SSJ_AUTO_INSTALL"),
         "{}",
         text(&output.stderr)
     );
@@ -2189,66 +2194,28 @@ fn ssj_edit(config: &Path, editor: &Path, words: &[&str], input: &str) -> Output
 }
 
 #[test]
-fn edit_without_a_host_changes_client_toml_and_saves_it_privately() {
-    use std::os::unix::fs::PermissionsExt;
-    let config = short_dir();
-    let editor = editor_script(r#"echo 'relay = "none"' >> "$1""#);
-    let output = ssj_edit(&config, &editor, &["edit"], "");
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        text(&output.stdout).contains("saved"),
-        "{}",
-        text(&output.stdout)
-    );
-    let file = config.join("ssj/client.toml");
-    let saved = std::fs::read_to_string(&file).unwrap();
-    // the template of a new file is kept, and the edit is at the end.
-    assert!(saved.contains("#auto_install"), "{saved}");
-    assert!(saved.ends_with("relay = \"none\"\n"), "{saved}");
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert!(
-        ssj_client::config::Config::from_text(&saved).unwrap().relay
-            == ssj_client::cli::Relay::None
-    );
-
-    // a second edit starts from the file.
-    let again =
-        editor_script(r#"grep -q 'relay = "none"' "$1" && echo 'local_echo = "auto"' >> "$1""#);
-    let output = ssj_edit(&config, &again, &["edit"], "");
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        std::fs::read_to_string(&file)
-            .unwrap()
-            .contains("local_echo")
-    );
-}
-
-#[test]
 fn an_edit_that_changes_nothing_is_not_saved() {
     let config = short_dir();
     let editor = editor_script("true");
-    let output = ssj_edit(&config, &editor, &["edit"], "");
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains("no changes"));
-    assert!(!config.join("ssj/client.toml").exists());
+    assert!(!config.join("ssj/server.toml").exists());
 }
 
 #[test]
 fn an_invalid_file_is_refused_before_it_is_saved_and_can_be_discarded() {
     let config = short_dir();
-    let editor = editor_script(r#"echo 'compres = "auto"' >> "$1""#);
-    let output = ssj_edit(&config, &editor, &["edit"], "n\n");
+    let editor = editor_script(r#"echo 'away_afte = 5' >> "$1""#);
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "n\n");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
-        text(&output.stderr).contains("not valid") && text(&output.stderr).contains("compres"),
+        text(&output.stderr).contains("not valid") && text(&output.stderr).contains("away_afte"),
         "{}",
         text(&output.stderr)
     );
     assert!(text(&output.stdout).contains("no changes"));
-    assert!(!config.join("ssj/client.toml").exists());
+    assert!(!config.join("ssj/server.toml").exists());
 }
 
 #[test]
@@ -2257,14 +2224,17 @@ fn an_invalid_file_can_be_edited_again_and_then_saved() {
     let marker = config.join("second-run");
     // the first run writes a typo, the second one fixes it.
     let editor = editor_script(&format!(
-        r#"if [ -e '{m}' ]; then sed 's/rela /relay /' "$1" > "$1.new" && mv "$1.new" "$1"; else touch '{m}'; echo 'rela = "none"' >> "$1"; fi"#,
+        concat!(
+            r#"if [ -e '{m}' ]; then sed 's/away_afte /away_after /' "$1" > "$1.new" "#,
+            r#"&& mv "$1.new" "$1"; else touch '{m}'; echo 'away_afte = 5' >> "$1"; fi"#
+        ),
         m = marker.display()
     ));
-    let output = ssj_edit(&config, &editor, &["edit"], "y\n");
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "y\n");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("not valid"));
-    let saved = std::fs::read_to_string(config.join("ssj/client.toml")).unwrap();
-    assert!(saved.contains("relay = \"none\""), "{saved}");
+    let saved = std::fs::read_to_string(config.join("ssj/server.toml")).unwrap();
+    assert!(saved.contains("away_after = 5"), "{saved}");
 }
 
 #[test]
@@ -2289,15 +2259,14 @@ fn edit_with_a_host_changes_server_toml_there_after_the_server_has_checked_it() 
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    // no client.toml was made, and no temporary file stays behind.
-    assert!(!config.join("ssj/client.toml").exists());
+    // no temporary file stays behind.
     let names: Vec<String> = std::fs::read_dir(config.join("ssj"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["server.toml"]);
 
-    // a key that only the client knows is refused by the server, and the file stays as it was.
+    // a key that the server does not know is refused, and the file stays as it was.
     let bad = editor_script(r#"echo 'transport = "tcp"' >> "$1""#);
     let output = ssj_edit(&config, &bad, &["edit", "user@localhost"], "n\n");
     assert!(
@@ -2309,12 +2278,13 @@ fn edit_with_a_host_changes_server_toml_there_after_the_server_has_checked_it() 
 }
 
 #[test]
-fn edit_is_the_editor_command_only_alone_or_before_a_host() {
-    // `ssj edit a b` has one word too many.
+fn edit_takes_one_host() {
     let config = short_dir();
     let editor = editor_script("true");
-    let output = ssj_edit(&config, &editor, &["edit", "a", "b"], "");
-    assert!(!output.status.success());
+    for words in [&["edit"][..], &["edit", "a", "b"]] {
+        let output = ssj_edit(&config, &editor, words, "");
+        assert!(!output.status.success(), "{words:?}");
+    }
 }
 
 /// The lines of a template with the comment sign taken off the settings.
@@ -2328,16 +2298,10 @@ fn uncommented(template: &str) -> String {
 }
 
 #[test]
-fn the_templates_of_the_two_files_hold_valid_settings_only() {
-    use ssj_client::config::Config;
-    let client_template = Config::template();
+fn the_template_holds_valid_settings_only() {
     let server_template = ssj_server::config::Config::template();
-    // as they are, both are empty files.
-    assert!(Config::from_text(&client_template).is_ok());
-    // with every setting switched on, the client and the server accept every line.
-    let client = uncommented(&client_template);
-    assert!(client.lines().count() >= 4, "{client}");
-    Config::from_text(&client).unwrap();
+    // as it is, it is an empty file, and with every setting switched on, the server accepts every
+    // line.
     let server = uncommented(&server_template);
     assert!(server.lines().count() >= 6, "{server}");
     for text in [server_template.as_str(), server.as_str()] {
@@ -2368,53 +2332,39 @@ fn a_file_that_changed_while_it_was_edited_is_not_overwritten_and_the_text_is_ke
     let config = short_dir();
     let dir = config.join("ssj");
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, words, other_edit) in [
-        ("client.toml", vec!["edit"], r#"relay = "none""#),
-        (
-            "server.toml",
-            vec!["edit", "user@localhost"],
-            "away_after = 5",
-        ),
-    ] {
-        let file = dir.join(name);
-        std::fs::write(&file, "").unwrap();
-        // the file exists and is empty; another editor saves while this one is open.
-        let editor = editor_script(&format!(
-            "echo '{other_edit}' >> '{}'\nsleep 0.2\necho '# my change' >> \"$1\"",
-            file.display()
-        ));
-        let output = ssj_edit(&config, &editor, &words, "");
-        let message = text(&output.stderr);
-        assert!(!output.status.success(), "{name}: {message}");
-        assert!(
-            message.contains("changed while you were editing"),
-            "{name}: {message}"
-        );
-        // the file keeps what the other editor wrote.
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            format!("{other_edit}\n"),
-            "{name}"
-        );
-        // and the text of this editor is in the file whose name is shown.
-        let kept = message
-            .split_whitespace()
-            .find(|word| word.contains("ssj-edit-kept-"))
-            .unwrap_or_else(|| panic!("{name}: no copy named in {message}"))
-            .trim_end_matches(';')
-            .trim_end_matches('.');
-        let copy = std::fs::read_to_string(kept).unwrap();
-        assert!(copy.contains("# my change"), "{name}: {copy}");
-        let _ = std::fs::remove_file(kept);
-        // no lock or temporary file stays behind.
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n != "client.toml" && n != "server.toml" && n != ".client.toml.lock")
-            .collect();
-        assert!(names.is_empty(), "{name}: {names:?}");
-        std::fs::remove_file(&file).unwrap();
-    }
+    let file = dir.join("server.toml");
+    std::fs::write(&file, "").unwrap();
+    // the file exists and is empty; another editor saves while this one is open.
+    let editor = editor_script(&format!(
+        "echo 'away_after = 5' >> '{}'\nsleep 0.2\necho '# my change' >> \"$1\"",
+        file.display()
+    ));
+    let output = ssj_edit(&config, &editor, &["edit", "user@localhost"], "");
+    let message = text(&output.stderr);
+    assert!(!output.status.success(), "{message}");
+    assert!(
+        message.contains("changed while you were editing"),
+        "{message}"
+    );
+    // the file keeps what the other editor wrote.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "away_after = 5\n");
+    // and the text of this editor is in the file whose name is shown.
+    let kept = message
+        .split_whitespace()
+        .find(|word| word.contains("ssj-edit-kept-"))
+        .unwrap_or_else(|| panic!("no copy named in {message}"))
+        .trim_end_matches(';')
+        .trim_end_matches('.');
+    let copy = std::fs::read_to_string(kept).unwrap();
+    assert!(copy.contains("# my change"), "{copy}");
+    let _ = std::fs::remove_file(kept);
+    // no lock or temporary file stays behind.
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "server.toml")
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
 }
 
 #[test]

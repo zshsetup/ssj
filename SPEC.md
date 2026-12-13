@@ -249,7 +249,7 @@ client uses this channel instead of a second login. If the client closes the cha
 ends. A server that ends at once (`--no-hold`, or an older one) makes the client log in again, so
 the wire protocol is unchanged. Later streams, spares and mirrors open their own logins.
 
-The choice is `--transport auto|udp|stdio` or `transport` in `client.toml`. `auto`
+The choice is `--transport auto|udp|stdio` or `SSJ_TRANSPORT`. `auto`
 races UDP against the first stream (the `ssh` channel): QUIC starts first, the stream starts 300
 milliseconds later if QUIC has not opened, and the first connection that opens carries the
 session. Before the first connection QUIC is given 1.5 seconds and the stream, which needs a whole
@@ -335,11 +335,11 @@ and can drop packets, not read or change them. Hosts after the first jump host s
 
 The leg uses the configuration of `ssh` on the jump host, and an agent only if `ForwardAgent` is
 set for the jump host or the destination: the jump host is trusted with the login to the
-destination as it is with `ProxyJump`, but never with the session. `relay = "first"` asks to
-install the server on the jump host when it is missing (`auto_install`), and says if the relay is
-not used; `auto` skips without a word (`-v` says why). The checks of the host key of the destination
-are those of the jump host: with `BatchMode` an unknown key fails (log in once from the jump host),
-and the failure is shown.
+destination as it is with `ProxyJump`, but never with the session. `SSJ_RELAY=first` asks to
+install the server on the jump host when it is missing (`SSJ_AUTO_INSTALL`), and says if the
+relay is not used; `auto` skips without a word (`-v` says why). The checks of the host key of the
+destination are those of the jump host: with `BatchMode` an unknown key fails (log in once from
+the jump host), and the failure is shown.
 
 A stream has no keepalive of QUIC: if the path dies without a sign (a firewall, a hung `ssh`),
 the connection stays open. The client pings every second, shows "no response" after 2 seconds,
@@ -438,9 +438,9 @@ has no side effects. So for such a host the session runs on the `ssh` of the log
     every one of them runs the command again. For tests, such as those of OpenSSH, which reach
     `sshd -i` through a `ProxyCommand`.
   - Any other value is an error.
-- An installation (`auto_install`) runs a few more `ssh` before the session, each with the command,
-  as `ssjs install` does. `ssjs list`, `kill`, `detach`, `install` and `edit` run one `ssh` each, as
-  `ssh` itself would, and are not affected.
+- An installation (`SSJ_AUTO_INSTALL`) runs a few more `ssh` before the session, each with the
+  command, as `ssjs install` does. `ssjs list`, `kill`, `detach`, `install` and `edit` run one
+  `ssh` each, as `ssh` itself would, and are not affected.
 
 ### Destination, address, and names
 
@@ -462,7 +462,7 @@ A session may have a name (`ssj --name work user@host`): 1 to 32 characters of l
 unique per user and host. The command joins the session of that name if it runs and starts one
 otherwise; the client always begins with an attach, and a session without a shell answers
 `NotStarted`, on which the client sends a start. `ssjs attach`, `ssjs kill`, and `ssjs detach` take an id or a name.
-`auto_attach = true` in `client.toml` (or `--auto-attach`) makes a plain `ssj user@host` join the
+`SSJ_AUTO_ATTACH=yes` (or `--auto-attach`) makes a plain `ssj user@host` join the
 only session that has no client connected, and start a new one when there is none or more than one
 (a session with a client is never taken away). On a terminal, several sessions without a client are not a reason to start another: the client shows a menu (see "Choosing a session"). The names and the state travel in the line `SSJ SESSION <id> <state> <age> <protocol> <name|->` of the control socket, which is not part of the
 protocol between client and server.
@@ -609,9 +609,9 @@ redraw.
   that the functions of `clap` run for real). The options that each command reads are written out
   again there, from the code of the commands, and not taken from the table that `ssj-assets` reads.
 - The crate `ssj-assets` makes the man pages (`ssj.1`, with sections on running a command, the
-  terminal, the names, the options of `ssh` that it does not take, and a FILES section for
-  `client.toml` and `server.toml`; and `ssjs.1`) and the completions for Bash, Zsh, and Fish of
-  both from the parser of the client; the release workflow writes them with
+  terminal, the names, the options of `ssh` that it does not take, an ENVIRONMENT section for the
+  `SSJ_*` variables, and a FILES section for `server.toml`; and `ssjs.1`) and the completions for
+  Bash, Zsh, and Fish of both from the parser of the client; the release workflow writes them with
   `cargo run -p ssj-assets -- DIR`, and its tests run the completions in the shells. The options
   for internal use (`--complete`, `--batch`) are left out.
 - `ssjs list` prints one line for each session (id, state, age, protocol, name). On a terminal a
@@ -658,7 +658,7 @@ missing is skipped and the reason is printed. `--only a,b` picks clients. To add
 to `CLIENTS`: its name, a function that builds the command line, the executables it needs on this
 machine and on the host, and whether it delivers every byte (`mosh` shows the latest screen and
 skips what went by, so its bulk rate says nothing about the transport). Every `ssj` row runs with
-`--no-auto-attach`, so a setting in `client.toml` cannot join a session that an earlier run left, and
+`--no-auto-attach`, so `SSJ_AUTO_ATTACH` cannot join a session that an earlier run left, and
 with `slow_client = "wait"`, so every byte arrives.
 
 **Against a real host.** `bench.py --host user@host --ssj PATH --server PATH-ON-THE-HOST`. A server
@@ -1002,7 +1002,7 @@ Two ways to get it there:
 1. Explicit: `ssjs install user@host` uploads the matching binary.
 1. On first use: when `ssj user@host` finds no server file for its protocol, the wrapper of the
    remote command reports `SSJ MISSING` with exit code 66, which the client tells apart from every
-   other failure. What happens next follows the policy `auto_install`:
+   other failure. What happens next follows the policy `SSJ_AUTO_INSTALL`:
    - `ask` (default): on a terminal, the client asks `Install it now? [Y/n]`: Enter or `y`
      installs, and any other key, or a missing terminal, does not. Without a terminal there is nobody to ask, so nothing is installed and the message
      names `ssjs install` and `--install`.
@@ -1140,7 +1140,7 @@ Leaving (the shell keeps running):
   client that never returns, so `ssjs list` and `ssjs kill` clean up after a client that did.
 - The detach key detaches on purpose: the client sends `Detach`, prints `[detached from session; it keeps running: ssjs attach <DESTINATION>]`, and exits with code 0.
   The key works anywhere, also in the middle of a line or of a full-screen program
-  (`--detach-key KEY` or `detach_key` in `client.toml`). It is a control byte, `ctrl-A` to
+  (`--detach-key KEY` or `SSJ_DETACH_KEY`). It is a control byte, `ctrl-A` to
   `ctrl-Z` or `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_` (also written `^]`), or `none`, which turns it
   off. The default is `ctrl-\`. The byte is not sent to the program. Tab and Enter (`ctrl-I`, `ctrl-J`,
   `ctrl-M`) are refused, and `ctrl-[` (Escape) is not accepted, since every line and key sequence
@@ -1554,9 +1554,8 @@ The session starts the command and not an interactive shell, and ends with its e
   options, so `ssj host -- --name x` runs `--name x` on the host.
 - The commands of `ssjs` take their options before or after the destination
   (`ssjs list host --json`), and only those that they read: any other, such as `--detach-key` for
-  `list`, is an error of `clap`. A setting for every connection belongs in `client.toml`.
-- `ssjs list` without a destination is an error that names it; `ssjs edit` alone is the editor of
-  `client.toml`.
+  `list`, is an error of `clap`. A setting for every connection belongs in an `SSJ_*` variable.
+- `ssjs list` and `ssjs edit` without a destination are errors that name it.
 - `--name` and `--auto-attach` are refused with a command, and the command is ignored by an
   `attach`, since the shell of a session that runs already is not started again.
 
@@ -1636,38 +1635,48 @@ and the workspace has no `unsafe` code. So it starts itself again at once (`back
   and the message of `ssh`. `ForkAfterAuthentication yes` without `-f` on the line runs the real
   `ssh`, since the config is read after the threads have started.
 
-### Editing the config files (`ssjs edit`)
+### The settings of the client (`SSJ_*`)
 
-`ssjs edit` edits `client.toml`, and `ssjs edit [user@]host` edits `server.toml` on the host.
+`ssj` has no config file. What the ssh config can say, it takes from `ssh -G` (`ForwardAgent`,
+`SendEnv`, `Compression`, `ControlPath`, and the others), and the rest are environment variables,
+as `SSH_AUTH_SOCK` is for `ssh`: `SSJ_AUTO_INSTALL`, `SSJ_DETACH_KEY`, `SSJ_SSH_COMMAND`,
+`SSJ_TRANSPORT`, `SSJ_RELAY`, `SSJ_AUTO_ATTACH` (`yes` or `no`), `SSJ_LOCAL_ECHO`, and
+`SSJ_CONGESTION`. Each takes the words of the flag of the same name, which overrides it
+(`Args::apply_config`). An empty variable counts as one that is not set; a bad value ends `ssj`
+with exit code 2 and a message that names the variable. The list (`config::VARIABLES`) also makes
+the ENVIRONMENT section of the man page. A key in the ssh config was not an option: `ssh` refuses
+a config with a keyword it does not know, unless `IgnoreUnknown` names it, and `ssh -G` does not
+print such keywords.
+
+### Editing the config file of the server (`ssjs edit`)
+
+`ssjs edit [user@]host` edits `server.toml` on the host.
 
 - The editor is `$EDITOR`, else `$VISUAL`, else `vi`, split into shell words (`dialoguer`, no shell
   runs) so that it may have arguments.
 - The text is edited in a private temporary file (mode 0600, name `edit-<random>.toml`, made by `dialoguer`),
   which is removed at the end. A file that does not exist starts as a template with every setting
-  as a comment. Both templates are generated by `confique` from the `Config` structs (doc comments
-  and defaults): the client writes its own (`Config::template`), and for `server.toml` it asks the
-  host with `ssj-server --config-template`. A test checks that every line is valid when it is
-  switched on. A text that is unchanged is not saved.
-- Validation happens at once after the editor ends and before anything is saved. The local file is
-  parsed by the client (`Config::from_text`). The remote file goes to `ssj-server --check-config`
-  on the host, which reads the text on stdin and prints `OK` or the first error with exit code 1,
-  since only that server knows its keys (and the host may run another version than the client
-  expects). An invalid text is shown with its error, and the user can edit again (default) or
-  discard it. A missing server is reported with the hint to run `ssjs install`.
-- Saving writes a file next to the target (`.client.toml.<pid>` / `.server.toml.<pid>`, mode
-  0600\) and renames it over the target. On the host a small `sh` script does that, with
-  `umask 077`, and the server reads the file when a session starts, so running sessions keep their
-  settings.
+  as a comment, generated by `confique` from the `Config` struct of the server (doc comments and
+  defaults), which the client asks the host for with `ssj-server --config-template`. A test checks
+  that every line is valid when it is switched on. A text that is unchanged is not saved.
+- Validation happens at once after the editor ends and before anything is saved. The text goes to
+  `ssj-server --check-config` on the host, which reads it on stdin and prints `OK` or the first
+  error with exit code 1, since only that server knows its keys (and the host may run another
+  version than the client expects). An invalid text is shown with its error, and the user can edit
+  again (default) or discard it. A missing server is reported with the hint to run `ssjs install`.
+- Saving writes a file next to the target (`.server.toml.<pid>`, mode 0600) and renames it over
+  the target. A small `sh` script on the host does that, with `umask 077`, and the server reads
+  the file when a session starts, so running sessions keep their settings.
 - Reading the current text of `server.toml` on the host is `cat` of
   `${XDG_CONFIG_HOME:-$HOME/.config}/ssj/server.toml` through `ssh`.
 - Two editors at the same time must not lose each other's work, so a save is a compare and swap.
   The editor remembers the SHA-256 of the bytes it started from (of nothing, for a file that does
   not exist), and the file is replaced only if it still has that digest. Comparison and
-  replacement are one step under a lock: a `flock` on `.client.toml.lock` here, and on the host a
-  lock directory `.server.toml.lock` (`mkdir` is atomic; five tries one second apart, then the
-  error names the directory, which can be removed if no editor runs; the script removes it when it
-  ends, also when `ssh` hangs up). The lock is held for the save only, not while the editor is
-  open, so a crashed editor leaves no stale lock, and the digest is what covers the long wait.
+  replacement are one step under a lock directory `.server.toml.lock` on the host (`mkdir` is
+  atomic; five tries one second apart, then the error names the directory, which can be removed if
+  no editor runs; the script removes it when it ends, also when `ssh` hangs up). The lock is held
+  for the save only, not while the editor is open, so a crashed editor leaves no stale lock, and
+  the digest is what covers the long wait.
 - If the file changed meanwhile, nothing is overwritten. The edited text is written to a private
   file `ssj-edit-kept-<pid>-<n>.toml` in the temporary directory, whose name the error shows, and
   the command ends with an error. Merging is by hand.
@@ -1683,9 +1692,9 @@ the terminal is in raw mode during a session. The `vlog!(level, ...)` macro does
 the level is off. The levels are described in the README. The pin and the content of the session
 never appear in the output: frames are named by kind and size. The server writes no log.
 
-### Local echo (`local_echo`)
+### Local echo (`SSJ_LOCAL_ECHO`)
 
-Optional and off by default (`--local-echo auto`, or `local_echo = "auto"` in `client.toml`). It
+Optional and off by default (`--local-echo auto`, or `SSJ_LOCAL_ECHO=auto`). It
 lives in the client alone (`echo.rs`) and changes nothing on the wire. A typed character is drawn
 faint at once and taken back before any byte of the server reaches the terminal, so the real echo
 always draws over a clean place.
@@ -1756,8 +1765,7 @@ A client with the pinned key already has a full shell as the same user.
 
 Paths follow the XDG Base Directory specification, on Linux and on macOS alike.
 
-- Config: `$XDG_CONFIG_HOME/ssj/` (default `~/.config/ssj/`), holding `server.toml` and
-  `client.toml`.
+- Config: `$XDG_CONFIG_HOME/ssj/` (default `~/.config/ssj/`), holding `server.toml` on the host.
 - State: `$XDG_STATE_HOME/ssj/` (default `~/.local/state/ssj/`), holding the optional log file.
 - A variable with a relative path is invalid and ignored, as the specification requires.
 - Runtime: `$XDG_RUNTIME_DIR/ssj/` holds one control socket per session. macOS has no

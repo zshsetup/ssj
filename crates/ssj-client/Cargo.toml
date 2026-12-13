@@ -17,7 +17,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "error-context", "help", "std", "usage"] }
-confique.workspace = true
 dialoguer.workspace = true
 hex.workspace = true
 quinn.workspace = true
@@ -26,7 +25,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
-ssj-config.workspace = true
 ssj-net.workspace = true
 ssj-proto.workspace = true
 tempfile.workspace = true

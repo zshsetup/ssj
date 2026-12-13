@@ -284,18 +284,16 @@ pub enum CommandLine {
         #[command(flatten)]
         host: Host,
     },
-    /// Edit client.toml, or server.toml on a host
+    /// Edit server.toml on a host
     ///
-    /// The editor is $EDITOR. The text is checked before it is saved, server.toml by the server
-    /// on the host.
+    /// The editor is $EDITOR. The server on the host checks the text before it is saved.
     Edit {
         #[command(flatten)]
         ssh: Ssh,
         #[command(flatten)]
         server: Server,
-        /// [user@]host[:port], or ssh://[user@]host[:port]
-        #[arg(value_name = "DESTINATION", value_hint = ValueHint::Hostname)]
-        destination: Option<String>,
+        #[command(flatten)]
+        host: Host,
     },
     /// Make ssh this program, or plain ssh again
     ///
@@ -402,7 +400,7 @@ pub struct Session {
     #[arg(long, value_name = "WAY")]
     pub transport: Option<Transport>,
 
-    /// Whether UDP goes to the first jump host, which passes it on over ssh (default: none)
+    /// Whether UDP goes to the first jump host, which passes it on over ssh (default: auto)
     #[arg(long, value_name = "WAY")]
     pub relay: Option<Relay>,
 

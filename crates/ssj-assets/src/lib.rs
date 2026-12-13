@@ -9,26 +9,29 @@ use confique::meta::{FieldKind, LeafKind, Meta};
 mod ssj;
 mod ssjs;
 
-/// The FILES section around the keys of the two config files, which come from their structs.
-const FILES: &str = r#".SH FILES
-All config files are flat \fIkey = value\fR lines of TOML, without tables. A typo in a key is an
-error with the line number, and a file that others can write is refused. Options on the command
-line override the file. \fBssjs edit\fR opens a file with every key as a comment.
+/// The ENVIRONMENT and FILES sections around the variables of `ssj` and the keys of the config file
+/// of the server, which come from their definitions.
+const FILES: &str = r#".SH ENVIRONMENT
+Settings of \fBssj\fR, which the options of the command line override. An empty variable counts as
+one that is not set, and a bad value is an error.
+VARIABLES.SH FILES
 .TP
-\fI$XDG_CONFIG_HOME/ssj/client.toml\fR
-(default \fI~/.config/ssj/client.toml\fR) Settings of \fBssj\fR:
-CLIENT_KEYS.TP
 \fI$XDG_CONFIG_HOME/ssj/server.toml\fR
-Settings of \fBssj-server\fR, read on the host:
+Settings of \fBssj-server\fR, read on the host. They are flat \fIkey = value\fR lines of TOML,
+without tables. A typo in a key is an error with the line number, and a file that others can write
+is refused. \fBssjs edit\fR \fIhost\fR opens it with every key as a comment.
 SERVER_KEYS.TP
 \fI$XDG_CACHE_HOME/ssj/sessions/\fR
 The session names last seen on each host, for tab completion. Written by \fBssjs list\fR and
 refreshed in the background.
 "#;
 
-/// The FILES section of `ssjs`, which reads the files that `ssj` reads.
-const FILES_SEE_SSJ: &str = r#".SH FILES
-The config files of \fBssj\fR(1), and the cache of the session names.
+/// The ENVIRONMENT and FILES sections of `ssjs`, which reads the variables and the files that
+/// `ssj` reads.
+const FILES_SEE_SSJ: &str = r#".SH ENVIRONMENT
+The variables of \fBssj\fR(1).
+.SH FILES
+The files of \fBssj\fR(1): the config file of the server, and the cache of the session names.
 .SH SEE ALSO
 \fBssj\fR(1)
 "#;
@@ -58,10 +61,21 @@ fn keys(meta: &Meta) -> String {
     out
 }
 
-/// The FILES section of `ssj`, with the keys of both config files.
+/// The variables of `ssj` for the man page, with their values.
+fn variables() -> String {
+    let mut out = String::new();
+    for (name, values, doc) in ssj_client::config::VARIABLES {
+        let doc = doc.replace('\\', "\\\\");
+        out.push_str(&format!(".TP\n\\fB{name}\\fR ({values})\n{doc}\n"));
+    }
+    out
+}
+
+/// The ENVIRONMENT and FILES sections of `ssj`, with its variables and the keys of the config file
+/// of the server.
 fn files() -> String {
     FILES
-        .replace("CLIENT_KEYS", &keys(&ssj_client::config::Config::META))
+        .replace("VARIABLES", &variables())
         .replace("SERVER_KEYS", &keys(&ssj_server::config::Config::META))
 }
 

@@ -245,7 +245,7 @@ fn a_command_refuses_the_options_of_the_connection() {
 }
 
 #[test]
-fn ssj_reaches_any_host_and_edit_alone_is_the_local_editor() {
+fn ssj_reaches_any_host_even_one_named_as_a_command() {
     use ssj_client::cli::Command;
 
     // the commands of `ssjs` are hosts for `ssj`.
@@ -256,7 +256,6 @@ fn ssj_reaches_any_host_and_edit_alone_is_the_local_editor() {
     assert_eq!(parsed.command, Command::Connect);
     assert_eq!(parsed.destination, "host");
     assert_eq!(parsed.remote_command.as_deref(), Some("ls -l"));
-    assert_eq!(ssjs(&["edit"]).unwrap().command, Command::Edit);
     assert_eq!(ssjs(&["edit", "edit"]).unwrap().destination, "edit");
     // a destination is needed
     assert!(args(&[]).is_err());
@@ -282,9 +281,8 @@ fn age_is_shown_in_the_largest_fitting_unit() {
 }
 
 #[test]
-fn the_transport_is_a_choice_with_a_default_and_a_file_setting() {
+fn the_transport_is_a_choice_with_a_default() {
     use ssj_client::cli::Transport;
-    use ssj_client::config::Config;
 
     assert_eq!(args(&["host"]).unwrap().transport, Transport::Auto);
     for (word, transport) in [
@@ -302,16 +300,6 @@ fn the_transport_is_a_choice_with_a_default_and_a_file_setting() {
     }
     assert!(args(&["--transport"]).is_err());
     assert!(args(&["--transport", "x", "host"]).is_err());
-
-    // the file fills in what the command line leaves open.
-    let config = Config::from_text("transport = \"stdio\"\n").unwrap();
-    let mut open = args(&["host"]).unwrap();
-    open.apply_config(&config);
-    assert_eq!(open.transport, Transport::Stdio);
-    let mut set = args(&["--transport", "udp", "host"]).unwrap();
-    set.apply_config(&config);
-    assert_eq!(set.transport, Transport::Udp);
-    assert!(Config::from_text("transport = \"x\"\n").is_err());
 }
 
 #[test]
@@ -344,9 +332,7 @@ fn the_destination_gives_the_argument_for_ssh_and_its_port() {
 }
 
 #[test]
-fn a_name_and_auto_attach_are_settings_with_flags_and_a_file_key() {
-    use ssj_client::config::Config;
-
+fn a_name_and_auto_attach_are_flags() {
     let plain = args(&["host"]).unwrap();
     assert!(plain.name.is_none() && !plain.auto_attach);
     let named = args(&["--name", "work", "host"]).unwrap();
@@ -356,22 +342,12 @@ fn a_name_and_auto_attach_are_settings_with_flags_and_a_file_key() {
     }
     assert!(args(&["--name"]).is_err());
 
-    let config = Config::from_text("auto_attach = true\n").unwrap();
-    let mut open = args(&["host"]).unwrap();
-    open.apply_config(&config);
-    assert!(open.auto_attach);
-    let mut off = args(&["--no-auto-attach", "host"]).unwrap();
-    off.apply_config(&config);
-    assert!(!off.auto_attach);
-    let mut on = args(&["--auto-attach", "host"]).unwrap();
-    on.apply_config(&Config::default());
-    assert!(on.auto_attach);
-    assert!(Config::from_text("auto_attach = \"yes\"\n").is_err());
+    assert!(args(&["--auto-attach", "host"]).unwrap().auto_attach);
+    assert!(!args(&["--no-auto-attach", "host"]).unwrap().auto_attach);
 }
 
 #[test]
-fn congestion_is_a_flag_and_a_file_key() {
-    use ssj_client::config::Config;
+fn congestion_is_a_flag() {
     use ssj_net::Congestion;
 
     assert_eq!(args(&["host"]).unwrap().congestion, None);
@@ -380,14 +356,6 @@ fn congestion_is_a_flag_and_a_file_key() {
         Some(Congestion::Cubic)
     );
     assert!(args(&["--congestion", "reno", "host"]).is_err());
-    let config = Config::from_text("congestion = \"cubic\"\n").unwrap();
-    let mut from_file = args(&["host"]).unwrap();
-    from_file.apply_config(&config);
-    assert_eq!(from_file.congestion, Some(Congestion::Cubic));
-    let mut flag_wins = args(&["--congestion", "bbr", "host"]).unwrap();
-    flag_wins.apply_config(&config);
-    assert_eq!(flag_wins.congestion, Some(Congestion::Bbr));
-    assert!(Config::from_text("congestion = \"reno\"\n").is_err());
 }
 
 // `ssh -G` says whether the agent goes, from `-A`, `-a`, and `ForwardAgent` together, as for `ssh`.
@@ -447,9 +415,8 @@ fn the_flags_of_the_listing_and_the_completion() {
 }
 
 #[test]
-fn local_echo_is_off_unless_the_flag_or_the_file_turns_it_on() {
+fn local_echo_is_off_unless_the_flag_turns_it_on() {
     use ssj_client::cli::LocalEcho;
-    use ssj_client::config::Config;
 
     assert_eq!(args(&["host"]).unwrap().local_echo, LocalEcho::Off);
     assert_eq!(
@@ -458,15 +425,6 @@ fn local_echo_is_off_unless_the_flag_or_the_file_turns_it_on() {
     );
     assert!(args(&["--local-echo", "on", "host"]).is_err());
     assert!(args(&["--local-echo", "", "host"]).is_err());
-
-    let config = Config::from_text("local_echo = \"auto\"\n").unwrap();
-    let mut open = args(&["host"]).unwrap();
-    open.apply_config(&config);
-    assert_eq!(open.local_echo, LocalEcho::Auto);
-    let mut off = args(&["--local-echo", "off", "host"]).unwrap();
-    off.apply_config(&config);
-    assert_eq!(off.local_echo, LocalEcho::Off);
-    assert!(Config::from_text("local_echo = \"yes\"\n").is_err());
 }
 
 #[test]
@@ -500,13 +458,9 @@ fn verbose_counts_up_to_three_and_the_log_file_is_a_path() {
 }
 
 #[test]
-fn edit_alone_is_the_local_editor_and_with_a_host_the_remote_one() {
+fn edit_takes_the_host_whose_server_toml_it_edits() {
     use ssj_client::cli::Command;
-    let local = ssjs(&["edit"]).unwrap();
-    assert_eq!(
-        (local.command, local.destination.as_str()),
-        (Command::Edit, "")
-    );
+    assert!(ssjs(&["edit"]).is_err());
     let remote = ssjs(&["edit", "me@host:2222"]).unwrap();
     assert_eq!(remote.command, Command::Edit);
     assert_eq!(

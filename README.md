@@ -107,10 +107,9 @@ Safety of the transfer:
 
 ### Installing on first use
 
-When the server is missing, `ssj user@host` offers to install it, as set by `auto_install` in
-`$XDG_CONFIG_HOME/ssj/client.toml`:
+When the server is missing, `ssj user@host` offers to install it, as set by `SSJ_AUTO_INSTALL`:
 
-| `auto_install` | Behavior |
+| `SSJ_AUTO_INSTALL` | Behavior |
 | -------------- | ------------------------------------------------------------------------ |
 | `ask` (default) | On a terminal you are asked `[Y/n]`: Enter or `y` installs, and any other key does not. Without a terminal nothing is installed, and the message tells you what to do. |
 | `always` | Installs without asking. |
@@ -146,7 +145,6 @@ Options may stand before or after the host, up to the first word of the command,
 | `ssjs kill [-f] user@host [ID...]` | Ends one or more sessions. `ID` is an id or a name. Without an `ID` the only session is ended after a question (`-f` skips it), and several sessions get a menu. |
 | `ssjs detach user@host [ID...]` | Makes the clients leave; the sessions keep running. |
 | `ssjs install user@host` | Puts the server file on the host, and on the first jump host when the relay would run there (downloads it, or uploads `--server-binary`; `--relay none` skips the jump host). |
-| `ssjs edit` | Edits `client.toml` in `$EDITOR`. |
 | `ssjs edit user@host` | Edits `server.toml` on the host in `$EDITOR`. |
 | `ssjs dropin enable\|disable` | Makes `~/.local/bin/ssh` a link to `ssj`, or removes it (see "In place of `ssh`"). |
 
@@ -255,7 +253,7 @@ Ending a session stops the shell. Leaving it keeps the shell running.
 `ctrl-\` detaches from anywhere: at a prompt, in the middle of a line, and inside a full-screen
 program. The program does not receive the key.
 
-- Set another with `--detach-key ctrl-]`, or `detach_key = "ctrl-]"` in `client.toml`.
+- Set another with `--detach-key ctrl-]`, or `SSJ_DETACH_KEY='ctrl-]'`.
 - Allowed keys: `ctrl-A` to `ctrl-Z`, `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_`, or `none`, which
   turns it off. Tab and Enter are refused.
 - From another terminal, `ssjs detach user@host [ID...]` makes the connected clients leave and
@@ -378,10 +376,10 @@ A session without a terminal suits programs and pipes, such as `git`, `rsync`, a
   (`ControlMaster auto`, `ControlPersist 10m` in your `ssh` configuration) serves the logins
   until the session has run. The logins after a lost connection go past it
   (`ControlPath=none`), since its TCP connection may have died with the network.
-- `socket` and `tcp` of earlier versions are gone: `stdio` was as fast on a test host, and
-  `transport = "socket"` or `"tcp"` in `client.toml` is now an error. Use `"stdio"` or `"auto"`.
-- Choose a transport with `--transport` or `transport` in `client.toml`. See the specification
-  for the details.
+- `socket` and `tcp` of earlier versions are gone: `stdio` was as fast on a test host. Use
+  `stdio` or `auto`.
+- Choose a transport with `--transport` or `SSJ_TRANSPORT`. See the specification for the
+  details.
 
 #### UDP through a jump host
 
@@ -389,12 +387,13 @@ When a host is behind a jump host (`ProxyJump`), the stretch that breaks is usua
 your laptop to the first jump host. With `relay`, `ssj` speaks UDP over that stretch and the jump
 host passes the packets on over `ssh`:
 
-```toml
-relay = "auto"      # "none", "auto" (the default), or "first"
+```sh
+SSJ_RELAY=auto      # none, auto (the default), or first
 ```
 
 - `auto` uses the relay when the first jump host has `ssj-server`, and does nothing otherwise.
-  `first` offers to install the server there (like `auto_install`), and says when it is not used.
+  `first` offers to install the server there (like `SSJ_AUTO_INSTALL`), and says when it is not
+  used.
   `--relay` sets it for one connection.
 - The jump host forwards packets and cannot read them: the session keeps its end-to-end
   certificates, and the pin still comes through the `ssh` to the destination.
@@ -525,7 +524,7 @@ your machine.
 ### Local echo
 
 On a slow link a typed character shows only after the server has echoed it. With
-`--local-echo auto` (or `local_echo = "auto"` in `client.toml`) `ssj` shows it at once, dimmed,
+`--local-echo auto` (or `SSJ_LOCAL_ECHO=auto`) `ssj` shows it at once, dimmed,
 and the real echo replaces it. It is off by default, because it is a guess.
 
 | It predicts | It stops or shows nothing |
@@ -575,26 +574,26 @@ the link is the limit, as it makes `ssh` compress.
 
 ## Configuration
 
-Both files are flat `key = value` lines of TOML, without tables.
+`ssj` has no config file of its own. It follows the ssh config (`ssh -G`) for everything that
+`ssh` has a setting for, such as `ForwardAgent`, `SendEnv`, `Compression`, and `ControlPath`, and
+`ssj-server` follows `sshd_config`. The rest are environment variables, which the flags of the
+same name override:
 
-- A typo in a key is an error with the line number.
-- A file that others can write is refused.
-- Flags on the command line override the file.
-
-`$XDG_CONFIG_HOME/ssj/client.toml`:
-
-```toml
-auto_install = "ask"                  # "ask", "always", or "never"
-detach_key = "ctrl-\\"                # a key such as "ctrl-]" that detaches anywhere, or "none"
-ssh_command = "ssh -J jump"           # replaces ssh
-transport = "auto"                    # "auto", "udp", or "stdio"
-relay = "auto"                        # "none", "auto", or "first": UDP to the first jump host
-auto_attach = false                   # `ssj host` joins the only session without a client
-local_echo = "off"                    # "off" or "auto": show typed characters at once
-congestion = "auto"                   # "auto", "bbr", or "cubic": how fast to send
+```sh
+SSJ_AUTO_INSTALL=ask           # ask, always, or never: when the host has no server
+SSJ_DETACH_KEY='ctrl-\'        # a key such as ctrl-] that detaches anywhere, or none
+SSJ_SSH_COMMAND='ssh -J jump'  # replaces ssh
+SSJ_TRANSPORT=auto             # auto, udp, or stdio
+SSJ_RELAY=auto                 # none, auto, or first: UDP to the first jump host
+SSJ_AUTO_ATTACH=no             # yes: `ssj host` joins the only session without a client
+SSJ_LOCAL_ECHO=off             # off or auto: show typed characters at once
+SSJ_CONGESTION=auto            # auto, bbr, or cubic: how fast to send (unset: the server decides)
 ```
 
-`$XDG_CONFIG_HOME/ssj/server.toml` on the host:
+An empty variable counts as one that is not set, and a bad value is an error.
+
+`$XDG_CONFIG_HOME/ssj/server.toml` on the host is flat `key = value` lines of TOML, without tables.
+A typo in a key is an error with the line number, and a file that others can write is refused.
 
 ```toml
 port_range = "60000:61000"            # UDP ports the server may use, "0" for any
@@ -611,21 +610,20 @@ sshd_config = "/etc/ssh/sshd_config"  # where AcceptEnv and the subsystems of -s
 `sshd_config` can only be set in the file, never on the command line, because the
 command line of the server is built by the client.
 
-### Editing the config files
+### Editing the config file of the server
 
-`ssjs edit` opens `client.toml` in `$EDITOR` (then `$VISUAL`, then `vi`; a command with arguments
-such as `code -w` works, but it is split like shell words and not run by a shell). `ssjs edit user@host` does the same for `server.toml` on the host.
+`ssjs edit user@host` opens `server.toml` of the host in `$EDITOR` (then `$VISUAL`, then `vi`; a
+command with arguments such as `code -w` works, but it is split like shell words and not run by a
+shell).
 
 - A new file starts with every setting as a comment.
-- The text is judged as soon as the editor ends: the client checks `client.toml` itself, and
-  `ssj-server --check-config` on the host checks `server.toml`. A typo in a key is shown and
-  never saved. You can then edit again or discard the change, as with `visudo`.
+- The text is judged as soon as the editor ends, by `ssj-server --check-config` on the host. A
+  typo in a key is shown and never saved. You can then edit again or discard the change, as with
+  `visudo`.
 - A file is saved by renaming (mode 0600), so a reader never sees half of it.
 - If somebody else changed the file while your editor was open, nothing is overwritten: the error
   names a file with your text.
 - Sessions that run keep their settings; new ones use the file.
-- `ssjs edit` alone is the editor of `client.toml`, and `ssjs edit edit` edits `server.toml` on
-  the host `edit`.
 
 ### Files
 
@@ -633,7 +631,6 @@ Paths follow the XDG Base Directory specification:
 
 ```text
 $XDG_CONFIG_HOME/ssj/
-├── client.toml                # settings of the client
 └── server.toml                # settings of the server (on the host)
 $XDG_STATE_HOME/ssj/           # state of the server
 $XDG_CACHE_HOME/ssj/sessions/  # session names for tab completion

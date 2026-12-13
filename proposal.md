@@ -124,8 +124,7 @@ farthest reachable host beats a relay.
 
 - **Version 1:** relay on the first hop only; everything beyond it stays an ssh leg
   (`ssh -J rest backend`).
-- **Setting** `relay = "auto" | "first" | "none"` in `client.toml` (and a flag),
-  settable per host like the other settings:
+- **Setting** `SSJ_RELAY=auto|first|none` (and a flag):
   - `none`: today's ssh stdio through the jump, with no extra connection.
   - `first`: use the relay on the first jump; the missing-server rules below apply.
   - `auto`: use the relay on the first jump when it has `ssj-server`, otherwise
@@ -143,13 +142,13 @@ farthest reachable host beats a relay.
 
 ### Server missing on the jump
 
-The existing `auto_install = "ask" | "always" | "never"` is reused, with the jump as
+The existing `SSJ_AUTO_INSTALL=ask|always|never` is reused, with the jump as
 the destination (`ssj install JUMP`):
 
 | `relay` | Jump has no `ssj-server` |
 |---|---|
-| `first` | The `auto_install` policy: ask on a terminal, install, or just print the hint. If it is declined or fails, print one line (`ssj: no ssj-server on JUMP, using ssh through it`) and continue over ssh stdio. The session does not abort, since it works without the relay. |
-| `auto` | Never ask and never install, whatever `auto_install` says: a jump is a host we only pass through. Skip silently; `-v` says why. Optionally a one-time hint per host, kept in a small state file (not in version 1). |
+| `first` | The `SSJ_AUTO_INSTALL` policy: ask on a terminal, install, or just print the hint. If it is declined or fails, print one line (`ssj: no ssj-server on JUMP, using ssh through it`) and continue over ssh stdio. The session does not abort, since it works without the relay. |
+| `auto` | Never ask and never install, whatever `SSJ_AUTO_INSTALL` says: a jump is a host we only pass through. Skip silently; `-v` says why. Optionally a one-time hint per host, kept in a small state file (not in version 1). |
 | `none` | Nothing happens. |
 
 The check runs in the ssh to the jump that starts in parallel with the one to the
@@ -227,7 +226,7 @@ As implemented in 0.4.0, the shape differs from the plan below:
   `RequestTTY` are in `ssj`: the start line carries what the session runs. Nothing is
   refused: an option moves from the real `ssh` to `ssj` when `ssj` does it, with its tests and
   the regress tests of OpenSSH that use it. A host without the server is installed as before
-  (`auto_install`).
+  (`SSJ_AUTO_INSTALL`).
 - `ssjs dropin enable|disable` makes and removes the link, without `SSJ_REAL_SSH`: the real
   `ssh` is the next one in the `PATH`.
 
@@ -367,7 +366,7 @@ can do. `ssh` forwards no UDP at all (`-w` is a tun-device VPN that needs root a
 - UDP gets options that only ssj knows, never a free short letter such as `-U`: the
   drop-in hands unknown letters to the real ssh, and a later OpenSSH could take one.
   Names to settle: `--udp-forward [bind:]port:host:port` (local) and
-  `--udp-remote-forward` (remote), and `udp_forward = [...]` in `client.toml`.
+  `--udp-remote-forward` (remote), and `SSJ_UDP_FORWARD`.
 - A forward belongs to the client process, as in `ssh`: set up on connect or
   attach, frozen while the connection is lost, closed at the give-up time, on exit,
   and on detach. `ssj attach` with the same options sets it up again. A port that is

@@ -238,7 +238,7 @@ pub fn run(args: Args) -> ExitCode {
 
 async fn session(mut args: Args) -> u8 {
     exit_on_interrupt();
-    let config = match Config::load() {
+    let config = match Config::from_env() {
         Ok(config) => config,
         Err(message) => {
             eprintln!("ssj: {message}");

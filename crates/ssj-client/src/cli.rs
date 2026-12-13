@@ -20,8 +20,7 @@ pub enum ServerPath {
 }
 
 /// How the client reaches the server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Transport {
     /// UDP first, then the `ssh` channel itself.
     #[default]
@@ -31,8 +30,7 @@ pub enum Transport {
 }
 
 /// Whether UDP goes to the first jump host and from there over `ssh`, for a destination behind one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Relay {
     /// Everything goes over the `ssh` channel through the jump host.
     #[default]
@@ -45,8 +43,7 @@ pub enum Relay {
 }
 
 /// Whether typed characters are shown before the server has echoed them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum LocalEcho {
     /// Typed characters appear when the server echoes them.
     #[default]
@@ -72,7 +69,7 @@ pub enum Command {
     /// Make the client of a session on the host leave; the session keeps running.
     /// The ids or names to detach; none means the only session, or a choice from a menu.
     Detach(Vec<String>),
-    /// Edit `client.toml` here, or `server.toml` on the host if there is a destination.
+    /// Edit `server.toml` on the host.
     Edit,
     /// Make `ssh` a link to this program, or remove the link.
     Dropin { enable: bool, dir: Option<PathBuf> },
@@ -140,7 +137,7 @@ pub struct Args {
     pub null_input: bool,
     /// Host name or address for the UDP connection when it differs from the destination.
     pub udp_host: Option<String>,
-    /// Overrides the setting of the config file.
+    /// Overrides `SSJ_AUTO_INSTALL`.
     pub auto_install: Option<AutoInstall>,
     /// Where the release files are; the default comes from the repository of the package.
     pub download_url: Option<String>,
@@ -168,11 +165,11 @@ pub struct Args {
     /// Never prompt and give up early: for refreshes that nobody waits for.
     pub batch: bool,
     /// Which of `ssh_command` and `detach_key` (and the others below) the command line set, since the
-    /// config file only fills in the rest.
+    /// `SSJ_*` variables only fill in the rest.
     pub explicit: Explicit,
 }
 
-/// Marks the options that the command line set, so that the config file does not replace them.
+/// Marks the options that the command line set, so that the `SSJ_*` variables do not replace them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Explicit {
     pub ssh_command: bool,
@@ -229,7 +226,7 @@ impl Args {
         }
     }
 
-    /// Fills in what the command line left open from the config file.
+    /// Fills in what the command line left open from the `SSJ_*` variables.
     pub fn apply_config(&mut self, config: &crate::config::Config) {
         if !self.explicit.ssh_command {
             self.ssh_command = config.ssh_command.clone();
@@ -569,15 +566,11 @@ pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, St
             args.command = Command::Install;
             Some(host.destination)
         }
-        CommandLine::Edit {
-            ssh,
-            server,
-            destination,
-        } => {
+        CommandLine::Edit { ssh, server, host } => {
             ssh.apply(&mut args);
             server.apply(&mut args);
             args.command = Command::Edit;
-            destination
+            Some(host.destination)
         }
         CommandLine::Dropin { action, dir } => {
             let enable = action == crate::options::DropinAction::Enable;
@@ -585,7 +578,6 @@ pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, St
             None
         }
     };
-    // `ssjs edit` alone is the editor for the local file.
     if let Some(destination) = destination {
         let parsed = ssj_proto::destination::parse(&destination)
             .map_err(|e| format!("invalid destination {destination:?}: {e}"))?;

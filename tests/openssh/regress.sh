@@ -46,9 +46,9 @@ mkdir -p "$data" "$HOME/.config/ssj"
 cp /target/release/ssj-server "$data/ssj-server-p$SSJ_PROTOCOL"
 chmod 700 "$data/ssj-server-p$SSJ_PROTOCOL"
 # test-exec.sh puts the build directory first in PATH, where ssh is the wrapper: ssj finds out
-# by its answer to -V that the wrapper is ssj, and runs the real ssh after it.
-printf 'auto_install = "never"\n' > "$HOME/.config/ssj/client.toml"
-chmod 600 "$HOME/.config/ssj/client.toml"
+# by its answer to -V that the wrapper is ssj, and runs the real ssh after it. The server is in
+# place, so ssj never installs one.
+export SSJ_AUTO_INSTALL=never
 # ssj-server follows the config of the sshd of the tests, which the logins go through
 # (ProxyCommand sshd -i -f sshd_proxy): its AcceptEnv and its Subsystem lines.
 printf 'sshd_config = "%s/regress/sshd_proxy"\n' "$build" > "$HOME/.config/ssj/server.toml"
