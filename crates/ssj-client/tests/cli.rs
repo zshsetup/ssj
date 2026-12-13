@@ -37,7 +37,9 @@ fn bad_command_lines_are_refused() {
         vec!["--ssh-command"],
         vec!["--ssh-command", "  ", "host"],
         vec!["host with space"],
-        vec!["--send-env", "A-B", "host"],
+        // the variables follow SendEnv of ssh (`-o SendEnv`), and the agent ForwardAgent.
+        vec!["--send-env", "LC_THEME", "host"],
+        vec!["--forward-agent", "host"],
     ] {
         assert!(args(&bad).is_err(), "{bad:?}");
     }
@@ -232,13 +234,12 @@ fn dropin_takes_what_it_does_and_no_host() {
 
 #[test]
 fn a_command_refuses_the_options_of_the_connection() {
-    let message = ssjs(&["list", "--send-env=LC_THEME", "host"]).unwrap_err();
-    assert!(message.contains("--send-env"), "{message}");
-    assert!(ssjs(&["list", "--detach-key", "none", "host"]).is_err());
+    let message = ssjs(&["list", "--detach-key=none", "host"]).unwrap_err();
+    assert!(message.contains("--detach-key"), "{message}");
     assert!(ssjs(&["kill", "host", "--json"]).is_err());
     assert!(ssjs(&["list", "host", "--force"]).is_err());
     // the commands that read them
-    assert!(args(&["--send-env=LC_THEME", "host"]).is_ok());
+    assert!(args(&["--detach-key=none", "host"]).is_ok());
     assert!(ssjs(&["attach", "--detach-key", "none", "host"]).is_ok());
     assert!(ssjs(&["kill", "--force", "host"]).is_ok());
 }
@@ -389,21 +390,12 @@ fn congestion_is_a_flag_and_a_file_key() {
     assert!(Config::from_text("congestion = \"reno\"\n").is_err());
 }
 
+// `ssh -G` says whether the agent goes, from `-A`, `-a`, and `ForwardAgent` together, as for `ssh`.
 #[test]
-fn agent_forwarding_is_off_unless_the_flag_or_the_file_turns_it_on() {
-    use ssj_client::config::Config;
-
-    assert!(!args(&["host"]).unwrap().forward_agent);
-    assert!(args(&["-A", "host"]).unwrap().forward_agent);
-    assert!(args(&["--forward-agent", "host"]).unwrap().forward_agent);
-    let config = Config::from_text("forward_agent = true\n").unwrap();
-    let mut from_file = args(&["host"]).unwrap();
-    from_file.apply_config(&config);
-    assert!(from_file.forward_agent);
-    let mut off = args(&["--no-forward-agent", "host"]).unwrap();
-    off.apply_config(&config);
-    assert!(!off.forward_agent);
-    assert!(Config::from_text("forward_agent = \"yes\"\n").is_err());
+fn agent_forwarding_goes_to_ssh_g_with_the_forwards() {
+    assert!(args(&["host"]).unwrap().forward_options.is_empty());
+    assert_eq!(args(&["-A", "host"]).unwrap().forward_options, ["-A"]);
+    assert_eq!(args(&["-a", "host"]).unwrap().forward_options, ["-a"]);
 }
 
 #[test]
@@ -629,7 +621,7 @@ fn the_options_of_ssh_go_to_ssh_and_the_jump_host_gets_its_share() {
     assert!(args(&["-e", "~", "host"]).is_err());
     let parsed = args(&["-tt", "-a", "host"]).unwrap();
     assert_eq!(parsed.tty, 2);
-    assert!(!parsed.forward_agent);
+    assert_eq!(parsed.forward_options, ["-a"]);
     assert!(args(&["-T", "host"]).unwrap().no_tty);
 }
 
@@ -786,11 +778,9 @@ fn fork_goes_to_the_background_and_reads_nothing() {
 }
 
 #[test]
-fn send_env_is_kept_for_the_session_to_add_to_the_patterns_of_ssh() {
-    let parsed = args(&["--send-env", "LC_THEME", "--send-env", "EDITOR", "host"]).unwrap();
-    assert_eq!(parsed.send_env_add, ["LC_THEME", "EDITOR"]);
-    assert!(parsed.send_env.patterns().is_empty());
-    assert!(args(&["--send-env", "A-B", "host"]).is_err());
+fn send_env_reaches_ssh_g_as_an_option_of_ssh() {
+    let parsed = args(&["-o", "SendEnv=LC_THEME EDITOR", "host"]).unwrap();
+    assert_eq!(parsed.ssh_options, ["-o", "SendEnv=LC_THEME EDITOR"]);
 }
 
 #[test]

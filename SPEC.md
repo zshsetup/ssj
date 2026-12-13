@@ -518,7 +518,7 @@ redraw.
 - The client parses its command line with `clap` (derive). The definition lives in
   `crates/ssj-client/src/options.rs`, and every value has its type there (a parser of its own for
   the detach key, the session name, and the `ssh` command). An option given twice takes the last
-  value, except `--server-arg`, `--send-env`, `-i`, and `-o`, which collect.
+  value, except `--server-arg`, `-i`, and `-o`, which collect.
 - The name of the program picks the command line (`main.rs`): `ssjs` and `ssj-sessions` get the
   commands for the sessions (`SessionsCli`: `list`, `attach`, `kill`, `detach`, `install`,
   `edit`), and any other name, `ssj` and `ssh` above all, gets the command line of `ssh` (`Cli`).
@@ -1186,11 +1186,11 @@ connection.
 
 ### Agent forwarding (`-A`)
 
-Opt-in: `-A` / `--forward-agent` on the command line, `forward_agent = true` in `client.toml`, or
-`ForwardAgent` other than `no` in what `ssh -G` reports for the destination, which includes
-`-o ForwardAgent=...`. `-a` / `--no-forward-agent` overrides the file and the ssh config, and
-`-A` forwards `SSH_AUTH_SOCK` whatever the ssh config names. Without any of them nothing of the agent
-is offered, and the server makes no socket. The agent is `SSH_AUTH_SOCK`, or the socket that
+Opt-in: `ForwardAgent` other than `no` in what `ssh -G` reports for the destination, which
+`ssj` asks with `-A` and `-a` of its command line, so that they combine with the ssh config and
+`-o ForwardAgent=...` as for `ssh`: `-a` turns it off, and `-A` forwards `SSH_AUTH_SOCK`. There
+is no setting of `ssj` for it. Without it nothing of the agent is offered, and the server makes
+no socket. The agent is `SSH_AUTH_SOCK`, or the socket that
 `ForwardAgent` names, as `ssh` resolves it (a path, `~/`, or `$VARIABLE`); without one the
 client warns and connects without it.
 
@@ -1544,7 +1544,7 @@ The session starts the command and not an interactive shell, and ends with its e
   command: `ssj host ls -l`, and `ssj host -p 22 ls` takes `-p 22` itself. A `--` ends the
   options, so `ssj host -- --name x` runs `--name x` on the host.
 - The commands of `ssjs` take their options before or after the destination
-  (`ssjs list host --json`), and only those that they read: any other, such as `--send-env` for
+  (`ssjs list host --json`), and only those that they read: any other, such as `--detach-key` for
   `list`, is an error of `clap`. A setting for every connection belongs in `client.toml`.
 - `ssjs list` without a destination is an error that names it; `ssjs edit` alone is the editor of
   `client.toml`.
@@ -1696,8 +1696,7 @@ them.
     system files, read with `ssh -G` (2 seconds at most; an answer counts only with a `hostname`
     line). When `ssh` gives no answer (another command, an error), `LANG` and `LC_*` stand in for it, so that
     the host does not lose the locale. An answer without a `SendEnv` sends no locale, as `ssh` does;
-  - `send_env` of `client.toml` (a list, empty by default), on top;
-  - every `--send-env PATTERN` of the command line (repeatable), on top, as `-o SendEnv` is in
+  - nothing of `ssj` itself: more variables go with `-o SendEnv=PATTERN` or the ssh config, as for
     `ssh`.
     `TERM` is always sent, as `ssh` sends it with the request for the terminal: a shell without it
     takes the terminal for a dumb one, and the prompt and the line editor draw wrongly.

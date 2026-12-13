@@ -484,10 +484,9 @@ fn zsh_lists_the_values_of_options_with_a_fixed_set() {
 }
 
 /// The long options of `ssj`.
-const SSJ: &str = "verbose quiet log-file name auto-attach no-auto-attach forward-agent relay \
-    no-forward-agent transport local-echo congestion compress ssh-command server-path server-arg \
-    port-range detached-timeout install no-install download-url server-binary udp-host detach-key \
-    send-env";
+const SSJ: &str = "verbose quiet log-file name auto-attach no-auto-attach relay transport \
+    local-echo congestion compress ssh-command server-path server-arg port-range detached-timeout \
+    install no-install download-url server-binary udp-host detach-key";
 
 /// The options that each command reads, written out again and not taken from the definition that
 /// the generator reads.
@@ -802,7 +801,6 @@ fn the_man_pages_and_the_completions_are_built() {
         "server.toml",
         "port_range",
         "auto_attach",
-        "forward_agent",
         "congestion",
         // the options of ssh that ssj refuses, from the list of the parser
         "X11 forwarding",

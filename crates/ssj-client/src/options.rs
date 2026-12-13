@@ -445,21 +445,17 @@ pub struct Connection {
     #[arg(long, overrides_with = "auto_attach")]
     pub no_auto_attach: bool,
 
-    /// Let programs on the host use your ssh agent (SSH_AUTH_SOCK) for signing
-    #[arg(short = 'A', long, overrides_with = "no_forward_agent")]
+    /// Let programs on the host use your ssh agent, as ForwardAgent of ssh
+    #[arg(short = 'A', overrides_with = "no_forward_agent")]
     pub forward_agent: bool,
 
-    /// Do not forward the agent (the default)
-    #[arg(short = 'a', long, overrides_with = "forward_agent")]
+    /// Do not forward the agent, whatever ForwardAgent of ssh says
+    #[arg(short = 'a', overrides_with = "forward_agent")]
     pub no_forward_agent: bool,
 
     /// How long a session lives without a client
     #[arg(long, value_name = "TIME")]
     pub detached_timeout: Option<String>,
-
-    /// Environment variable pattern to send as well as the SendEnv of ssh (repeatable)
-    #[arg(long, value_name = "PATTERN")]
-    pub send_env: Vec<String>,
 }
 
 fn selector(text: &str) -> Result<String, &'static str> {

@@ -38,9 +38,6 @@ pub struct Config {
     /// Replaces ssh, such as "ssh -J jump".
     #[config(default = "ssh", deserialize_with = ssh_command)]
     pub ssh_command: Vec<String>,
-    /// More variables to send, besides TERM and the SendEnv of ssh.
-    #[config(default = [], deserialize_with = send_env)]
-    pub send_env: EnvFilter,
     /// "auto", "udp", or "stdio": how to reach the server.
     #[config(default = "auto")]
     pub transport: Transport,
@@ -52,9 +49,6 @@ pub struct Config {
     /// `ssj host` joins the only session without a client.
     #[config(default = false)]
     pub auto_attach: bool,
-    /// Let programs on the host use your ssh agent (-A).
-    #[config(default = false)]
-    pub forward_agent: bool,
     /// "off" or "auto": show typed characters at once, before the server echoes them.
     #[config(default = "off")]
     pub local_echo: LocalEcho,

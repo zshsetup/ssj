@@ -2344,7 +2344,7 @@ fn the_templates_of_the_two_files_hold_valid_settings_only() {
     assert!(Config::from_text(&client_template).is_ok());
     // with every setting switched on, the client and the server accept every line.
     let client = uncommented(&client_template);
-    assert!(client.lines().count() >= 8, "{client}");
+    assert!(client.lines().count() >= 4, "{client}");
     Config::from_text(&client).unwrap();
     let server = uncommented(&server_template);
     assert!(server.lines().count() >= 10, "{server}");
@@ -2738,10 +2738,12 @@ fn forward_agent_of_ssh_forwards_the_agent_that_it_names() {
         .and_then(|rest| rest.split(';').next())
         .map(str::to_owned)
         .unwrap();
-    // `ssh -G` names the agent by a variable, as `-o ForwardAgent='$FW_SOCK'` or the config does.
+    // `ssh -G` names the agent by a variable, as `-o ForwardAgent='$FW_SOCK'` or the config does,
+    // and `-a` turns it off, as for `ssh`.
     let ssh = fake_ssh(&format!(
-        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = -G ] && {{ echo 'hostname localhost'; \
-         echo 'forwardagent $FW_SOCK'; exit 0; }}; done\n{}",
+        "#!/bin/sh\ncase \" $* \" in *' -G '*)\n  echo 'hostname localhost'\n  \
+         case \" $* \" in *' -a '*) echo 'forwardagent no' ;; \
+         *) echo 'forwardagent $FW_SOCK' ;; esac\n  exit 0 ;;\nesac\n{}",
         FAKE_SSH.trim_start_matches("#!/bin/sh\n")
     ));
     let reaches = |extra: &[&str]| {

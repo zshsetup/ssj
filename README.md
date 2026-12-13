@@ -504,8 +504,8 @@ master as with `ssh`: it listens on `PATH` and speaks the protocol of the contro
 
 ### Agent forwarding
 
-`ssj -A host` (or `forward_agent = true` in `client.toml`) lets programs on the host, such as
-`git` or a second `ssh`, use the ssh agent of your machine.
+`ssj -A host` lets programs on the host, such as `git` or a second `ssh`, use the ssh agent of
+your machine.
 
 - `ForwardAgent` of the ssh config (or `-o ForwardAgent=...`) turns it on as well, as for `ssh`,
   and a socket that it names (`ForwardAgent ~/.ssh/work.sock` or `$WORK_SOCK`) is the agent
@@ -584,14 +584,12 @@ Both files are flat `key = value` lines of TOML, without tables.
 auto_install = "ask"                  # "ask", "always", or "never"
 detach_key = "ctrl-\\"                # a key such as "ctrl-]" that detaches anywhere, or "none"
 ssh_command = "ssh -J jump"           # replaces ssh
-send_env = []                         # more variables to send, besides TERM and the SendEnv of ssh
 transport = "auto"                    # "auto", "udp", or "stdio"
 relay = "auto"                        # "none", "auto", or "first": UDP to the first jump host
 auto_attach = false                   # `ssj host` joins the only session without a client
 local_echo = "off"                    # "off" or "auto": show typed characters at once
 compress = "off"                      # "off" or "auto": compress while the link is the limit
 congestion = "auto"                   # "auto", "bbr", or "cubic": how fast to send
-forward_agent = false                 # let programs on the host use your ssh agent (-A)
 ```
 
 `$XDG_CONFIG_HOME/ssj/server.toml` on the host:

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::FromArgMatches;
 use ssj_net::Compress;
-use ssj_proto::{EnvFilter, PROTOCOL, SessionName};
+use ssj_proto::{PROTOCOL, SessionName};
 
 use crate::config::AutoInstall;
 use crate::options::{
@@ -141,10 +141,6 @@ pub struct Args {
     pub null_input: bool,
     /// Host name or address for the UDP connection when it differs from the destination.
     pub udp_host: Option<String>,
-    /// The patterns of the config file. They come on top of the `SendEnv` of `ssh`.
-    pub send_env: EnvFilter,
-    /// The patterns of `--send-env`, on top of the others.
-    pub send_env_add: Vec<String>,
     /// Overrides the setting of the config file.
     pub auto_install: Option<AutoInstall>,
     /// Where the release files are; the default comes from the repository of the package.
@@ -157,8 +153,6 @@ pub struct Args {
     pub relay: Relay,
     /// Join the only session without a client instead of starting another one.
     pub auto_attach: bool,
-    /// Programs on the host may use the ssh agent of this machine.
-    pub forward_agent: bool,
     pub local_echo: LocalEcho,
     /// Compression of input and output; `None` leaves it to the files.
     pub compress: Option<Compress>,
@@ -189,7 +183,6 @@ pub struct Explicit {
     pub transport: bool,
     pub relay: bool,
     pub auto_attach: bool,
-    pub forward_agent: bool,
     pub local_echo: bool,
 }
 
@@ -220,8 +213,6 @@ impl Args {
             no_tty: false,
             null_input: false,
             udp_host: None,
-            send_env: EnvFilter::none(),
-            send_env_add: Vec::new(),
             auto_install: None,
             download_url: None,
             server_binary: None,
@@ -229,7 +220,6 @@ impl Args {
             transport: Transport::Auto,
             relay: Relay::Auto,
             auto_attach: false,
-            forward_agent: false,
             local_echo: LocalEcho::Off,
             compress: None,
             congestion: None,
@@ -254,9 +244,6 @@ impl Args {
         if !self.explicit.auto_attach {
             self.auto_attach = config.auto_attach;
         }
-        if !self.explicit.forward_agent {
-            self.forward_agent = config.forward_agent;
-        }
         if self.congestion.is_none() {
             self.congestion = config.congestion;
         }
@@ -272,7 +259,6 @@ impl Args {
         if !self.explicit.relay {
             self.relay = config.relay;
         }
-        self.send_env = config.send_env.clone();
         if self.auto_install.is_none() {
             self.auto_install = Some(config.auto_install);
         }
@@ -692,7 +678,7 @@ impl SshOptions {
             pair(&mut forwards, "-R", forward);
         }
         (args.ssh_options, args.jump_options) = (words, jump);
-        args.forward_options = forwards;
+        args.forward_options.extend(forwards);
         // `-f` reads nothing, as with `ssh`.
         args.null_input = self.null_input || self.fork;
         args.no_command = self.no_command;
@@ -776,16 +762,17 @@ impl Connection {
         if self.auto_attach || self.no_auto_attach {
             (args.auto_attach, args.explicit.auto_attach) = (self.auto_attach, true);
         }
-        if self.forward_agent || self.no_forward_agent {
-            (args.forward_agent, args.explicit.forward_agent) = (self.forward_agent, true);
+        // `ssh -G` says whether the agent goes, from `-A`, `-a`, and `ForwardAgent`.
+        if self.forward_agent {
+            args.forward_options.push("-A".to_owned());
+        }
+        if self.no_forward_agent {
+            args.forward_options.push("-a".to_owned());
         }
         if let Some(timeout) = self.detached_timeout {
             args.server_args
                 .extend(["--detached-timeout".to_owned(), timeout]);
         }
-        // only checked here: the patterns are added to the others when the session starts.
-        EnvFilter::new(self.send_env.clone()).map_err(|e| format!("--send-env: {e:?}"))?;
-        args.send_env_add = self.send_env;
         Ok(())
     }
 }
