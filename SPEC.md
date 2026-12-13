@@ -541,8 +541,7 @@ redraw.
   connection (scripts, and the regress tests of OpenSSH, ask `ssh -Q` before they connect), and
   the options that are not in `ssj` yet: `-w -X -Y -O -Z`. Such a connection does not
   survive a lost network, but it does what `ssh` does, which a program that stands in for `ssh`
-  owes its callers. The value of `-w -O` is no destination. The proposal has how `ssj`
-  could take them over.
+  owes its callers. The value of `-w -O` is no destination.
 - A setting of the ssh config that `ssj` does not take yet runs the real `ssh` too, with the words
   of the line (`SshConfig::for_real_ssh`, `Args::ssh_words`): a `RemoteForward` without a
   target, which answers SOCKS on the host (`ssh -G` leaves the forwards out under
@@ -1224,7 +1223,7 @@ client warns and connects without it.
 ### Streams
 
 Byte streams between the client and the server that survive a lost connection, for forwarded
-connections (`-L`, `-R`, and `-D`, see the proposal). `ssj_proto::stream` holds the frames and the
+connections (`-L`, `-R`, and `-D`). `ssj_proto::stream` holds the frames and the
 state of the streams of one side (`Streams`), without IO. `ssj_net::streams::Hub` puts the local
 sockets around it, with a task that reads each socket and one that writes it, and both the session
 on the server and the client run one. `Hub::handle` returns the streams that the other side opens
@@ -1938,6 +1937,25 @@ UDP phase:
   encryption, and `ring` brings its own assembly for the ciphers.
 - Server code uses only portable POSIX calls (via `rustix`), so no Linux-only APIs such as
   `epoll` or `/proc` outside of optional, feature-gated code.
+
+## Planned
+
+- UDP forwards (`--udp-forward [BIND:]PORT:HOST:PORT` and `--udp-remote-forward`, names not
+  final), which `ssh` lacks. Datagrams go as QUIC datagrams (RFC 9221) when UDP gets through, and
+  as length-framed frames in the session stream otherwise. They are lost rather than queued: a
+  queue per direction bounded by age (100 to 200 ms), no replay after a reconnect, and a datagram
+  larger than a QUIC datagram is dropped. Each source address gets an association with a socket
+  connected to the target, which ends after 60 to 180 s of silence.
+- `-O proxy`, where the client speaks the connection protocol of SSH to the master, if a tool
+  needs it, and `ControlPersist` with `-f`.
+- A relay on a later jump host (`relay = last`), or a race of the QUIC handshakes over every
+  hop, if a real chain needs it.
+- One QUIC stream per forwarded connection on the QUIC transport, so that the streams do not
+  block each other.
+
+A forward hides outages shorter than the shortest timeout of the application inside it
+(heartbeats of Zed, WebSocket, or gRPC, and read timeouts), and no longer: `ssj` cannot make up
+bytes of a stream that the application checks.
 
 ## Out of scope for v1
 
