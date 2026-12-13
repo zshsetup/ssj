@@ -573,25 +573,56 @@ pub fn parse_sessions(args: impl IntoIterator<Item = String>) -> Result<Args, St
     Ok(args)
 }
 
+/// Appends `flag` and `value` to `words`.
+fn pair(words: &mut Vec<String>, flag: &str, value: String) {
+    words.extend([flag.to_owned(), value]);
+}
+
+/// Returns `path` as a word.
+fn word(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 impl SshOptions {
     /// Applies the `ssh` options to `args`.
     fn apply(self, args: &mut Args) -> Result<(), String> {
-        if let Some(user) = self.login {
+        if let Some(user) = &self.login {
             args.destination = format!("{user}@{}", args.host());
         }
         // `-p` wins over the port of an `ssh://` destination.
         if let Some(port) = self.port {
             args.ssh_port = Some(port);
         }
+        (args.ssh_options, args.jump_options) = self.ssh_words();
+        args.forward_options.extend(self.forward_words());
+        // `-E` gets the `-v` output of `ssj` too.
+        args.log_file = self.ssh_log_file;
+        // `-f` implies `-n`, as with `ssh`.
+        args.null_input = self.null_input || self.fork;
+        args.no_command = self.no_command;
+        (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
+        args.subsystem = self.subsystem;
+        args.master = self.master > 0;
+        if self.stdio_forward.len() > 1 {
+            return Err("stdio forward already specified".to_owned());
+        }
+        if let Some(spec) = self.stdio_forward.into_iter().next() {
+            let target = crate::forward::parse_stdio_target(&spec)
+                .ok_or_else(|| format!("Bad stdio forwarding specification '{spec}'"))?;
+            // `-W` implies `-N`, and `ssh -G` applies its forward settings.
+            args.forward_options.extend(["-W".to_owned(), spec]);
+            (args.stdio_forward, args.no_command) = (Some(target), true);
+        }
+        Ok(())
+    }
+
+    /// Returns the words for every `ssh` to the destination, and those for a jump host.
+    fn ssh_words(&self) -> (Vec<String>, Vec<String>) {
         let mut words = Vec::new();
         let mut jump = Vec::new();
-        let pair = |words: &mut Vec<String>, flag: &str, value: String| {
-            words.extend([flag.to_owned(), value]);
-        };
-        if let Some(file) = self.config_file {
-            let file = file.to_string_lossy().into_owned();
-            pair(&mut words, "-F", file.clone());
-            pair(&mut jump, "-F", file);
+        if let Some(file) = &self.config_file {
+            pair(&mut words, "-F", word(file));
+            pair(&mut jump, "-F", word(file));
         }
         for (set, flag) in [(self.ipv4, "-4"), (self.ipv6, "-6")] {
             if set {
@@ -611,66 +642,45 @@ impl SshOptions {
             }
         }
         for (value, flag) in [
-            (self.bind_interface, "-B"),
-            (self.bind_address, "-b"),
-            (self.ciphers, "-c"),
-            (self.jump, "-J"),
-            (self.macs, "-m"),
-            (self.tag, "-P"),
-            (self.control_path, "-S"),
-            (
-                self.ssh_log_file
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned()),
-                "-E",
-            ),
-            (self.pkcs11.map(|p| p.to_string_lossy().into_owned()), "-I"),
+            (self.bind_interface.clone(), "-B"),
+            (self.bind_address.clone(), "-b"),
+            (self.ciphers.clone(), "-c"),
+            (self.jump.clone(), "-J"),
+            (self.macs.clone(), "-m"),
+            (self.tag.clone(), "-P"),
+            (self.control_path.clone(), "-S"),
+            (self.ssh_log_file.as_deref().map(word), "-E"),
+            (self.pkcs11.as_deref().map(word), "-I"),
         ] {
             if let Some(value) = value {
                 pair(&mut words, flag, value);
             }
         }
-        for file in self.identity {
-            pair(&mut words, "-i", file.to_string_lossy().into_owned());
+        for file in &self.identity {
+            pair(&mut words, "-i", word(file));
         }
-        for option in self.option {
-            pair(&mut words, "-o", option);
+        for option in &self.option {
+            pair(&mut words, "-o", option.clone());
         }
-        // `ssh -G` merges the forwards with those of the config.
-        let mut forwards = Vec::new();
+        (words, jump)
+    }
+
+    /// Returns the forward options, which `ssh -G` merges with those of the config.
+    fn forward_words(&self) -> Vec<String> {
+        let mut words = Vec::new();
         if self.gateway_ports {
-            forwards.push("-g".to_owned());
+            words.push("-g".to_owned());
         }
-        for forward in self.local_forward {
-            pair(&mut forwards, "-L", forward);
+        for (forwards, flag) in [
+            (&self.local_forward, "-L"),
+            (&self.dynamic_forward, "-D"),
+            (&self.remote_forward, "-R"),
+        ] {
+            for forward in forwards {
+                pair(&mut words, flag, forward.clone());
+            }
         }
-        for forward in self.dynamic_forward {
-            pair(&mut forwards, "-D", forward);
-        }
-        for forward in self.remote_forward {
-            pair(&mut forwards, "-R", forward);
-        }
-        // `-E` gets the `-v` output of `ssj` too.
-        args.log_file = self.ssh_log_file.clone();
-        (args.ssh_options, args.jump_options) = (words, jump);
-        args.forward_options.extend(forwards);
-        // `-f` implies `-n`, as with `ssh`.
-        args.null_input = self.null_input || self.fork;
-        args.no_command = self.no_command;
-        (args.fork, args.foreground_pid) = (self.fork, self.foreground_pid);
-        args.subsystem = self.subsystem;
-        args.master = self.master > 0;
-        if self.stdio_forward.len() > 1 {
-            return Err("stdio forward already specified".to_owned());
-        }
-        if let Some(spec) = self.stdio_forward.into_iter().next() {
-            let target = crate::forward::parse_stdio_target(&spec)
-                .ok_or_else(|| format!("Bad stdio forwarding specification '{spec}'"))?;
-            // `-W` implies `-N`, and `ssh -G` applies its forward settings.
-            args.forward_options.extend(["-W".to_owned(), spec]);
-            (args.stdio_forward, args.no_command) = (Some(target), true);
-        }
-        Ok(())
+        words
     }
 }
 
