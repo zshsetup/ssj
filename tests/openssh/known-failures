@@ -1,22 +1,18 @@
-# Regress tests of OpenSSH that fail with ssj as ssh, by cause. check_failures.py fails a run when
-# another test fails or does not end in time. See "Known limits" in the README.
+# OpenSSH regress tests that fail with ssj as ssh, by cause (see README.md).
 
-# the shell does not get SSH_USER_AUTH: sshd removes its file when the login that started the
-# session ends
+# sshd removes the SSH_USER_AUTH file when the login ends
 authinfo
-# a forced command in authorized_keys or ForceCommand in sshd_config runs in place of the server
+# a forced command runs instead of the server
 key-options
 cert-userkey
 agent-restrict
 forcecommand
-# a command keeps running when its connection ends, so the ChannelTimeout of sshd does not end it
+# a command outlives its connection, so ChannelTimeout does not end it
 channel-timeout
-# ssj-server follows the forwarding rules of sshd_config, but cannot read those of the key of the
-# login in authorized_keys (permitopen=, permitlisten=, no-port-forwarding, restrict)
+# ssj-server cannot read the forwarding options of authorized_keys
 cfgmatchlisten
 forward-control
-# the master of -M is ssj, whose session the UnusedConnectionTimeout of sshd does not end
+# UnusedConnectionTimeout does not end the session of an ssj master
 connection-timeout
-# the master of -M is ssj, which has no SSH connection whose algorithms -O conninfo could name,
-# and which refuses -O proxy
+# an ssj master has no SSH algorithms to report, and refuses -O proxy
 multiplex

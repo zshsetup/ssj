@@ -1,34 +1,21 @@
 #!/bin/bash
-# Runs the regress tests of OpenSSH with ssj in place of ssh, one test at a time, inside the
-# container of tests/openssh/run.sh.
+# Runs the OpenSSH regress tests with ssj as ssh, one at a time, in the container of run.sh.
 #
 #   regress.sh OUT [TEST...]
 #
-# SSJ_PROTOCOL is the protocol of the build in /target/release, which names the server file.
-# OUT gets results.tsv (test, result, calls of ssj, calls passed to the real ssh, seconds) and a
-# directory with the log of each test. Without TEST every test of LTESTS in regress/Makefile runs. A result is
-#   pass          the test passed
-#   fail          the test failed
-#   passed-on     the test passed, and ssj passed each of its calls on to the real ssh
-#   not-client    the test never ran ssh: it is about sshd, ssh-keygen, ssh-agent, ...
-#   skipped       the test skipped itself (no sudo, no PKCS#11 library, ...)
-#   timeout       the test did not end within TEST_TIMEOUT seconds
+# SSJ_PROTOCOL names the server file. OUT gets results.tsv and the logs of each test.
 set -u
 out=$1
 shift
 build=$HOME/openssh-portable
 mkdir -p "$out/logs"
 
-# the real ssh is in /usr/local/bin (see the Dockerfile), and the one in the build directory
-# becomes a wrapper that counts its calls and keeps what ssj says on stderr. ssj, run as ssh, runs
-# the next ssh in PATH after itself.
+# the ssh of the build becomes a wrapper that logs its calls and the stderr of ssj.
 mkdir -p "$HOME/ssj/bin"
 cp /target/release/ssj "$HOME/ssj/bin/ssj"
 ln -sf ssj "$HOME/ssj/bin/ssh"
 export PATH="$HOME/ssj/bin:$PATH"
-# test-exec.sh runs `ssh -Q` to set up every test, which ssj passes to the real ssh, and ssj asks
-# each ssh before it in PATH for -V to skip itself, so neither counts as a call. A call starts
-# with its process id, by which /usr/local/bin/ssh tells a call that ssj passes on.
+# queries are not calls. A call starts with its pid, by which real-ssh.sh tells it was passed on.
 cat > "$build/ssh" <<'WRAPPER'
 #!/bin/bash
 query=
@@ -40,22 +27,18 @@ exec -a ssh "$HOME/ssj/bin/ssj" "$@" 2> >(tee -a "${SSJ_REGRESS_ERRORS:-/dev/nul
 WRAPPER
 chmod 755 "$build/ssh"
 
-# the server that ssj starts on the host, which is this container as the same user
+# the host is this container, as the same user
 data=$HOME/.local/share/ssj/bin
 mkdir -p "$data" "$HOME/.config/ssj"
 cp /target/release/ssj-server "$data/ssj-server-p$SSJ_PROTOCOL"
 chmod 700 "$data/ssj-server-p$SSJ_PROTOCOL"
-# test-exec.sh puts the build directory first in PATH, where ssh is the wrapper: ssj finds out
-# by its answer to -V that the wrapper is ssj, and runs the real ssh after it. The server is in
-# place, so ssj never installs one.
 export SSJ_AUTO_INSTALL=never
-# ssj-server follows the config of the sshd of the tests, which the logins go through
-# (ProxyCommand sshd -i -f sshd_proxy): its AcceptEnv and its Subsystem lines.
+# ssj-server follows the sshd config of the tests.
 printf 'sshd_config = "%s/regress/sshd_proxy"\n' "$build" > "$HOME/.config/ssj/server.toml"
 chmod 600 "$HOME/.config/ssj/server.toml"
 
 if [ $# -eq 0 ]; then
-    # the words of LTESTS, which spans lines that end in a backslash
+    # LTESTS spans lines that end in a backslash
     # shellcheck disable=SC2046 # the words are split on purpose
     set -- $(sed -n '/^LTESTS=/,/[^\\]$/p' "$build/regress/Makefile" | sed 's/^LTESTS=//; s/\\//g')
 fi
@@ -85,13 +68,13 @@ for test in "$@"; do
     else
         result=fail
     fi
-    # a test that passes without ssj says nothing about it either
+    # a test that passes without calling ssj says nothing about it
     if [ "$result" = pass ] && [ "$count" = 0 ]; then
         if [ "$passed_on" = 0 ]; then result=not-client; else result="passed-on"; fi
     fi
     grep -q '^SKIPPED' "$out/logs/$test.log" && result=skipped
     printf '%s\t%s\t%s\t%s\t%s\n' "$test" "$result" "$count" "$passed_on" "$seconds" | tee -a "$out/results.tsv"
-    # the logs of the tests, which the next test would overwrite
+    # the next test would overwrite the logs
     cp "$build"/regress/failed-*.log "$out/logs/" 2>/dev/null
     rm -f "$build"/regress/failed-*.log
     pkill -u tester -f 'sshd|ssj-server' 2>/dev/null
