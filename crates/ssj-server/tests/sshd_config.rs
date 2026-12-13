@@ -191,6 +191,25 @@ fn the_forwards_follow_allow_tcp_forwarding_permit_open_and_permit_listen() {
     assert!(rules("PermitListen *\n").may_listen(&at(None, 0)).is_ok());
     assert!(rules("PermitOpen none\n").may_open(&tcp("db", 1)).is_err());
 
+    // `PermitOpen` compares hosts exactly, and sshd refuses a bare port or port 0.
+    let exact = rules("PermitOpen db*:5432\n");
+    assert!(exact.may_open(&tcp("db*", 5432)).is_ok());
+    assert!(exact.may_open(&tcp("dbx", 5432)).is_err());
+    assert!(rules("PermitOpen db:1\n").may_open(&tcp("DB", 1)).is_err());
+    assert!(
+        rules("PermitOpen 5432\n")
+            .may_open(&tcp("db", 5432))
+            .is_err()
+    );
+    assert!(rules("PermitOpen db:0\n").may_open(&tcp("db", 0)).is_err());
+
+    // `PermitListen` takes patterns, lowercases the asked host, and reads `*` as no address.
+    let pattern = rules("PermitListen 127.0.0.*:9000 *:9001 localhost:9002\n");
+    assert!(pattern.may_listen(&at(Some("127.0.0.1"), 9000)).is_ok());
+    assert!(pattern.may_listen(&at(Some("*"), 9001)).is_ok());
+    assert!(pattern.may_listen(&at(Some("*"), 9002)).is_err());
+    assert!(pattern.may_listen(&at(Some("LOCALHOST"), 9002)).is_ok());
+
     // an applying block overrides the main config, and an unknown one counts as its strictest.
     let matched = rules("PermitOpen db:1\nMatch User me\n    PermitOpen db:2\n");
     assert!(matched.may_open(&tcp("db", 2)).is_ok() && matched.may_open(&tcp("db", 1)).is_err());

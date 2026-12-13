@@ -1324,13 +1324,16 @@ end the socket after the last byte, and a stream that failed stops both tasks.
   login (`sshd_config::Forwarding`): `DisableForwarding`, `AllowTcpForwarding` and
   `AllowStreamLocalForwarding` (`local` for the streams that the client opens, `remote` for the
   listeners), `PermitOpen` for the targets of the streams, and `PermitListen` for the listeners,
-  with `any`, `none`, and `HOST:PORT` (`*` for any host or port; a port that the server picks only
-  with `*`). The `Match` blocks count as for the subsystems; one that only sshd can check counts
-  with what it allows least, and `PermitOpen` or `PermitListen` in one allows nothing. A refusal
-  says `administratively prohibited`, as sshd does. A config that cannot be read allows what sshd
-  allows by default, which is all. `permitopen=` and `permitlisten=` of `authorized_keys` are not
-  read: the server does not know the key of the login. The user could make the same connections
-  with any program on the host, so this is the rule of the admin and not a wall.
+  with `any`, `none`, and `HOST:PORT` (`*` for any port; a port that the server picks only with
+  `*`). `PermitOpen` compares the host exactly, with `*` for any. `PermitListen` matches it as a
+  pattern, reads a bare `PORT` as `*:PORT`, and checks a listener without an address as
+  `localhost`, and one at `*` as an empty host, as sshd does. The `Match` blocks count as for the
+  subsystems; one that only sshd can check counts with what it allows least, and `PermitOpen` or
+  `PermitListen` in one allows nothing. A refusal says `administratively prohibited`, as sshd does.
+  A config that cannot be read allows what sshd allows by default, which is all. `permitopen=` and
+  `permitlisten=` of `authorized_keys` are not read: the server does not know the key of the
+  login. The user could make the same connections with any program on the host, so this is the
+  rule of the admin and not a wall.
 
 ### Shared connections (`-M` and `-O`)
 
@@ -1349,9 +1352,9 @@ passes `-O` on to it, ask it unchanged. The protocol is version 4. Its hello nam
 `ControlMaster auto` does not, and the logins of `ssj` use a master of `ssh` as before. Three
 regress tests are known failures: `multiplex` reads the algorithms of SSH from `-O conninfo`,
 which a master of `ssj` does not have, and asks for `-O proxy` (the client speaks the connection
-protocol of SSH to the master), which is refused; `forward-control` and `connection-timeout`
-check limits of sshd (`PermitOpen`, `AllowTcpForwarding`, `UnusedConnectionTimeout`), which a
-master in `ssj-server` does not follow, as with `cfgmatch`.
+protocol of SSH to the master), which is refused; `forward-control` sets `permitopen=` and
+`permitlisten=` in `authorized_keys`, which `ssj-server` cannot read, and `connection-timeout`
+waits for `UnusedConnectionTimeout` of sshd, which does not end the session of an `ssj` master.
 
 - The socket is bound under a name of its own and linked to the path once it is ready, as `ssh`
   does, so a socket at the path, of another master or a stale one, is never taken over

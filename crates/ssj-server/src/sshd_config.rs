@@ -344,15 +344,16 @@ impl Allow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Permit {
     Any,
-    /// Hosts and ports, where `None` is `*`. `PermitListen PORT` has no host.
-    List(Vec<(Option<String>, Option<u16>)>),
+    /// Hosts and ports, where port `None` is `*`.
+    List(Vec<(String, Option<u16>)>),
 }
 
 impl Permit {
-    /// Parses `any`, `none`, or a list of `HOST:PORT`, `[HOST]:PORT`, or `PORT`.
+    /// Parses `any`, `none`, or a list of `HOST:PORT` or `[HOST]:PORT`, and for `listen` also
+    /// `PORT`, which sshd reads as `*:PORT`.
     ///
     /// Returns `None` for a list that sshd would refuse.
-    fn parse(value: &str) -> Option<Self> {
+    fn parse(value: &str, listen: bool) -> Option<Self> {
         let mut entries = Vec::new();
         for word in value.split_whitespace() {
             match word.to_ascii_lowercase().as_str() {
@@ -361,34 +362,44 @@ impl Permit {
                 _ => {}
             }
             let (host, port) = match word.rsplit_once(':') {
-                Some((host, port)) => {
-                    let host = host.trim_start_matches('[').trim_end_matches(']');
-                    (Some(host.to_owned()), port)
-                }
-                None => (None, word),
+                Some((host, port)) => (host.trim_start_matches('[').trim_end_matches(']'), port),
+                None if listen => ("*", word),
+                None => return None,
             };
             let port = match port {
                 "*" => None,
-                port => Some(port.parse().ok()?),
+                port => Some(port.parse().ok().filter(|p| *p != 0)?),
             };
-            entries.push((host.filter(|h| h != "*"), port));
+            entries.push((host.to_owned(), port));
         }
         Some(Self::List(entries))
     }
 
-    /// Whether `host` and `port` are permitted. Port 0 needs an entry for any port, as in sshd.
-    fn lets(&self, host: &str, port: u16) -> bool {
+    /// Whether an entry with a host that `host_ok` accepts permits `port`. Port 0 needs an entry
+    /// for any port, as in sshd.
+    fn lets(&self, port: u16, host_ok: impl Fn(&str) -> bool) -> bool {
         let Self::List(entries) = self else {
             return true;
         };
-        entries.iter().any(|(h, p)| {
-            let host_ok = h.as_deref().is_none_or(|h| wildcard_case(h, host));
-            let port_ok = match p {
-                None => true,
-                Some(p) => port != 0 && *p == port,
-            };
-            host_ok && port_ok
-        })
+        entries
+            .iter()
+            .any(|(host, p)| p.is_none_or(|p| p == port) && host_ok(host))
+    }
+
+    /// Whether `PermitOpen` permits `host` and `port`: the host is `*` or equal, as in sshd.
+    fn lets_open(&self, host: &str, port: u16) -> bool {
+        self.lets(port, |entry| entry == "*" || entry == host)
+    }
+
+    /// Whether `PermitListen` permits a listener at `host` and `port`, where no host is
+    /// `localhost` and `*` is empty, as in sshd.
+    fn lets_listen(&self, host: Option<&str>, port: u16) -> bool {
+        let host = match host {
+            None => "localhost".to_owned(),
+            Some("*") => String::new(),
+            Some(host) => host.to_ascii_lowercase(),
+        };
+        self.lets(port, |entry| glob(entry, &host))
     }
 }
 
@@ -433,7 +444,7 @@ impl Forwarding {
     pub fn may_open(&self, target: &ssj_proto::stream::Target) -> Result<(), &'static str> {
         use ssj_proto::stream::Target;
         let allowed = match target {
-            Target::Tcp { host, port } => self.tcp.local() && self.open.lets(host, *port),
+            Target::Tcp { host, port } => self.tcp.local() && self.open.lets_open(host, *port),
             Target::Unix(_) => self.unix.local(),
             // only the server opens these.
             Target::Forward(_) => false,
@@ -450,8 +461,7 @@ impl Forwarding {
         use ssj_proto::stream::ListenAt;
         let allowed = match at {
             ListenAt::Tcp { host, port } => {
-                let host = host.as_deref().unwrap_or("localhost");
-                self.tcp.remote() && self.listen.lets(host, *port)
+                self.tcp.remote() && self.listen.lets_listen(host.as_deref(), *port)
             }
             ListenAt::Unix(_) => self.unix.remote(),
         };
@@ -488,21 +498,21 @@ pub fn forwarding(config: &SshdConfig) -> Forwarding {
             .filter_map(Allow::parse)
             .fold(known, Allow::and)
     };
-    let permit = |keyword: &str| {
+    let permit = |keyword: &str, listen: bool| {
         if config.unknown_values(keyword).next().is_some() {
             return Permit::List(Vec::new());
         }
         let value = config.value(keyword, false);
         // a list that sshd would refuse permits nothing.
         value.map_or(Permit::Any, |v| {
-            Permit::parse(v).unwrap_or(Permit::List(Vec::new()))
+            Permit::parse(v, listen).unwrap_or(Permit::List(Vec::new()))
         })
     };
     Forwarding {
         tcp: allow("allowtcpforwarding"),
         unix: allow("allowstreamlocalforwarding"),
-        open: permit("permitopen"),
-        listen: permit("permitlisten"),
+        open: permit("permitopen", false),
+        listen: permit("permitlisten", true),
     }
 }
 
@@ -557,9 +567,11 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
 /// Whether `text` matches the shell `pattern` with `*` and `?`, where a leading dot must match
 /// literally.
 pub fn wildcard(pattern: &str, text: &str) -> bool {
-    if text.starts_with('.') && !pattern.starts_with('.') {
-        return false;
-    }
+    (!text.starts_with('.') || pattern.starts_with('.')) && glob(pattern, text)
+}
+
+/// Whether `text` matches `pattern` with `*` and `?`, as `match_pattern` of OpenSSH.
+fn glob(pattern: &str, text: &str) -> bool {
     let (pattern, text): (Vec<char>, Vec<char>) =
         (pattern.chars().collect(), text.chars().collect());
     let (mut p, mut t) = (0, 0);
