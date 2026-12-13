@@ -56,13 +56,15 @@ pub struct Config {
     /// Absolute path of the shell, such as "/bin/zsh". Default: $SHELL.
     #[config(deserialize_with = shell)]
     pub shell: Option<PathBuf>,
-    /// Absolute path of the config of sshd, where the subsystems of -s are found. Default:
-    /// "/etc/ssh/sshd_config".
+    /// Absolute path of the config of sshd, where the subsystems of -s and AcceptEnv are found.
+    /// Default: "/etc/ssh/sshd_config".
     #[config(deserialize_with = shell)]
     pub sshd_config: Option<PathBuf>,
-    /// Variables of the client that the shell gets, as patterns. Only the file sets it.
-    #[config(default = ["TERM", "LANG", "LC_*"], deserialize_with = accept_env)]
-    pub accept_env: EnvFilter,
+    /// Variables of the client that the shell gets, as patterns. Default: AcceptEnv of the
+    /// config of sshd and TERM, or TERM, LANG, and LC_* where it cannot be read. Only the file
+    /// sets it.
+    #[config(deserialize_with = accept_env)]
+    pub accept_env: Option<EnvFilter>,
     /// Whether the client may forward connections through the server (-L, -D, and -R), as
     /// AllowTcpForwarding of sshd. Only the file sets it.
     #[config(default = true)]
@@ -76,6 +78,9 @@ parsed!(live_backlog, usize => usize, check_live_backlog);
 parsed!(shell, String => PathBuf, |s| {
     if s.starts_with('/') { Ok(PathBuf::from(s)) } else { Err("must be an absolute path".to_owned()) }
 });
+/// The variables of the client that a session takes where the config of sshd cannot be read.
+const DEFAULT_ACCEPT_ENV: [&str; 3] = ["TERM", "LANG", "LC_*"];
+
 parsed!(accept_env, Vec<String> => EnvFilter, |p| EnvFilter::new(p).map_err(|e| format!("{e:?}")));
 
 /// Reads a number of seconds, where `0` and `"none"` mean no limit.
@@ -121,11 +126,30 @@ impl Config {
         ssj_config::parse(text)
     }
 
+    /// Returns the variables of the client that a session takes: those of the file, else what
+    /// sshd takes (`AcceptEnv`) and `TERM`, which `ssh` passes with the terminal and not as a
+    /// variable.
+    pub fn accept_env(&self) -> EnvFilter {
+        if let Some(filter) = &self.accept_env {
+            return filter.clone();
+        }
+        let patterns = match crate::sshd_config::accept_env(self.sshd_config()) {
+            Some(mut patterns) => {
+                patterns.push("TERM".to_owned());
+                patterns
+            }
+            None => DEFAULT_ACCEPT_ENV.map(str::to_owned).to_vec(),
+        };
+        EnvFilter::new(patterns).unwrap_or_else(|_| {
+            EnvFilter::new(DEFAULT_ACCEPT_ENV.map(str::to_owned).to_vec()).expect("valid")
+        })
+    }
+
     /// Returns the path of the config of sshd.
     pub fn sshd_config(&self) -> &std::path::Path {
         self.sshd_config
             .as_deref()
-            .unwrap_or_else(|| std::path::Path::new(crate::subsystem::SSHD_CONFIG))
+            .unwrap_or_else(|| std::path::Path::new(crate::sshd_config::SSHD_CONFIG))
     }
 
     /// Reads `$XDG_CONFIG_HOME/ssj/server.toml` if it exists.

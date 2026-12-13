@@ -355,7 +355,17 @@ async fn spawn_shell<B: Backend>(
     client_env: &Env,
     agent_socket: Option<&Path>,
 ) -> io::Result<(Running<B::Shell>, Vec<String>)> {
-    let (accepted, dropped) = config.accept_env.apply(client_env);
+    let (accepted, mut dropped) = config.accept_env.apply(client_env);
+    // a variable that came with the login, which sshd took by its `AcceptEnv`, is there already.
+    let inherited = |name: &str| {
+        let sent = client_env.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
+        config
+            .template
+            .env
+            .iter()
+            .any(|(n, v)| n == name && sent.is_some_and(|sent| v == sent))
+    };
+    dropped.retain(|name| !inherited(name));
     let mut env = config.template.env.clone();
     for (name, value) in accepted.iter() {
         env.retain(|(existing, _)| existing != name);
@@ -403,7 +413,10 @@ fn dropped_notice(dropped: &[String], raw: bool) -> Vec<u8> {
     if dropped.len() > SHOWN {
         names.push_str(&format!(", and {} more", dropped.len() - SHOWN));
     }
-    let line = format!("ssj: the host does not accept {names} (accept_env in its server.toml)");
+    let line = format!(
+        "ssj: the host does not accept {names} ({})",
+        "AcceptEnv of sshd, or accept_env in its server.toml"
+    );
     if !raw {
         return format!("{line}\r\n").into_bytes();
     }

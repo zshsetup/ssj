@@ -494,9 +494,34 @@ async fn only_accepted_client_variables_reach_the_shell() {
     assert!(!text.contains("LD_PRELOAD="), "{text}");
     assert!(!text.contains("FOO=bar"), "{text}");
     // and the user is told which ones were left out, before the output of the shell.
-    let notice =
-        "ssj: the host does not accept LD_PRELOAD, FOO (accept_env in its server.toml)\r\n";
+    let notice = concat!(
+        "ssj: the host does not accept LD_PRELOAD, FOO ",
+        "(AcceptEnv of sshd, or accept_env in its server.toml)\r\n"
+    );
     assert!(text.starts_with(notice), "{text}");
+}
+
+// a variable that sshd took with the login is in the environment of the server already, and the
+// user is not told that it was left out.
+#[tokio::test]
+async fn a_variable_that_came_with_the_login_is_not_reported_as_left_out() {
+    let mut cfg = config("echo FOO=$FOO");
+    cfg.template.env.push(("FOO".into(), "bar".into()));
+    let harness = start(cfg);
+    let mut client = harness.connect().await;
+    let env = Env::new(vec![
+        ("FOO".into(), "bar".into()),
+        ("BAZ".into(), "1".into()),
+    ])
+    .unwrap();
+    client.start_with(env).await;
+    let seen = client.read_until(|s| s.exit.is_some()).await;
+    let text = String::from_utf8_lossy(&seen.output);
+    assert!(text.contains("FOO=bar"), "{text}");
+    assert!(
+        text.starts_with("ssj: the host does not accept BAZ ("),
+        "{text}"
+    );
 }
 
 #[tokio::test]

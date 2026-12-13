@@ -264,7 +264,7 @@ pub fn run_parent(args: &Args) -> ExitCode {
     // a subsystem that is not there ends here, before a session, and without a word: the client
     // asks sshd, whose answer is the one to show.
     if let Some(Program::Subsystem(name)) = input.start.as_ref().map(|s| &s.launch.program)
-        && crate::subsystem::find(name, settings.sshd_config()).is_none()
+        && crate::sshd_config::subsystem(name, settings.sshd_config()).is_none()
     {
         return ExitCode::from(ssj_proto::bootstrap::NO_SUBSYSTEM_EXIT_CODE);
     }
@@ -341,7 +341,7 @@ fn spawn_sibling(
 ) -> Result<String, String> {
     // a subsystem that is not there fails here, as for a login, and the client asks sshd.
     if let Program::Subsystem(name) = &prestart.launch.program
-        && crate::subsystem::find(name, sshd_config).is_none()
+        && crate::sshd_config::subsystem(name, sshd_config).is_none()
     {
         return Err(format!("no subsystem {name:?}"));
     }
@@ -498,7 +498,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
         .or_else(|| std::env::var_os("SHELL").map(Into::into))
         .unwrap_or_else(|| "/bin/sh".into());
     let launch = input.start.as_ref().map(|start| &start.launch);
-    let subsystem = |name: &str| crate::subsystem::find(name, settings.sshd_config());
+    let subsystem = |name: &str| crate::sshd_config::subsystem(name, settings.sshd_config());
     let sshd_config = settings.sshd_config().to_owned();
     let (program, shell_args, raw) = program_of(&args, launch, shell, subsystem);
     let config = SessionConfig {
@@ -510,7 +510,7 @@ async fn run_session(args: Args, settings: Config, input: BootstrapInput) -> Exi
             cwd: None,
         },
         raw,
-        accept_env: settings.accept_env.clone(),
+        accept_env: settings.accept_env(),
         replay_capacity: settings.replay_capacity,
         away_after: settings.away_after,
         slow_client: settings.slow_client,

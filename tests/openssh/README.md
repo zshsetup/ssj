@@ -43,6 +43,8 @@ How a run works:
   a shell on the host finds it too.
 - `ssj-server` is installed for the user of the tests, who is also the user on the host, and
   `auto_install` is `never`.
+- `ssj-server` follows the config of the sshd of the tests (`sshd_config` in its `server.toml` is
+  `regress/sshd_proxy`, which the logins go through): its `AcceptEnv` and its `Subsystem` lines.
 - Each test runs alone, with `make t-exec LTESTS=NAME`.
 
 | Result | Meaning |

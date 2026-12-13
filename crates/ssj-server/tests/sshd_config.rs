@@ -3,7 +3,7 @@ mod common;
 use std::path::Path;
 
 use common::runtime_dir;
-use ssj_server::subsystem::find;
+use ssj_server::sshd_config::subsystem as find;
 
 fn write(dir: &Path, name: &str, text: &str) -> std::path::PathBuf {
     let path = dir.join(name);
@@ -73,4 +73,23 @@ fn a_config_that_cannot_be_read_still_has_sftp_where_the_system_has_it() {
     let config = write(&dir, "sshd_config", "Subsystem sftp internal-sftp -u 022\n");
     let wanted = installed.map(|path| format!("{path} -u 022"));
     assert_eq!(find("sftp", &config), wanted);
+}
+
+#[test]
+fn accept_env_adds_up_over_includes_and_skips_match_blocks() {
+    use ssj_server::sshd_config::accept_env;
+    let dir = runtime_dir();
+    let part = write(&dir, "part.conf", "AcceptEnv EDITOR\n");
+    let config = write(
+        &dir,
+        "sshd_config",
+        &format!(
+            "AcceptEnv LANG LC_*\nInclude {}\nMatch User other\n    AcceptEnv SECRET\n",
+            part.display()
+        ),
+    );
+    let patterns = accept_env(&config).unwrap();
+    assert_eq!(patterns, ["LANG", "LC_*", "EDITOR"]);
+    // a config that cannot be read says nothing about the variables.
+    assert_eq!(accept_env(&dir.join("missing")), None);
 }

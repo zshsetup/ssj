@@ -1701,13 +1701,23 @@ them.
     `ssh`.
     `TERM` is always sent, as `ssh` sends it with the request for the terminal: a shell without it
     takes the terminal for a dumb one, and the prompt and the line editor draw wrongly.
-- Server: the accepted names come from the server config file (`server.toml` in the config
-  directory below, key `accept_env`), default: `TERM`, `LANG`, and `LC_*`. They are never taken
-  from the command line that the client passes through `ssh`, since that would let the client
-  override the filter. When the server drops variables that the client sent, it writes one line
-  to the start of the output of the session, before the shell's output (`ssj: the host does not accept FOO, BAR (accept_env in its server.toml)`; six names at most, then "and N more"). The
-  output is the one way to reach a client of any version, and a session that is joined later has
-  the line in its replay.
+- Server: the accepted names are those of `AcceptEnv` in the config of sshd (`sshd_config`
+  module: the lines add up over the files of `Include`, and `Match` blocks are skipped), and
+  `TERM`, which `ssh` passes with the terminal and not as a variable. Where a file of that config
+  cannot be read (600 on RHEL and Fedora), they are `TERM`, `LANG`, and `LC_*`. `accept_env` in
+  the server config file (`server.toml` in the config directory below) names them instead. They
+  are never taken from the command line that the client passes through `ssh`, since that would
+  let the client override the filter.
+- A session that a login starts has the variables that sshd took with the login (`SendEnv` and
+  `SetEnv` of the `ssh` of the login, filtered by `AcceptEnv`) as well, since the shell gets the
+  environment of the server. A session through a master (see "Shared connections") has no login,
+  and gets the variables of its client only through the filter of the server.
+- When the server drops variables that the client sent, it writes one line to the start of the
+  output of the session, before the shell's output: `ssj: the host does not accept FOO, BAR`,
+  with six names at most, then "and N more", and where the names come from in parentheses.
+  A variable that sshd took with the login, and which the server has already with the same value,
+  is not named. The output is the one way to reach a client of any version, and a session that is
+  joined later has the line in its replay.
 - The variables travel in the session start frame inside the encrypted QUIC connection, never in
   the `ssh` bootstrap command.
 - They are applied once, when the shell is created. After a reconnect the client does not resend
@@ -1721,7 +1731,7 @@ them.
   a pattern names without a wildcard, then the others by name; `-v` names what was left out.
 - Loader and startup variables (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, and
   `SSH_*`) are never matched by a wildcard. They are accepted only when named exactly in
-  `accept_env`.
+  `accept_env` or `AcceptEnv`.
 
 The filter is protection against mistakes and unexpected variables, not a privilege boundary.
 A client with the pinned key already has a full shell as the same user.

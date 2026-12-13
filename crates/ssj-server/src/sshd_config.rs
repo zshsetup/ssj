@@ -1,8 +1,8 @@
-//! The subsystems of `-s` (`sftp` for `sftp`, `scp`, and sshfs): what sshd would run for one, found
-//! in its config, so that `ssj-server` runs the same in a session that survives a lost
-//! connection.
+//! What the config of sshd says that `ssj-server` follows: the subsystems of `-s` (`sftp` for
+//! `sftp`, `scp`, and sshfs), and the variables of the client that a session takes
+//! (`AcceptEnv`), so that a session that survives a lost connection gets what one of sshd would.
 //!
-//! Whoever runs `ssj-server` has a shell and could start the program by hand, so running it for
+//! Whoever runs `ssj-server` has a shell and could start a subsystem by hand, so running it for
 //! them passes no rule of sshd by. A user whom sshd allows only SFTP cannot start `ssj-server`.
 
 use std::path::{Path, PathBuf};
@@ -24,15 +24,20 @@ const MAX_FILES: usize = 64;
 /// Returns the command line that runs the subsystem `name`, for the shell of the user as sshd
 /// gives it (`$SHELL -c`). `config` is the config of sshd. `None` when sshd would not know the
 /// subsystem either, or no program is there for it.
-pub fn find(name: &str, config: &Path) -> Option<String> {
-    let mut files = 0;
-    let found = read_config(config, name, &mut files);
+pub fn subsystem(name: &str, config: &Path) -> Option<String> {
+    let read = read(config);
+    // sshd takes the first value of a setting.
+    let found = read.lines.iter().find_map(|(keyword, rest)| {
+        let (subsystem, command) = rest.split_once([' ', '\t'])?;
+        (keyword == "subsystem" && subsystem == name && !command.trim().is_empty())
+            .then(|| command.trim().to_owned())
+    });
     let command = match found {
-        Found::Command(command) => command,
-        Found::Missing => return None,
-        // `sftp` is there on every system that has sshd.
-        Found::Unreadable if name == "sftp" => "internal-sftp".to_owned(),
-        Found::Unreadable => return None,
+        Some(command) => command,
+        // a file that could not be read may have had the line; `sftp` is there on every system
+        // that has sshd.
+        None if read.unreadable && name == "sftp" => "internal-sftp".to_owned(),
+        None => return None,
     };
     // `internal-sftp` runs inside sshd, and `sftp-server` is the same code as a program, which
     // takes the same arguments.
@@ -45,28 +50,49 @@ pub fn find(name: &str, config: &Path) -> Option<String> {
     }
 }
 
-/// What a config says about a subsystem.
-#[derive(Debug, PartialEq, Eq)]
-enum Found {
-    Command(String),
-    /// The config is read and has no such subsystem.
-    Missing,
-    /// The config, or a file that it includes, cannot be read.
-    Unreadable,
+/// Returns the patterns of the variables that sshd takes from a client (`AcceptEnv`, whose lines
+/// add up), or `None` when a file of the config cannot be read.
+pub fn accept_env(config: &Path) -> Option<Vec<String>> {
+    let read = read(config);
+    if read.unreadable {
+        return None;
+    }
+    let patterns = read
+        .lines
+        .iter()
+        .filter(|(keyword, _)| keyword == "acceptenv")
+        .flat_map(|(_, rest)| rest.split_whitespace().map(str::to_owned))
+        .collect();
+    Some(patterns)
 }
 
-/// Reads `path` and the files of its `Include` lines, in order, for the first `Subsystem` line of
-/// `name`, as sshd takes the first value of a setting. The lines of a `Match` block are skipped:
-/// only `sshd -T` with root knows which apply.
-fn read_config(path: &Path, name: &str, files: &mut usize) -> Found {
+/// Container for the lines of a config, with those of its `Include` files in their place.
+#[derive(Default)]
+struct Read {
+    /// The lowercase keyword and the rest of each line, outside the `Match` blocks: only
+    /// `sshd -T` with root knows which of those apply.
+    lines: Vec<(String, String)>,
+    /// A file of the config, or one that it includes, cannot be read.
+    unreadable: bool,
+}
+
+fn read(path: &Path) -> Read {
+    let mut read = Read::default();
+    let mut files = 0;
+    read_into(path, &mut read, &mut files);
+    read
+}
+
+fn read_into(path: &Path, read: &mut Read, files: &mut usize) {
     *files += 1;
     if *files > MAX_FILES {
-        return Found::Unreadable;
+        read.unreadable = true;
+        return;
     }
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Found::Unreadable;
+        read.unreadable = true;
+        return;
     };
-    let mut unreadable = false;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -76,33 +102,18 @@ fn read_config(path: &Path, name: &str, files: &mut usize) -> Found {
             .split_once([' ', '\t', '='])
             .map_or((line, ""), |(keyword, rest)| (keyword, rest.trim()));
         let rest = rest.trim_start_matches('=').trim();
-        match keyword.to_ascii_lowercase().as_str() {
+        let keyword = keyword.to_ascii_lowercase();
+        match keyword.as_str() {
             "match" => break,
-            "subsystem" => {
-                let (subsystem, command) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
-                if subsystem == name && !command.trim().is_empty() {
-                    return Found::Command(command.trim().to_owned());
-                }
-            }
             "include" => {
                 for pattern in rest.split_whitespace() {
                     for file in expand(pattern) {
-                        match read_config(&file, name, files) {
-                            Found::Command(command) => return Found::Command(command),
-                            Found::Unreadable => unreadable = true,
-                            Found::Missing => {}
-                        }
+                        read_into(&file, read, files);
                     }
                 }
             }
-            _ => {}
+            _ => read.lines.push((keyword, rest.to_owned())),
         }
-    }
-    // a file that could not be read may have had the line.
-    if unreadable {
-        Found::Unreadable
-    } else {
-        Found::Missing
     }
 }
 

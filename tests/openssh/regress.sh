@@ -49,6 +49,10 @@ chmod 700 "$data/ssj-server-p$SSJ_PROTOCOL"
 # by its answer to -V that the wrapper is ssj, and runs the real ssh after it.
 printf 'auto_install = "never"\n' > "$HOME/.config/ssj/client.toml"
 chmod 600 "$HOME/.config/ssj/client.toml"
+# ssj-server follows the config of the sshd of the tests, which the logins go through
+# (ProxyCommand sshd -i -f sshd_proxy): its AcceptEnv and its Subsystem lines.
+printf 'sshd_config = "%s/regress/sshd_proxy"\n' "$build" > "$HOME/.config/ssj/server.toml"
+chmod 600 "$HOME/.config/ssj/server.toml"
 
 if [ $# -eq 0 ]; then
     # the words of LTESTS, which spans lines that end in a backslash

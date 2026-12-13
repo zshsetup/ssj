@@ -20,7 +20,39 @@ fn defaults_apply_without_a_file() {
     assert_eq!(config.live_backlog, 1 << 20);
     assert_eq!(config.compress, ssj_net::Compress::Off);
     assert_eq!(config.congestion, ssj_net::Congestion::Auto);
-    assert!(config.accept_env.matches("TERM") && !config.accept_env.matches("PATH"));
+    // the variables follow the AcceptEnv of sshd, unless the file names them.
+    assert!(config.accept_env.is_none());
+}
+
+#[test]
+fn the_variables_of_the_client_follow_sshd_unless_the_file_names_them() {
+    let dir = std::env::temp_dir().join(format!("ssj-accept-env-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sshd_config = dir.join("sshd_config");
+    std::fs::write(&sshd_config, "AcceptEnv LANG LC_*\nAcceptEnv _XXX_TEST\n").unwrap();
+    let sshd = sshd_config.to_str().unwrap();
+    let config = Config::from_text("")
+        .unwrap()
+        .with(&flags(&["--sshd-config", sshd]));
+    let accepted = config.accept_env();
+    // the lines add up, as in sshd, and TERM comes with the terminal in `ssh`.
+    for name in ["LANG", "LC_ALL", "_XXX_TEST", "TERM"] {
+        assert!(accepted.matches(name), "{name}");
+    }
+    assert!(!accepted.matches("EDITOR"));
+    // the file decides when it names them.
+    let named = Config::from_text("accept_env = [\"EDITOR\"]").unwrap();
+    let named = named.with(&flags(&["--sshd-config", sshd]));
+    assert!(named.accept_env().matches("EDITOR") && !named.accept_env().matches("LANG"));
+    // where the config of sshd cannot be read, the usual ones.
+    let missing = dir.join("missing");
+    let missing = missing.to_str().unwrap();
+    let config = Config::from_text("")
+        .unwrap()
+        .with(&flags(&["--sshd-config", missing]));
+    let accepted = config.accept_env();
+    assert!(accepted.matches("TERM") && accepted.matches("LC_CTYPE") && !accepted.matches("PATH"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -48,7 +80,8 @@ fn every_key_is_read() {
     assert_eq!(a.compress, ssj_net::Compress::Off);
     assert_eq!(a.congestion, ssj_net::Congestion::Cubic);
     assert_eq!(a.shell.as_deref(), Some(std::path::Path::new("/bin/zsh")));
-    assert!(config.accept_env.matches("EDITOR") && !config.accept_env.matches("LANG"));
+    let accepted = config.accept_env();
+    assert!(accepted.matches("EDITOR") && !accepted.matches("LANG"));
 }
 
 #[test]
