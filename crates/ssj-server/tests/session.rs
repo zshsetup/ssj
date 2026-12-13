@@ -1219,19 +1219,19 @@ async fn a_client_that_goes_silent_is_given_up_and_the_detached_timeout_starts()
 #[tokio::test]
 async fn a_client_that_pings_is_not_given_up() {
     let mut cfg = config("cat");
-    cfg.lost_after = Duration::from_millis(400);
-    cfg.detached_timeout = Some(Duration::from_millis(600));
+    cfg.lost_after = Duration::from_secs(1);
+    cfg.detached_timeout = Some(Duration::from_millis(1500));
     let harness = start(cfg);
     let mut client = harness.connect().await;
     client.start().await;
 
-    // silence of 1.5 s in total, but never 400 ms at a time.
-    for _ in 0..15 {
+    // no output for 3 s, longer than both limits together, but a ping every 100 ms.
+    for _ in 0..30 {
         client.send(ClientFrame::Ping).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let seen = client.read_until(|s| s.pongs >= 15).await;
-    assert!(seen.pongs >= 15 && !seen.closed, "{seen:?}");
+    let seen = client.read_until(|s| s.pongs >= 30).await;
+    assert!(seen.pongs >= 30 && !seen.closed, "{seen:?}");
     assert!(!harness.session.is_finished());
 }
 
