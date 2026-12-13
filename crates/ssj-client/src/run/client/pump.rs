@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use ssj_proto::compress::inflate;
 use ssj_proto::pipes::Channel;
-use ssj_proto::stream::{ListenAt, StreamId, Target};
-use ssj_proto::{ClientFrame, ServerFrame, WindowSize};
+use ssj_proto::stream::{ListenAt, StreamFrame, StreamId, Target};
+use ssj_proto::{ClientFrame, ExitStatus, ServerFrame, WindowSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::error::Elapsed;
@@ -368,19 +368,13 @@ impl Client {
             self.clear_status().await;
         }
         vlog!(3, "<- {}", server_frame_name(&frame));
-        // compressed output is the same as plain output once it is inflated.
-        let frame = match frame {
-            ServerFrame::Compressed(packed) => ServerFrame::Output(
-                inflate(&packed)
-                    .map_err(|e| format!("the server sent bad compressed output: {e:?}"))?,
-            ),
-            other => other,
-        };
         match frame {
-            ServerFrame::Output(data) if self.params.raw => {
-                return self.write_records(data, link).await;
+            ServerFrame::Output(data) => return self.on_output(data, link).await,
+            ServerFrame::Compressed(packed) => {
+                let data = inflate(&packed)
+                    .map_err(|e| format!("the server sent bad compressed output: {e:?}"))?;
+                return self.on_output(data, link).await;
             }
-            ServerFrame::Output(data) => self.show_output(data, link).await?,
             ServerFrame::InputAck(offset) => {
                 self.input
                     .ack(offset)
@@ -411,66 +405,101 @@ impl Client {
                 vlog!(1, "`ssjs detach` was run for this session: leaving it");
                 return Ok(Some(Pumped::Done(Finished::Detached)));
             }
-            ServerFrame::Exit(status) => {
-                // with `ExitOnForwardFailure`, a failed remote forward decides the exit, as with
-                // `ssh`.
-                if self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a) {
-                    vlog!(
-                        1,
-                        "the command ended: waiting for the answers to the remote forwards"
-                    );
-                    self.held_exit = Some(exit_code(status));
-                    return Ok(None);
-                }
-                link.send(ClientFrame::Close);
-                return Ok(Some(Pumped::Done(Finished::Exited(exit_code(status)))));
-            }
+            ServerFrame::Exit(status) => return Ok(self.on_exit(status, link)),
             ServerFrame::Error(code) => {
                 return Err(format!("the server ended the session: {code:?}"));
             }
             ServerFrame::Welcome(_) => return Err("the server sent a second welcome".to_owned()),
-            ServerFrame::Stream(frame) => {
-                let handled = self
-                    .hub
-                    .handle(frame)
-                    .map_err(|_| "the server broke the rules of the streams".to_owned())?;
-                for (id, target) in handled.opens {
-                    self.connect_stream(id, &target);
-                }
-                for (id, reason) in handled.refused {
-                    if self.stdio.as_ref().is_some_and(|(stdio, _)| *stdio == id) {
-                        link.send(ClientFrame::Hangup);
-                        let message = format!("stdio forwarding failed: {reason}");
-                        return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
-                    }
-                    vlog!(1, "forward: the host did not connect: {reason}");
-                }
-            }
+            ServerFrame::Stream(frame) => return self.on_streams(frame, link),
             ServerFrame::Listening { index, port } => {
-                if self.answer_added(index, Ok(port)) {
-                    return Ok(None);
-                }
-                self.on_listening(index, port);
-                if let Some(code) = self.held_exit.filter(|_| self.answered.iter().all(|a| *a)) {
-                    link.send(ClientFrame::Close);
-                    return Ok(Some(Pumped::Done(Finished::Exited(code))));
-                }
+                return Ok(self.on_listen_answer(index, Ok(port), link));
             }
             ServerFrame::Spawned { request, connect } => self.answer_spawn(request, Ok(connect)),
             ServerFrame::SpawnFailed { request, reason } => self.answer_spawn(request, Err(reason)),
             ServerFrame::ListenFailed { index, reason } => {
-                if self.answer_added(index, Err(&reason)) {
-                    return Ok(None);
-                }
-                if let Some(message) = self.on_listen_failed(index, &reason) {
-                    link.send(ClientFrame::Hangup);
-                    return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
-                }
+                return Ok(self.on_listen_answer(index, Err(reason), link));
             }
-            // turned into output above.
-            ServerFrame::Compressed(_) => unreachable!("inflated above"),
         }
         Ok(None)
+    }
+
+    /// Passes output on, as records for a session without a terminal.
+    async fn on_output(
+        &mut self,
+        data: Vec<u8>,
+        link: &mut Link,
+    ) -> Result<Option<Pumped>, String> {
+        if self.params.raw {
+            return self.write_records(data, link).await;
+        }
+        self.show_output(data, link).await?;
+        Ok(None)
+    }
+
+    /// Ends the session with the command, unless answers to remote forwards are due.
+    fn on_exit(&mut self, status: ExitStatus, link: &mut Link) -> Option<Pumped> {
+        // with `ExitOnForwardFailure`, a failed remote forward decides the exit, as with `ssh`.
+        if self.params.remote.exit_on_failure && !self.answered.iter().all(|a| *a) {
+            vlog!(
+                1,
+                "the command ended: waiting for the answers to the remote forwards"
+            );
+            self.held_exit = Some(exit_code(status));
+            return None;
+        }
+        link.send(ClientFrame::Close);
+        Some(Pumped::Done(Finished::Exited(exit_code(status))))
+    }
+
+    /// Opens the streams that the server asks for, and ends the session when `-W` is refused.
+    fn on_streams(
+        &mut self,
+        frame: StreamFrame,
+        link: &mut Link,
+    ) -> Result<Option<Pumped>, String> {
+        let handled = self
+            .hub
+            .handle(frame)
+            .map_err(|_| "the server broke the rules of the streams".to_owned())?;
+        for (id, target) in handled.opens {
+            self.connect_stream(id, &target);
+        }
+        for (id, reason) in handled.refused {
+            if self.stdio.as_ref().is_some_and(|(stdio, _)| *stdio == id) {
+                link.send(ClientFrame::Hangup);
+                let message = format!("stdio forwarding failed: {reason}");
+                return Ok(Some(Pumped::Done(Finished::ForwardFailed(message))));
+            }
+            vlog!(1, "forward: the host did not connect: {reason}");
+        }
+        Ok(None)
+    }
+
+    /// Handles the answer of the server to remote forward `index`.
+    fn on_listen_answer(
+        &mut self,
+        index: u32,
+        answer: Result<u16, String>,
+        link: &mut Link,
+    ) -> Option<Pumped> {
+        if self.answer_added(index, answer.as_ref().copied().map_err(String::as_str)) {
+            return None;
+        }
+        match answer {
+            Ok(port) => {
+                self.on_listening(index, port);
+                let code = self
+                    .held_exit
+                    .filter(|_| self.answered.iter().all(|a| *a))?;
+                link.send(ClientFrame::Close);
+                Some(Pumped::Done(Finished::Exited(code)))
+            }
+            Err(reason) => {
+                let message = self.on_listen_failed(index, &reason)?;
+                link.send(ClientFrame::Hangup);
+                Some(Pumped::Done(Finished::ForwardFailed(message)))
+            }
+        }
     }
 
     /// Writes output to the terminal, with the frames that are waiting behind it.
