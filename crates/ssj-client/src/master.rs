@@ -480,27 +480,24 @@ struct Asked {
     env: Vec<String>,
 }
 
-/// Runs a sibling session on the file descriptors of the client until it ends.
-///
-/// A client that leaves hangs the session up.
-async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Shared) {
-    let mut descriptors = Vec::new();
-    for _ in 0..3 {
-        match receive_descriptor(&stream).await {
-            Ok(descriptor) => descriptors.push(descriptor),
-            Err(_) => return,
-        }
-    }
-    let [stdin, stdout, stderr] = <[OwnedFd; 3]>::try_from(descriptors).expect("three");
-    let reply = |reply: Reply| mux::encode_reply(&reply);
-    let Some(sessions_of) = shared.sessions_of.clone() else {
-        let refusal = refused(id, "a new session through this ssj master");
-        let _ = stream.write_all(&reply(refusal)).await;
-        return;
-    };
+/// Container for a sibling session that the server started for a client.
+struct Started {
+    connect: ssj_proto::bootstrap::Connect,
+    port: u16,
+    env: Env,
+    size: WindowSize,
+}
+
+/// Asks the session for a sibling session, or returns the failure for the client.
+async fn spawn_sibling(
+    id: u32,
+    asked: &Asked,
+    stdin: &OwnedFd,
+    shared: &Shared,
+) -> Result<Started, Reply> {
     let size = asked
         .tty
-        .then(|| rustix::termios::tcgetwinsize(&stdin).ok())
+        .then(|| rustix::termios::tcgetwinsize(stdin).ok())
         .flatten()
         .and_then(|ws| WindowSize::new(ws.ws_row, ws.ws_col))
         .or_else(|| WindowSize::new(24, 80))
@@ -514,16 +511,11 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
     if asked.tty && !asked.term.is_empty() {
         vars.push(("TERM".to_owned(), asked.term.clone()));
     }
-    let Ok(env) = Env::new(vars) else {
-        let _ = stream
-            .write_all(&reply(failure(id, "the environment is too large")))
-            .await;
-        return;
-    };
+    let env = Env::new(vars).map_err(|_| failure(id, "the environment is too large"))?;
     let program = match (asked.subsystem, asked.command.is_empty()) {
-        (true, _) => Program::Subsystem(asked.command),
+        (true, _) => Program::Subsystem(asked.command.clone()),
         (false, true) => Program::Shell,
-        (false, false) => Program::Command(asked.command),
+        (false, false) => Program::Command(asked.command.clone()),
     };
     // the mux protocol does not carry `Compression`.
     let launch = Launch {
@@ -538,39 +530,58 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
         launch,
         reply: answer,
     };
-    if shared.session.send(spawn).await.is_err() {
-        let _ = stream
-            .write_all(&reply(failure(id, "the session has ended")))
-            .await;
-        return;
+    let ended = || failure(id, "the session has ended");
+    shared.session.send(spawn).await.map_err(|_| ended())?;
+    let connect = answered
+        .await
+        .map_err(|_| ended())?
+        .map_err(|reason| failure(id, &reason))?;
+    let port = connect
+        .udp
+        .ok_or_else(|| failure(id, "the session has no UDP port"))?;
+    Ok(Started {
+        connect,
+        port,
+        env,
+        size,
+    })
+}
+
+/// Runs a sibling session on the file descriptors of the client until it ends.
+///
+/// A client that leaves hangs the session up.
+async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Shared) {
+    let mut descriptors = Vec::new();
+    for _ in 0..3 {
+        match receive_descriptor(&stream).await {
+            Ok(descriptor) => descriptors.push(descriptor),
+            Err(_) => return,
+        }
     }
-    let connect = match answered.await {
-        Ok(Ok(connect)) => connect,
-        Ok(Err(reason)) => {
-            let _ = stream.write_all(&reply(failure(id, &reason))).await;
-            return;
-        }
-        Err(_) => {
-            let _ = stream
-                .write_all(&reply(failure(id, "the session has ended")))
-                .await;
-            return;
-        }
-    };
-    let Some(port) = connect.udp else {
-        let _ = stream
-            .write_all(&reply(failure(id, "the session has no UDP port")))
-            .await;
+    let [stdin, stdout, stderr] = <[OwnedFd; 3]>::try_from(descriptors).expect("three");
+    let Some(sessions_of) = &shared.sessions_of else {
+        let refusal = refused(id, "a new session through this ssj master");
+        let _ = stream.write_all(&mux::encode_reply(&refusal)).await;
         return;
+    };
+    let started = match spawn_sibling(id, &asked, &stdin, shared).await {
+        Ok(started) => started,
+        Err(reply) => {
+            let _ = stream.write_all(&mux::encode_reply(&reply)).await;
+            return;
+        }
     };
     let session = shared.next_session.fetch_add(1, Ordering::Relaxed);
-    if stream
-        .write_all(&reply(Reply::SessionOpened { id, session }))
-        .await
-        .is_err()
-    {
+    let opened = mux::encode_reply(&Reply::SessionOpened { id, session });
+    if stream.write_all(&opened).await.is_err() {
         return;
     }
+    let Started {
+        connect,
+        port,
+        env,
+        size,
+    } = started;
     vlog!(
         1,
         "master: session {session} for a client ({})",
@@ -594,22 +605,7 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
         stderr,
         hangups,
     };
-    let running = crate::run::run_sibling(sibling);
-    tokio::pin!(running);
-    // the client sends nothing more, so a read returns at its end.
-    let mut byte = [0u8; 1];
-    let finished = loop {
-        tokio::select! {
-            finished = &mut running => break finished,
-            read = stream.read(&mut byte) => {
-                if matches!(read, Ok(0) | Err(_)) {
-                    vlog!(1, "master: the client of session {session} left: hanging it up");
-                    let _ = hangup.send(());
-                    break running.await;
-                }
-            }
-        }
-    };
+    let finished = run_while_connected(sibling, &mut stream, &hangup, session).await;
     let status = match finished {
         Ok(crate::run::Finished::Exited(code)) => u32::from(code),
         Ok(crate::run::Finished::Forwarded) => 0,
@@ -617,8 +613,33 @@ async fn new_session(mut stream: UnixStream, id: u32, asked: Asked, shared: &Sha
         _ => 255,
     };
     let _ = stream
-        .write_all(&reply(Reply::ExitMessage { session, status }))
+        .write_all(&mux::encode_reply(&Reply::ExitMessage { session, status }))
         .await;
+}
+
+/// Runs `sibling` until it ends, and hangs it up once the client leaves.
+async fn run_while_connected(
+    sibling: crate::run::Sibling,
+    stream: &mut UnixStream,
+    hangup: &mpsc::UnboundedSender<()>,
+    session: u32,
+) -> Result<crate::run::Finished, String> {
+    let running = crate::run::run_sibling(sibling);
+    tokio::pin!(running);
+    // the client sends nothing more, so a read returns at its end.
+    let mut byte = [0u8; 1];
+    loop {
+        tokio::select! {
+            finished = &mut running => return finished,
+            read = stream.read(&mut byte) => {
+                if matches!(read, Ok(0) | Err(_)) {
+                    vlog!(1, "master: the client of session {session} left: hanging it up");
+                    let _ = hangup.send(());
+                    return running.await;
+                }
+            }
+        }
+    }
 }
 
 /// Runs a stdio forward (`ssh -S PATH -W HOST:PORT`) on the file descriptors of the client.
