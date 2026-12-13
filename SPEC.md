@@ -472,7 +472,7 @@ protocol between client and server.
 `-v` writes its lines to the terminal, over whatever the program in the session has drawn. The
 client therefore makes the program draw again 400 milliseconds after the last such line (level 1
 and 2; level 3 logs every frame, which would never settle), by the same trick as an attach: a
-narrower window for 60 ms, then the real size. `--log-file` keeps the screen intact and needs no
+narrower window for 60 ms, then the real size. `-E FILE` keeps the screen intact and needs no
 redraw.
 
 ### Choosing a session
@@ -578,7 +578,7 @@ redraw.
   man pages, and the completions come from the definitions of `ssj` and `ssjs`. `ssj-assets` copies the tree
   without the hidden options (`completion_tree`), since the generators list those too, and
   `clap_complete` writes from it the options of each command, their values (the fixed ones of
-  `--transport`, `--local-echo`, `--congestion`, and `--compress`, and files for `--log-file`,
+  `--transport`, `--local-echo`, `--congestion`, and `--compress`, and files for `-E`,
   `--server-path`, and `--server-binary`), and the commands for the first
   word. What `clap` cannot know is added by `ssj-assets` to each file:
   the hosts of `~/.ssh/config` for the destination and for `--udp-host` (`_ssh_hosts` in Zsh,
@@ -1659,9 +1659,11 @@ and the workspace has no `unsafe` code. So it starts itself again at once (`back
 
 ### Debug output (`-v`)
 
-`-v`, `-vv`, and `-vvv` (`--verbose`, counted, at most three) switch on `log.rs`, and
-`--log-file FILE` sends the lines to a file (append, mode 0600) instead of the standard error
-output. A line is `[ssj <seconds since the start>s] <text>`; on a terminal it ends in `\r\n`, since
+`-v`, `-vv`, and `-vvv` (`--verbose`, counted, at most three) switch on `log.rs`, and `-E FILE`
+sends the lines to a file (append, mode 0600) instead of the standard error output: the file
+where `ssh` writes its log, which gets `-E` as well, as for `ssh`. The commands of `ssjs`, which
+have no `-E`, take `--log-file FILE`. A line is `[ssj <seconds since the start>s] <text>`; on a
+terminal it ends in `\r\n`, since
 the terminal is in raw mode during a session. The `vlog!(level, ...)` macro does not format when
 the level is off. The levels are described in the README. The pin and the content of the session
 never appear in the output: frames are named by kind and size. The server writes no log.

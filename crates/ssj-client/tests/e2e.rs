@@ -1757,7 +1757,7 @@ fn verbose_output_goes_to_the_log_file_and_names_the_steps() {
             "-vvv",
             "--transport",
             "udp",
-            "--log-file",
+            "-E",
             log.to_str().unwrap(),
         ],
     );

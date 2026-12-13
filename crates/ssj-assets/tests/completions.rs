@@ -177,7 +177,7 @@ fn bash_offers_the_sessions_of_the_host_after_attach_and_kill() {
     assert_eq!(hosts("ssjs install me@box --udp-host ''", 4), "");
     // options may stand after the destination, as with ssh, up to the command.
     assert_eq!(hosts("ssj me@box -l", 2), "-l");
-    assert!(hosts("ssj me@box --lo", 2).contains("--log-file"));
+    assert!(hosts("ssj me@box --lo", 2).contains("--local-echo"));
     assert!(hosts("ssjs list me@box -", 3).contains("--json"));
     assert_eq!(hosts("ssjs attach --transport udp ''", 4), "boxa boxb");
     assert_eq!(hosts("ssjs list -v ''", 3), "boxa boxb");
@@ -484,7 +484,7 @@ fn zsh_lists_the_values_of_options_with_a_fixed_set() {
 }
 
 /// The long options of `ssj`.
-const SSJ: &str = "verbose quiet log-file name auto-attach no-auto-attach relay transport \
+const SSJ: &str = "verbose quiet name auto-attach no-auto-attach relay transport \
     local-echo congestion compress ssh-command server-path server-arg port-range detached-timeout \
     install no-install download-url server-binary udp-host detach-key";
 
@@ -582,7 +582,7 @@ fn positions() -> Vec<Position> {
     add("ssj --congestion ", words("auto bbr cubic"));
     add("ssj --compress ", words("off auto"));
     add("ssj --udp-host ", hosts());
-    add("ssj --log-file ", files());
+    add("ssj -E ", files());
     add("ssj --server-path ", files());
     add("ssj --server-binary ", files());
     add("ssj --transport udp ", hosts());

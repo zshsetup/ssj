@@ -43,7 +43,7 @@ pub struct Cli {
     #[command(flatten)]
     pub ssh_options: SshOptions,
     #[command(flatten)]
-    pub ssh: Ssh,
+    pub ssh: SsjSsh,
     #[command(flatten)]
     pub server: Server,
     #[command(flatten)]
@@ -96,7 +96,7 @@ pub struct SshOptions {
     /// Forward the connections to a local port, over SOCKS, to the targets they name (repeatable)
     #[arg(short = 'D', value_name = "[BIND:]PORT", action = clap::ArgAction::Append)]
     pub dynamic_forward: Vec<String>,
-    /// Log file of ssh
+    /// Log file of ssh, which gets the -v output of ssj as well
     #[arg(short = 'E', value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub ssh_log_file: Option<PathBuf>,
     /// Config file of ssh
@@ -329,7 +329,24 @@ pub struct Host {
     pub destination: String,
 }
 
-/// Container for the options of every command that reaches a host.
+/// Container for the options of `ssj` that reach a host. Its log file is `-E`, as for `ssh`.
+#[derive(Args, Debug)]
+pub struct SsjSsh {
+    /// Print what is happening: -v for the steps, -vv for details, -vvv for every frame
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    pub verbose: u8,
+
+    /// Command that replaces ssh, split at whitespace
+    #[arg(
+        long,
+        value_name = "COMMAND",
+        allow_hyphen_values = true,
+        value_parser = parse_ssh_command
+    )]
+    pub ssh_command: Option<Words>,
+}
+
+/// Container for the options of every command of `ssjs` that reaches a host.
 #[derive(Args, Debug)]
 pub struct Ssh {
     /// Print what is happening: -v for the steps, -vv for details, -vvv for every frame

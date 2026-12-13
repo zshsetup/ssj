@@ -8,7 +8,7 @@ use ssj_proto::{PROTOCOL, SessionName};
 
 use crate::config::AutoInstall;
 use crate::options::{
-    Cli, CommandLine, Connection, Server, Session, SessionsCli, Ssh, SshOptions, Upload,
+    Cli, CommandLine, Connection, Server, Session, SessionsCli, Ssh, SshOptions, SsjSsh, Upload,
 };
 
 /// Where the server file is, as seen on the remote host.
@@ -648,7 +648,9 @@ impl SshOptions {
             (self.tag, "-P"),
             (self.control_path, "-S"),
             (
-                self.ssh_log_file.map(|p| p.to_string_lossy().into_owned()),
+                self.ssh_log_file
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
                 "-E",
             ),
             (self.pkcs11.map(|p| p.to_string_lossy().into_owned()), "-I"),
@@ -677,6 +679,8 @@ impl SshOptions {
         for forward in self.remote_forward {
             pair(&mut forwards, "-R", forward);
         }
+        // `ssj` writes its `-v` output where `ssh` writes its own, as `-E` says.
+        args.log_file = self.ssh_log_file.clone();
         (args.ssh_options, args.jump_options) = (words, jump);
         args.forward_options.extend(forwards);
         // `-f` reads nothing, as with `ssh`.
@@ -697,6 +701,15 @@ impl SshOptions {
             (args.stdio_forward, args.no_command) = (Some(target), true);
         }
         Ok(())
+    }
+}
+
+impl SsjSsh {
+    fn apply(self, args: &mut Args) {
+        args.verbose = self.verbose.min(3);
+        if let Some(command) = self.ssh_command {
+            (args.ssh_command, args.explicit.ssh_command) = (command, true);
+        }
     }
 }
 

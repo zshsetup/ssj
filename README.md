@@ -193,7 +193,7 @@ without a target, `ForwardX11 yes`, `ForkAfterAuthentication` without `-f` on th
 | `-W host:port` | Forwards stdin and stdout to a target that the host reaches, and runs no command. |
 | `-f` | Goes to the background once the session runs, as `ssj -f host cmd` or `ssj -fN -L ...`. |
 | `-A`, `-a` | Agent forwarding, or none. |
-| `-v`, `-vv`, `-vvv`, `--log-file FILE` | Debug output. |
+| `-v`, `-vv`, `-vvv`, `-E FILE` | Debug output, and the file for it and the log of `ssh`. |
 | `-q`, `--quiet` | No lines about connecting, disconnecting, and detaching. |
 | `--transport auto\|udp\|stdio` | `auto` is the default; `stdio` is the `ssh` channel. |
 | `--relay none\|auto\|first` | UDP to the first jump host, which passes it on over `ssh`; `auto` is the default. |
@@ -567,7 +567,8 @@ output (zstd) while the link is the limit.
 - After a change of the network the log says how many notices came, whether a socket was moved,
   and whether the server answered the probe.
 - The lines go to the standard error output. A program such as `vim` draws over them, so
-  `--log-file FILE` writes them to a file (mode 0600) instead.
+  `-E FILE` writes them to a file (mode 0600) instead, where `ssh` writes its log as well
+  (`--log-file FILE` for the commands of `ssjs`).
 - Nothing typed or printed in the session is logged.
 
 ## Configuration
