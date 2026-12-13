@@ -2902,6 +2902,8 @@ fn proxied_command(destination: &str, policy: Option<&str>, words: &[&str]) -> (
         .args(["--port-range", &port_range(port)])
         .args(["--server-arg", "--shell", "--server-arg", "/bin/sh"])
         .args(["--detached-timeout", "10"])
+        // the invented host has no address for UDP, and with musl its lookup takes 5 s to fail.
+        .args(["--transport", "stdio"])
         .arg(destination)
         .args(words)
         .stdin(Stdio::null())
