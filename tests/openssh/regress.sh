@@ -62,7 +62,7 @@ for test in "$@"; do
     if [ "$status" = 0 ]; then
         result=pass
     elif [ "$status" = 124 ]; then
-        result=timeout
+        result='timeout'
     elif [ "$count" = 0 ] && [ "$passed_on" = 0 ]; then
         result=not-client
     else
